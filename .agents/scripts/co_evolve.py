@@ -451,6 +451,27 @@ def check_packaging(owner_repo: str, packaging: dict[str, Any]) -> tuple[list[st
     if "AppUpdateService.RequiredNativeLibs" not in cmd_src:
         errors.append("packaging: LiveDiagnosticBridgeService.Commands.cs must reuse AppUpdateService.RequiredNativeLibs")
 
+    # 6. Shared One UI 9 Design Kit partial-file parity with OmniAgent mirror in federation.json
+    fed_data = json.loads(_read_text(FEDERATION_PATH))
+    kit_mirror = next(
+        (m for m in fed_data.get("mirrors", []) if m.get("name") == "cavern-oneui9-design-kit"),
+        None,
+    )
+    if not kit_mirror:
+        errors.append("packaging: federation.json missing 'cavern-oneui9-design-kit' mirror")
+    else:
+        mapped_srcs = {str(m.get("src", "")) for m in kit_mirror.get("mappings", [])}
+        expected_kit_files = sorted(
+            p.relative_to(REPO_ROOT).as_posix()
+            for pat in ("Theme/OneUiTheme*.cs", "Views/OneUiIconView*.cs", "Views/OneUiComponents*.cs")
+            for p in ANDROID_ROOT.glob(pat)
+        )
+        for rel_src in expected_kit_files:
+            if rel_src not in mapped_srcs:
+                errors.append(
+                    f"packaging: federation.json cavern-oneui9-design-kit missing split/partial file '{rel_src}'"
+                )
+
     return errors, {
         "ownerRepo": owner_repo,
         "applicationId": app_id,
