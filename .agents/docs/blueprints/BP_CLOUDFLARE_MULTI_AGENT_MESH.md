@@ -3,7 +3,8 @@
 > STYLE|lossless symbolic telegraphic EN ONLY (`!articles/copulas/filler`, ops `-> | && || ! w/ w/o`).
 
 ## 0. Meta & Lineage
-BP_META|id=BP_CLOUDFLARE_MULTI_AGENT_MESH|format=full|domain_vec=ai-ml:1.00,infra-ops:0.67,software:0.33,ux-product:0.33|door=1-way|tier=T3|status=ACTIVE|h1_wave=W62
+BP_META|id=BP_CLOUDFLARE_MULTI_AGENT_MESH|format=full|domain_vec=ai-ml:1.00,infra-ops:0.67,software:0.33,ux-product:0.33|door=1-way|tier=T3|status=DEFERRED|h1_wave=W62
+HYGIENE_NOTE|Deferred to SAVED_IDEAS future backlog per user; prioritize CavernizeAndroid app work first
 PARENT_ADR|BP_HORIZONTAL_FINE_GRAIN_ORCHESTRATION|BP_ECOSYSTEM_COHERENCE_AND_SELF_GOVERNANCE|BP_INSTANT_ZERO_WASTE_RESUME
 - `ai-ml`: zero-chatter stigmergic coordination eliminating O(N^2) LLM debate & supervisor +200% token tax; bounded `<=1.5KB` Shared Context Card + `<=400B` typed blackboard signals + `<=4` idle wake cap.
 - `infra-ops`: Cloudflare SQLite Durable Object (`HubCoordinator`) Free Tier (`<15k/100k` req/day, `<6.5k/13k` GB-s/day), E2E Encrypt-then-MAC (`omni_protocol.py`), `240s` TTL dead-peer lease reaping, & `<=110s` bounded keepalive preventing AI Studio 180s inactivity cancels.
