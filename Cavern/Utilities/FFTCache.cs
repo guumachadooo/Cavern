@@ -105,9 +105,7 @@ namespace Cavern.Utilities {
                 }
             }
 
-            if (!CavernAmp.IsMono()) {
-                EnsureMasks();
-            }
+            EnsureMasks();
             CreateCacheArrays(size);
         }
 

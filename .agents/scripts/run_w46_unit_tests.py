@@ -4314,75 +4314,126 @@ RunTest("T53_W57_1_PolyphaseSincResampler_DirectionalVbap_JocHilbert", () => {
         Assert(dirEnergy > 1.0, $"DirectionalRenderer(UseBs2127Vbap=true) produced near-zero energy: {dirEnergy}");
     }
 
-    // 4. JointObjectCodingApplier Hilbert phase shifter (<= 2.5 deg error around 90 deg, 0 B RT alloc, inline loop)
+    // 4. JointObjectCodingApplier ETSI TS 103 420 QMF -j (-90 deg) phase compensation:
+    //    - Exact signed -90 deg undo of encoder +90 deg shift on Ls/Rs (ch 3, 4), NOT +90 deg (which causes 180 deg inversion!)
+    //    - Zero latency, zero group-delay dispersion, bit-untouched L/R/C, 0 B steady-state alloc, inline loop
     Assembly fmtAsm = typeof(AudioReader).Assembly;
-    Type hilbertType = fmtAsm.GetType("Cavern.Format.Decoders.EnhancedAC3.HilbertAllpassBranch");
     Type jocApplierType = fmtAsm.GetType("Cavern.Format.Decoders.EnhancedAC3.JointObjectCodingApplier");
-    Assert(hilbertType != null && jocApplierType != null, "HilbertAllpassBranch and JointObjectCodingApplier types must exist in Cavern.Format.");
+    Assert(jocApplierType != null, "JointObjectCodingApplier type must exist in Cavern.Format.");
     Assert(jocApplierType.GetField("taskWaiter", BindingFlags.Instance | BindingFlags.NonPublic) == null,
         "JointObjectCodingApplier must run inline without ManualResetEventSlim taskWaiter.");
+    MethodInfo qmfRotMethod = jocApplierType.GetMethod("ApplyQmfMinus90PhaseShift", BindingFlags.Static | BindingFlags.NonPublic);
+    Assert(qmfRotMethod != null, "JointObjectCodingApplier must implement internal static ApplyQmfMinus90PhaseShift.");
 
-    Filter branchRef = (Filter)Activator.CreateInstance(hilbertType, new object[] { false });
-    Filter branchQuad = (Filter)Activator.CreateInstance(hilbertType, new object[] { true });
-    int hLen = 4096;
-    float[] bufRef = new float[hLen];
-    float[] bufQuad = new float[hLen];
-    double[] testFreqs = { 200.0, 1000.0, 5000.0, 12000.0 };
-    foreach (double fHz in testFreqs) {
-        ((Cavern.Filters.Interfaces.IResettableFilter)branchRef).Reset();
-        ((Cavern.Filters.Interfaces.IResettableFilter)branchQuad).Reset();
-        for (int i = 0; i < hLen; i++) {
-            float s = 0.5f * MathF.Sin(2f * MathF.PI * (float)fHz * i / 48000f);
-            bufRef[i] = s;
-            bufQuad[i] = s;
-        }
-        branchRef.Process(bufRef);
-        branchQuad.Process(bufQuad);
-        // Measure normalized cross-correlation (dot / (normA * normB)) in steady half: cos(deltaPhase) == 0 for 90 deg
-        double dot = 0.0, nA = 0.0, nB = 0.0;
-        for (int i = hLen / 2; i < hLen; i++) {
-            dot += (double)bufRef[i] * bufQuad[i];
-            nA += (double)bufRef[i] * bufRef[i];
-            nB += (double)bufQuad[i] * bufQuad[i];
-        }
-        double cosPhi = Math.Clamp(dot / Math.Sqrt(nA * nB + 1e-24), -1.0, 1.0);
-        double phaseDeg = Math.Acos(cosPhi) * (180.0 / Math.PI);
-        double errDeg = Math.Abs(phaseDeg - 90.0);
-        Assert(errDeg <= 2.5, $"HilbertAllpassBranch phase error at {fHz} Hz = {errDeg:F2} deg > 2.5 deg (measured {phaseDeg:F2} deg)");
-    }
-    long allocBeforeHilbert = GC.GetAllocatedBytesForCurrentThread();
-    branchRef.Process(bufRef);
-    branchQuad.Process(bufQuad);
-    long hilbertAlloc = GC.GetAllocatedBytesForCurrentThread() - allocBeforeHilbert;
-    Assert(hilbertAlloc == 0, $"HilbertAllpassBranch.Process allocated {hilbertAlloc} B.");
-
-    // Exercise JointObjectCodingApplier.Apply inline with LastPairPhaseShift=true & 0 B steady-state alloc
     Type jocType = fmtAsm.GetType("Cavern.Format.Decoders.EnhancedAC3.JointObjectCoding");
     object joc = Activator.CreateInstance(jocType, nonPublic: true);
     jocType.GetProperty("ChannelCount").SetValue(joc, 5);
-    jocType.GetProperty("ObjectCount").SetValue(joc, 2);
+    jocType.GetProperty("ObjectCount").SetValue(joc, 3);
     jocType.GetProperty("LastPairPhaseShift").SetValue(joc, true);
     jocType.GetProperty("Gain").SetValue(joc, 1f);
     jocType.GetMethod("UpdateCache").Invoke(joc, null);
     bool[] objActive = (bool[])jocType.GetField("ObjectActive").GetValue(joc);
-    objActive[0] = true; objActive[1] = true;
+    objActive[0] = true; objActive[1] = true; objActive[2] = true;
     float[][][][] interpMtx = (float[][][][])jocType.GetField("interpolatedMatrix", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(joc);
-    for (int o = 0; o < 2; o++) {
+    for (int o = 0; o < 3; o++) {
         for (int ts = 0; ts < interpMtx[o].Length; ts++) {
             interpMtx[o][ts] = new float[5][];
             for (int c = 0; c < 5; c++) {
                 interpMtx[o][ts][c] = new float[64];
-                if (c == o) {
-                    for (int sb = 0; sb < 64; sb++) interpMtx[o][ts][c][sb] = 1f;
+            }
+            for (int sb = 0; sb < 64; sb++) {
+                if (o == 0) interpMtx[o][ts][0][sb] = 1f;          // Obj 0 = L (untouched reference)
+                else if (o == 1) interpMtx[o][ts][3][sb] = 1f;     // Obj 1 = Ls after -90 deg undo
+                else {                                             // Obj 2 = L - Ls (must cancel when Ls = +90 deg shifted L!)
+                    interpMtx[o][ts][0][sb] = 1f;
+                    interpMtx[o][ts][3][sb] = -1f;
                 }
             }
         }
     }
-    using IDisposable applier = (IDisposable)Activator.CreateInstance(jocApplierType, joc, 1536);
+
+    // Verify signed -90 deg cancellation across 500 Hz..12 kHz:
+    // Encoder shifts Ls by +90 deg: L(n) = cos(w*n), Ls(n) = cos(w*n + pi/2) = -sin(w*n).
+    // After decoder -90 deg QMF rotation, Obj 1 (Ls) must align in-phase with Obj 0 (L), so Obj 2 (L - Ls) cancels > 35 dB!
+    double[] testFreqs = { 500.0, 1000.0, 4000.0, 8000.0, 12000.0 };
     FieldInfo mixMatrixField = jocApplierType.GetField("mixMatrix", BindingFlags.Instance | BindingFlags.NonPublic);
     FieldInfo timeslotField = jocApplierType.GetField("timeslot", BindingFlags.Instance | BindingFlags.NonPublic);
-    mixMatrixField.SetValue(applier, interpMtx);
     MethodInfo applyMethod = jocApplierType.GetMethod("Apply");
+    foreach (double fHz in testFreqs) {
+        using IDisposable applierOn = (IDisposable)Activator.CreateInstance(jocApplierType, joc, 1536);
+        mixMatrixField.SetValue(applierOn, interpMtx);
+        float[][] blockIn = new float[5][];
+        for (int c = 0; c < 5; c++) blockIn[c] = new float[64];
+        double refEnergy = 0.0, errEnergy = 0.0, dot = 0.0, lsEnergy = 0.0;
+        int totalSlots = 48; // 3072 samples (64 ms), measure steady second half
+        for (int slot = 0; slot < totalSlots; slot++) {
+            for (int s = 0; s < 64; s++) {
+                double ph = 2.0 * Math.PI * fHz * (slot * 64 + s) / 48000.0;
+                float lVal = (float)(0.5 * Math.Cos(ph));
+                float lsPlus90 = (float)(0.5 * Math.Cos(ph + Math.PI * 0.5)); // encoder +90 deg
+                blockIn[0][s] = lVal;
+                blockIn[1][s] = 0f;
+                blockIn[2][s] = 0f;
+                blockIn[3][s] = lsPlus90;
+                blockIn[4][s] = lsPlus90;
+            }
+            float lSnap0 = blockIn[0][17];
+            float lsSnap0 = blockIn[3][17];
+            timeslotField.SetValue(applierOn, 1);
+            float[][] outObjs = (float[][])applyMethod.Invoke(applierOn, new object[] { blockIn, joc });
+            // Input bed buffers must never be mutated in-place
+            Assert(blockIn[0][17] == lSnap0 && blockIn[3][17] == lsSnap0,
+                "JointObjectCodingApplier.Apply must not mutate caller input buffers in-place.");
+            if (slot >= totalSlots / 2) {
+                for (int s = 0; s < 64; s++) {
+                    double oL = outObjs[0][s];
+                    double oLs = outObjs[1][s];
+                    double oDiff = outObjs[2][s];
+                    refEnergy += oL * oL;
+                    lsEnergy += oLs * oLs;
+                    dot += oL * oLs;
+                    errEnergy += oDiff * oDiff;
+                }
+            }
+        }
+        double signedCorr = dot / Math.Sqrt(refEnergy * lsEnergy + 1e-24);
+        double cancelDb = 10.0 * Math.Log10((refEnergy + 1e-24) / (errEnergy + 1e-24));
+        Assert(signedCorr > 0.998,
+            $"JOC QMF -90 deg alignment failed at {fHz} Hz: corr(L, Ls_unshifted) = {signedCorr:F5} (expected > 0.998; negative means inverted polarity!)");
+        Assert(cancelDb > 35.0,
+            $"JOC bleed cancellation failed at {fHz} Hz: {cancelDb:F2} dB < 35 dB (signedCorr={signedCorr:F5})");
+    }
+
+    // Verify L/R/C channel (Obj 0) is bit-identical with LastPairPhaseShift=true vs false (zero allpass dispersion!)
+    {
+        using IDisposable applierTrue = (IDisposable)Activator.CreateInstance(jocApplierType, joc, 1536);
+        using IDisposable applierFalse = (IDisposable)Activator.CreateInstance(jocApplierType, joc, 1536);
+        mixMatrixField.SetValue(applierTrue, interpMtx);
+        mixMatrixField.SetValue(applierFalse, interpMtx);
+        float[][] impIn = new float[5][];
+        for (int c = 0; c < 5; c++) impIn[c] = new float[64];
+        for (int slot = 0; slot < 12; slot++) {
+            for (int s = 0; s < 64; s++) {
+                impIn[0][s] = (slot == 1 && s == 0) ? 1f : 0f;
+                impIn[3][s] = (slot == 1 && s == 0) ? 1f : 0f;
+            }
+            jocType.GetProperty("LastPairPhaseShift").SetValue(joc, true);
+            timeslotField.SetValue(applierTrue, 1);
+            float[][] oTrue = (float[][])applyMethod.Invoke(applierTrue, new object[] { impIn, joc });
+            jocType.GetProperty("LastPairPhaseShift").SetValue(joc, false);
+            timeslotField.SetValue(applierFalse, 1);
+            float[][] oFalse = (float[][])applyMethod.Invoke(applierFalse, new object[] { impIn, joc });
+            for (int s = 0; s < 64; s++) {
+                Assert(oTrue[0][s] == oFalse[0][s],
+                    $"Front bed channel L must be bit-untouched by LastPairPhaseShift (slot={slot}, s={s}: {oTrue[0][s]} != {oFalse[0][s]})");
+            }
+        }
+        jocType.GetProperty("LastPairPhaseShift").SetValue(joc, true);
+    }
+
+    // Exercise JointObjectCodingApplier.Apply inline with LastPairPhaseShift=true & 0 B steady-state alloc
+    using IDisposable applier = (IDisposable)Activator.CreateInstance(jocApplierType, joc, 1536);
+    mixMatrixField.SetValue(applier, interpMtx);
     float[][] jocIn = new float[5][];
     for (int c = 0; c < 5; c++) {
         jocIn[c] = new float[64];
@@ -4397,9 +4448,36 @@ RunTest("T53_W57_1_PolyphaseSincResampler_DirectionalVbap_JocHilbert", () => {
     long allocBeforeJoc = GC.GetAllocatedBytesForCurrentThread();
     float[][] jocOut = (float[][])applyMethod.Invoke(applier, applyArgs);
     long jocAlloc = GC.GetAllocatedBytesForCurrentThread() - allocBeforeJoc;
-    Assert(jocOut != null && jocOut.Length == 2, "JointObjectCodingApplier.Apply did not return 2 objects.");
+    Assert(jocOut != null && jocOut.Length == 3, "JointObjectCodingApplier.Apply did not return 3 objects.");
     // Note: reflection Invoke boxes nothing when array args preallocated, expect 0 B managed allocation
     Assert(jocAlloc == 0, $"JointObjectCodingApplier.Apply allocated {jocAlloc} B in steady state.");
+
+    // 5. FFTCache SIMD mask safety across runtime CavernAmp.MonoOverride toggles
+    {
+        bool? prevMono = CavernAmp.MonoOverride;
+        try {
+            CavernAmp.MonoOverride = true;
+            using FFTCache toggleCache = new FFTCache(512);
+            Complex[] a = new Complex[512];
+            Complex[] b = new Complex[512];
+            for (int i = 0; i < 512; i++) {
+                float v = MathF.Sin(2f * MathF.PI * 17f * i / 512f) + 0.5f * MathF.Cos(2f * MathF.PI * 113f * i / 512f);
+                a[i] = new Complex(v, 0f);
+                b[i] = new Complex(v, 0f);
+            }
+            a.InPlaceFFT(toggleCache); // Mono
+            CavernAmp.MonoOverride = false;
+            b.InPlaceFFT(toggleCache); // SIMD using cache constructed while MonoOverride=true
+            float maxDiff = 0f;
+            for (int i = 0; i < 512; i++) {
+                maxDiff = Math.Max(maxDiff, Math.Abs(a[i].Real - b[i].Real));
+                maxDiff = Math.Max(maxDiff, Math.Abs(a[i].Imaginary - b[i].Imaginary));
+            }
+            Assert(maxDiff < 1e-3f, $"FFTCache SIMD vs Mono diverged after MonoOverride toggle: maxDiff={maxDiff}");
+        } finally {
+            CavernAmp.MonoOverride = prevMono;
+        }
+    }
 });
 
 // ---------- Test 54 (Wave W55.2): SpatialChoreoTrack Stem Activity, SpatialChoreoRtGate, LyricMoodSpatialModulator, EarCandySpectralDetector ----------
@@ -6954,7 +7032,9 @@ def _py_stage16_w55_2_collapse_when_disabled_and_w57_1_contracts() -> None:
     assert "ThreadPool.QueueUserWorkItem" not in joc_src and "ManualResetEventSlim" not in joc_src, (
         "W57.1 JointObjectCodingApplier.cs must run inline without ThreadPool wakeups or ManualResetEventSlim"
     )
-    assert "HilbertAllpassBranch" in joc_src, "W57.1 JointObjectCodingApplier.cs must implement HilbertAllpassBranch"
+    assert "ApplyQmfMinus90PhaseShift" in joc_src and "HilbertAllpassBranch" not in joc_src, (
+        "JointObjectCodingApplier.cs must use zero-dispersion QMF -j (-90 deg) rotation instead of inverted IIR HilbertAllpassBranch"
+    )
 
 
 def _py_stage17_w55_3_and_w57_2_contracts() -> None:

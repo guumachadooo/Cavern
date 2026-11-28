@@ -16,6 +16,7 @@ namespace Cavern.Utilities {
                 if (CavernAmp.IsMono()) {
                     ProcessFFT_Mono(samples, cache, QMath.Log2(samples.Length) - 1);
                 } else {
+                    FFTCache.EnsureMasks();
                     ProcessFFT(samples, cache, QMath.Log2(samples.Length) - 1);
                 }
             } else {
