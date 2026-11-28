@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Runtime.CompilerServices;
 using System.Threading;
 
@@ -214,13 +214,11 @@ namespace Cavern.Format.Decoders.EnhancedAC3 {
                 }
             }
 
-            for (int ts = 0; ts < timeslots; ts++) {
-                for (int ch = 0; ch < ChannelCount; ch++) {
-                    float[] channelPrev = prevMatrix[ch];
-                    float[] mixSource = mixMatrix[dataPoints[obj] - 1][ch];
-                    for (byte sb = 0; sb < QuadratureMirrorFilterBank.subbands; sb++) {
-                        channelPrev[sb] = mixSource[pbMapping[sb]];
-                    }
+            for (int ch = 0; ch < ChannelCount; ch++) {
+                float[] channelPrev = prevMatrix[ch];
+                float[] mixSource = mixMatrix[dataPoints[obj] - 1][ch];
+                for (byte sb = 0; sb < QuadratureMirrorFilterBank.subbands; sb++) {
+                    channelPrev[sb] = mixSource[pbMapping[sb]];
                 }
             }
         }
@@ -231,20 +229,10 @@ namespace Cavern.Format.Decoders.EnhancedAC3 {
         /// <param name="frameSize">Length of the entire time window of all time slots</param>
         public float[][][][] GetMixingMatrices(int frameSize) {
             int qmfTimeslots = frameSize / QuadratureMirrorFilterBank.subbands;
-            int runs = ObjectCount;
-            taskWaiter.Reset();
             for (int obj = 0; obj < ObjectCount; obj++) {
-                ThreadPool.QueueUserWorkItem(
-                   new WaitCallback(objIndex => {
-                       int obj = (int)objIndex;
-                       GetMixingMatrices(obj, qmfTimeslots, mixMatrix[obj],
-                           interpolatedMatrix[obj], prevMatrix[obj]);
-                       if (Interlocked.Decrement(ref runs) == 0) {
-                           taskWaiter.Set();
-                       }
-                   }), obj);
+                GetMixingMatrices(obj, qmfTimeslots, mixMatrix[obj],
+                    interpolatedMatrix[obj], prevMatrix[obj]);
             }
-            taskWaiter.Wait();
             return interpolatedMatrix;
         }
     }

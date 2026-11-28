@@ -55,6 +55,11 @@ namespace Cavern.Format.Transcoders {
         BitExtractor extractor;
 
         /// <summary>
+        /// Reusable extractor for auxillary metadata (EMDF / OAMD / JOC) slices.
+        /// </summary>
+        readonly BitExtractor auxExtractor = new BitExtractor();
+
+        /// <summary>
         /// Header data container and reader.
         /// </summary>
         /// <remarks>Reading is done in the decoder.</remarks>
@@ -70,7 +75,7 @@ namespace Cavern.Format.Transcoders {
         /// </summary>
         public void PrepareUpdate(BitExtractor extractor) {
             this.extractor = extractor;
-            channels = header.GetChannelArrangement();
+            header.GetChannelArrangement(ref channels);
             if (FrameResult == null || FrameResult.Length != channels.Length) {
                 FrameResult = new float[channels.Length][];
                 for (int i = 0; i < channels.Length; ++i) {
@@ -111,7 +116,10 @@ namespace Cavern.Format.Transcoders {
         /// <summary>
         /// Combine the found auxillary data.
         /// </summary>
-        public BitExtractor GetAuxData() => new BitExtractor(auxData, auxDataPos);
+        public BitExtractor GetAuxData() {
+            auxExtractor.Reset(auxData, auxDataPos);
+            return auxExtractor;
+        }
 
         /// <summary>
         /// Create or reuse per-channel outputs and separate auxillary bitstream.

@@ -472,7 +472,7 @@ public partial class MainActivity {
         Android.App.Dialog dlg = null;
         Java.Lang.Runnable sliderDebounce = null;
         bool suppressSwitchEvents = false;
-        int inspectLimit = 40;
+        int inspectLimit = 12;
 
         string FormatMinDur(int sec) => sec <= 0 ? S["SmartCleanMinDurationOff"] : $"{sec}s";
 

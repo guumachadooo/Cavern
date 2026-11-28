@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 
 using Cavern.Channels;
@@ -30,6 +30,11 @@ namespace Cavern.Format.Decoders.EnhancedAC3 {
         /// in the order of <see cref="bedChannels"/>.
         /// </summary>
         bool[][] bedAssignment = Array.Empty<bool[]>();
+
+        /// <summary>
+        /// Reusable 10-bit scratch buffer for standard bed assignment masks.
+        /// </summary>
+        readonly bool[] standardAssignmentScratch = new bool[10];
 
         /// <summary>
         /// Use intermediate spatial format (ISF), which has a few fixed layouts.
@@ -160,14 +165,42 @@ namespace Cavern.Format.Decoders.EnhancedAC3 {
             }
         }
 
+        void EnsureBedAssignmentCount(int count) {
+            if (count == 0) {
+                if (bedAssignment.Length != 0) {
+                    bedAssignment = Array.Empty<bool[]>();
+                }
+                return;
+            }
+            if (bedAssignment.Length != count) {
+                bool[][] next = new bool[count][];
+                int keep = Math.Min(bedAssignment.Length, count);
+                for (int i = 0; i < keep; ++i) {
+                    next[i] = bedAssignment[i];
+                }
+                for (int i = keep; i < count; ++i) {
+                    next[i] = new bool[(int)NonStandardBedChannel.Max];
+                }
+                bedAssignment = next;
+            }
+            for (int i = 0; i < count; ++i) {
+                Array.Clear(bedAssignment[i], 0, bedAssignment[i].Length);
+            }
+        }
+
+        static void ReadBitsInto(BitExtractor extractor, bool[] target, int bits) {
+            while (bits-- > 0) {
+                target[bits] = extractor.ReadBit();
+            }
+        }
+
         void ProgramAssignment(BitExtractor extractor) {
             if (extractor.ReadBit()) { // Dynamic object-only program
                 if (extractor.ReadBit()) { // LFE present
-                    bedAssignment = new bool[1][];
-                    bedAssignment[0] = new bool[(int)NonStandardBedChannel.Max];
+                    EnsureBedAssignmentCount(1);
                     bedAssignment[0][(int)NonStandardBedChannel.LowFrequencyEffects] = true;
                 } else {
-                    bedAssignment = new bool[0][];
+                    EnsureBedAssignmentCount(0);
                 }
             } else {
                 int contentDescription = extractor.Read(4);
@@ -175,21 +208,21 @@ namespace Cavern.Format.Decoders.EnhancedAC3 {
                 // Object(s) with speaker-anchored coordinate(s) (bed objects)
                 if ((contentDescription & 1) != 0) {
                     extractor.Skip(1); // The object is distributable - Cavern will do it anyway
-                    bedAssignment = new bool[extractor.ReadBit() ? extractor.Read(3) + 2 : 1][];
+                    int bedCount = extractor.ReadBit() ? extractor.Read(3) + 2 : 1;
+                    EnsureBedAssignmentCount(bedCount);
                     for (int bed = 0; bed < bedAssignment.Length; ++bed) {
-                        bedAssignment[bed] = new bool[(int)NonStandardBedChannel.Max];
                         if (extractor.ReadBit()) { // LFE only
                             bedAssignment[bed][(int)NonStandardBedChannel.LowFrequencyEffects] = true;
                         } else {
                             if (extractor.ReadBit()) { // Standard bed assignment
-                                bool[] standardAssignment = extractor.ReadBits(10);
-                                for (int i = 0; i < standardAssignment.Length; ++i) {
+                                ReadBitsInto(extractor, standardAssignmentScratch, 10);
+                                for (int i = 0; i < standardAssignmentScratch.Length; ++i) {
                                     for (int j = 0; j < standardBedChannels[i].Length; ++j) {
-                                        bedAssignment[bed][standardBedChannels[i][j]] = standardAssignment[i];
+                                        bedAssignment[bed][standardBedChannels[i][j]] = standardAssignmentScratch[i];
                                     }
                                 }
                             } else {
-                                bedAssignment[bed] = extractor.ReadBits((int)NonStandardBedChannel.Max);
+                                ReadBitsInto(extractor, bedAssignment[bed], (int)NonStandardBedChannel.Max);
                             }
                         }
                     }

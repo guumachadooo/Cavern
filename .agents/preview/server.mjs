@@ -35,6 +35,23 @@ const WHITELISTED_RUNTIME_KEYS = [
   'CAVERN_KNOCK_ID',
 ];
 
+function isPlausibleRuntimeSecret(key, val) {
+  const s = String(val || '').trim();
+  if (!s) return false;
+  if (key === 'CAVERN_RELAY_URL') {
+    return /^https:\/\/[^/\s]+\.[^/\s]+/i.test(s);
+  }
+  if (key === 'CLOUDFLARE_WORKER_NAME') {
+    const cfTok = String(process.env.CLOUDFLARE_API_TOKEN || '').trim();
+    if (cfTok && s === cfTok) return false;
+    return /^[a-z0-9][a-z0-9-]{1,62}$/i.test(s);
+  }
+  if (key === 'CLOUDFLARE_ACCOUNT_ID') {
+    return /^[a-f0-9]{16,64}$/i.test(s);
+  }
+  return s.length >= 8;
+}
+
 function syncPrivateRuntimeEnvBridge() {
   try {
     let existing = {};
@@ -46,10 +63,15 @@ function syncPrivateRuntimeEnvBridge() {
         existing = {};
       }
     }
-    const payload = { ...existing };
+    const payload = {};
+    for (const [k, v] of Object.entries(existing)) {
+      if (WHITELISTED_RUNTIME_KEYS.includes(k) && isPlausibleRuntimeSecret(k, v)) {
+        payload[k] = String(v).trim();
+      }
+    }
     for (const key of WHITELISTED_RUNTIME_KEYS) {
       const val = String(process.env[key] || '').trim();
-      if (val) payload[key] = val;
+      if (isPlausibleRuntimeSecret(key, val)) payload[key] = val;
     }
     if (Object.keys(payload).length > 0) {
       fs.writeFileSync(RUNTIME_ENV_BRIDGE_PATH, JSON.stringify(payload), { mode: 0o600 });
@@ -70,11 +92,11 @@ const syncedRuntimeEnv = syncPrivateRuntimeEnvBridge();
 
 function hydrateFromCloudflareVaultOnBoot(currentEnv) {
   if (process.env.CAVERN_DISABLE_VAULT_AUTO_PULL === '1') return;
-  if (!currentEnv.CLOUDFLARE_API_TOKEN) return;
+  if (!isPlausibleRuntimeSecret('CLOUDFLARE_API_TOKEN', currentEnv.CLOUDFLARE_API_TOKEN)) return;
   const needsHydrate =
-    !currentEnv.GITHUB_TOKEN ||
-    !currentEnv.CAVERN_BRIDGE_PAIR_SECRET ||
-    !currentEnv.CAVERN_RELAY_URL;
+    !isPlausibleRuntimeSecret('GITHUB_TOKEN', currentEnv.GITHUB_TOKEN) ||
+    !isPlausibleRuntimeSecret('CAVERN_BRIDGE_PAIR_SECRET', currentEnv.CAVERN_BRIDGE_PAIR_SECRET) ||
+    !isPlausibleRuntimeSecret('CAVERN_RELAY_URL', currentEnv.CAVERN_RELAY_URL);
   if (!needsHydrate) return;
   if (!fs.existsSync(OMNI_AGENT_SCRIPT_PATH)) return;
   try {

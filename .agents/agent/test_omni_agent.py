@@ -1872,6 +1872,26 @@ class OmniAgentProtocolTests(unittest.TestCase):
                 pkt2 = fr.render_resume_packet(r2)
                 self.assertIn("AUTO_MIRROR|ok=True|head=4b6051d3|updated=1|deleted_orphans=1", pkt2)
 
+    def test_placeholder_secrets_rejected_and_single_key_env_example(self) -> None:
+        import local_capabilities as lcap
+
+        # 1-char placeholders like "T" from AI Studio popups must never poison runtime secret resolution
+        self.assertFalse(lcap._is_plausible_secret_value("CAVERN_RELAY_URL", "T"))
+        self.assertFalse(lcap._is_plausible_secret_value("CAVERN_RELAY_URL", "http://localhost:8787"))
+        self.assertTrue(lcap._is_plausible_secret_value("CAVERN_RELAY_URL", "https://cavern-live-relay.example.workers.dev"))
+        self.assertFalse(lcap._is_plausible_secret_value("GITHUB_TOKEN", "T"))
+        self.assertFalse(lcap._is_plausible_secret_value("CAVERN_BRIDGE_PAIR_SECRET", "short"))
+        self.assertTrue(lcap._is_plausible_secret_value("GITHUB_TOKEN", "ghp_1234567890abcdef"))
+        self.assertTrue(lcap._is_plausible_secret_value("CLOUDFLARE_API_TOKEN", "cf_token_1234567890"))
+
+        # .env.example must only prompt for CLOUDFLARE_API_TOKEN (Single-Key Vault)
+        repo_root = Path(__file__).resolve().parents[2]
+        env_lines = [
+            ln.strip() for ln in (repo_root / ".env.example").read_text(encoding="utf-8").splitlines()
+            if ln.strip() and not ln.strip().startswith("#")
+        ]
+        self.assertEqual(env_lines, ["CLOUDFLARE_API_TOKEN="])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

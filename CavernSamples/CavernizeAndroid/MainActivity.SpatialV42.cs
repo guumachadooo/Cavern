@@ -436,7 +436,7 @@ public sealed partial class MainActivity {
         RefreshContainerOptions();
         SyncPlaybackUi(false, initialSeekSec, playerEngine?.TotalSeconds ?? 0);
         playerEngine?.VocalMixMatchStage?.ApplySongDna(Cavern.VocalChain.VocalMixDnaProfile.CreateStudioDefault());
-        StartLosslessTwinDiscoveryAsync(activeTrack, startupDelayMs: 1400);
+        StartLosslessTwinDiscoveryAsync(activeTrack, startupDelayMs: 4500);
         TryLoadCachedSongVocalDnaAsync(activeTrack, startupDelayMs: 300);
         TryAutoBindCachedNeuralStemsAsync(activeTrack, startupDelayMs: 450);
         ScheduleNextTrackLoudnessPreScan(activeSourcePath);

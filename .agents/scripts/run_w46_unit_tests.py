@@ -5469,6 +5469,124 @@ RunTest("T62_W61_TrackB_Remediation_D1_To_D7", () => {
     }
 });
 
+RunTest("T63_W61_6_ZeroGcEac3UtilitiesAndParity", () => {
+    // 1. BlockBuffer<byte>.ReadInto exact parity vs Read across chunk boundaries + true EOF zero-pad
+    byte[] payload = new byte[103];
+    for (int i = 0; i < payload.Length; i++) payload[i] = (byte)((i * 37 + 11) & 0xFF);
+
+    Func<byte[]> MakeChunkFetcher() {
+        int pos = 0;
+        return () => {
+            if (pos >= payload.Length) return Array.Empty<byte>();
+            int take = Math.Min(16, payload.Length - pos);
+            byte[] chunk = new byte[take];
+            Array.Copy(payload, pos, chunk, 0, take);
+            pos += take;
+            return chunk;
+        };
+    }
+    BlockBuffer<byte> refBuf = new(MakeChunkFetcher());
+    BlockBuffer<byte> intoBuf = new(MakeChunkFetcher());
+
+    int[] reads = { 6, 19, 1, 32, 27, 30 }; // total 115 > 103 -> exercises partial + EOF zero-pad
+    byte[] scratch = new byte[64];
+    int totalRead = 0;
+    foreach (int n in reads) {
+        byte[] expected = refBuf.Read(n);
+        Array.Fill(scratch, (byte)0xA5);
+        int got = intoBuf.ReadInto(scratch, 4, n);
+        int expectedGot = Math.Max(0, Math.Min(n, payload.Length - totalRead));
+        totalRead += expectedGot;
+        Assert(got == expectedGot, $"W61.6: BlockBuffer.ReadInto returned {got}, expected {expectedGot}");
+        Assert(expected != null && expected.Length == n, $"W61.6: expected len {n}");
+        for (int i = 0; i < n; i++) {
+            Assert(scratch[4 + i] == expected[i],
+                $"W61.6: BlockBuffer.ReadInto mismatch at n={n}, i={i}: got {scratch[4 + i]}, expected {expected[i]}");
+        }
+        Assert(scratch[3] == 0xA5 && scratch[4 + n] == 0xA5,
+            "W61.6: BlockBuffer.ReadInto wrote outside target slice bounds");
+    }
+
+    // Zero-allocation proof for BlockBuffer.ReadInto + internal BitExtractor.Reset + SetSourceSlice
+    byte[] frame = new byte[768];
+    for (int i = 0; i < frame.Length; i++) frame[i] = (byte)((i * 53 + 7) & 0xFF);
+    Type beType = typeof(EnhancedAC3Decoder).Assembly.GetType("Cavern.Format.Utilities.BitExtractor");
+    Assert(beType != null, "W61.6: BitExtractor type must exist in Cavern.Format");
+    ConstructorInfo beCtor = beType.GetConstructor(new[] { typeof(byte[]) });
+    MethodInfo resetMi = beType.GetMethod("Reset", new[] { typeof(byte[]), typeof(int) });
+    MethodInfo sliceMi = beType.GetMethod("SetSourceSlice", new[] { typeof(byte[]), typeof(int) });
+    MethodInfo readMi = beType.GetMethod("Read", new[] { typeof(int) });
+    PropertyInfo posProp = beType.GetProperty("Position");
+    Assert(beCtor != null && resetMi != null && sliceMi != null && readMi != null && posProp != null,
+        "W61.6: BitExtractor Reset/SetSourceSlice/Read/Position members must exist");
+
+    object extRef = beCtor.Invoke(new object[] { frame });
+    object extReuse = beCtor.Invoke(new object[] { Array.Empty<byte>() });
+    Action<byte[], int> resetReuse = (Action<byte[], int>)Delegate.CreateDelegate(typeof(Action<byte[], int>), extReuse, resetMi);
+    Action<byte[], int> sliceReuse = (Action<byte[], int>)Delegate.CreateDelegate(typeof(Action<byte[], int>), extReuse, sliceMi);
+    Func<int, int> readReuse = (Func<int, int>)Delegate.CreateDelegate(typeof(Func<int, int>), extReuse, readMi);
+    Func<int, int> readRef = (Func<int, int>)Delegate.CreateDelegate(typeof(Func<int, int>), extRef, readMi);
+
+    resetReuse(frame, frame.Length);
+    Assert(readReuse(16) == readRef(16) && readReuse(11) == readRef(11) && readReuse(7) == readRef(7),
+        "W61.6: BitExtractor.Reset parity mismatch vs fresh BitExtractor");
+
+    // Verify SetSourceSlice preserves exact bit Position when expanding from 6-byte header to full frame
+    byte[] hdr6 = new byte[6];
+    Array.Copy(frame, 0, hdr6, 0, 6);
+    object extSlice = beCtor.Invoke(new object[] { Array.Empty<byte>() });
+    Action<byte[], int> resetSlice = (Action<byte[], int>)Delegate.CreateDelegate(typeof(Action<byte[], int>), extSlice, resetMi);
+    Action<byte[], int> setSlice = (Action<byte[], int>)Delegate.CreateDelegate(typeof(Action<byte[], int>), extSlice, sliceMi);
+    Func<int, int> readSlice = (Func<int, int>)Delegate.CreateDelegate(typeof(Func<int, int>), extSlice, readMi);
+    resetSlice(hdr6, 6);
+    int a1 = readSlice(16);
+    int a2 = readSlice(11);
+    int posBeforeExpand = (int)posProp.GetValue(extSlice);
+    setSlice(frame, frame.Length);
+    Assert((int)posProp.GetValue(extSlice) == posBeforeExpand, "W61.6: SetSourceSlice must preserve bit Position");
+    int a3 = readSlice(24);
+    object extDirect = beCtor.Invoke(new object[] { frame });
+    Func<int, int> readDirect = (Func<int, int>)Delegate.CreateDelegate(typeof(Func<int, int>), extDirect, readMi);
+    Assert(a1 == readDirect(16) && a2 == readDirect(11) && a3 == readDirect(24),
+        "W61.6: SetSourceSlice bit-stream continuation mismatch");
+
+    // Warmup & prove 0 bytes allocated across 100 steady-state cycles
+    BlockBuffer<byte> bbZero = new(() => frame, null, frame);
+    byte[] targetZero = new byte[768];
+    for (int w = 0; w < 8; w++) {
+        bbZero.ReadInto(targetZero, 0, 6);
+        resetReuse(targetZero, 6);
+        _ = readReuse(16);
+        bbZero.ReadInto(targetZero, 6, frame.Length - 6);
+        sliceReuse(targetZero, frame.Length);
+        _ = readReuse(16);
+    }
+    long allocBefore = GC.GetAllocatedBytesForCurrentThread();
+    for (int r = 0; r < 100; r++) {
+        bbZero.ReadInto(targetZero, 0, 6);
+        resetReuse(targetZero, 6);
+        _ = readReuse(16);
+        bbZero.ReadInto(targetZero, 6, frame.Length - 6);
+        sliceReuse(targetZero, frame.Length);
+        _ = readReuse(16);
+    }
+    long allocAfter = GC.GetAllocatedBytesForCurrentThread() - allocBefore;
+    Assert(allocAfter == 0, $"W61.6: BlockBuffer.ReadInto + BitExtractor.Reset/SetSourceSlice allocated {allocAfter} bytes (expected 0)");
+
+    // 2. Real synthetic VBR E-AC-3 decode sanity after zero-GC header/body/decoder refactors
+    byte[] vbrBytes = BuildSyntheticVbrEac3Stream(new[] { 128, 192, 160, 128 });
+    using MemoryStream vbrMs = new(vbrBytes, writable: false);
+    BlockBuffer<byte> vbrBlock = BlockBuffer<byte>.Create(vbrMs, 4096);
+    EnhancedAC3Decoder dec = new(vbrBlock, vbrBytes.Length);
+    float[] outSamples = new float[dec.ChannelCount * 1536];
+    for (int f = 0; f < 4; f++) {
+        dec.DecodeBlock(outSamples, 0, outSamples.Length);
+        for (int i = 0; i < outSamples.Length; i++) {
+            Assert(float.IsFinite(outSamples[i]), $"W61.6: EnhancedAC3Decoder produced non-finite sample at frame {f}, idx {i}");
+        }
+    }
+});
+
 if (!string.IsNullOrEmpty(testFilter) && passed == 0) {
     Console.WriteLine($"NO_CS_TESTS_MATCHED filter='{testFilter}'");
     return 0;
@@ -6697,7 +6815,8 @@ def _py_stage9_w51_vocal_cache_ux_loudness_volume_contracts() -> None:
     loader_v42_src = loader_src + "\n" + (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.SpatialV42.cs").read_text(encoding="utf-8")
     out_src = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Audio" / "AndroidAudioOutput.cs").read_text(encoding="utf-8") + "\n" + (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Audio" / "AndroidAudioOutput.TransportAndTelemetry.cs").read_text(encoding="utf-8")
     assert "PreFillNativePlaybackRing(" in out_src, "W51.5 missing PreFillNativePlaybackRing in AndroidAudioOutput.cs"
-    assert "startupDelayMs: 1400" in loader_v42_src, "W51.5 missing staggered LGSR startupDelayMs"
+    _lgsr_delays = [int(m) for m in re.findall(r"startupDelayMs:\s*(\d+)", loader_v42_src)]
+    assert any(d >= 1400 for d in _lgsr_delays), f"W51.5 missing staggered LGSR startupDelayMs >= 1400 (found {_lgsr_delays})"
 
     # W51.6: Next-track loudness pre-scan & sample-0 priming
     tag_src = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Services" / "AudioTagReader.cs").read_text(encoding="utf-8")
@@ -7379,6 +7498,75 @@ def _py_stage22_w61_5_zero_fbo_120hz_offui_modal_xrun_contracts() -> None:
     )
 
 
+def _py_stage23_w61_6_zero_gc_eac3_lgsr_120hz_contracts() -> None:
+    """W61.6: Zero-GC E-AC-3 JOC, chunked LGSR + 4.5s settle, and 120 Hz UI/GPU headroom invariants."""
+    be_cs = (REPO_ROOT / "Cavern.Format" / "Utilities" / "BitExtractor.cs").read_text(encoding="utf-8")
+    assert "public void Reset(byte[] source, int byteLength)" in be_cs and "public void SetSourceSlice(byte[] source, int byteLength)" in be_cs, (
+        "W61.6: BitExtractor must expose Reset and SetSourceSlice for zero-GC header/frame decoding"
+    )
+    bb_cs = (REPO_ROOT / "Cavern.Format" / "Utilities" / "BlockBuffer.cs").read_text(encoding="utf-8")
+    assert "public int ReadInto(T[] target, int offset, int elements)" in bb_cs, (
+        "W61.6: BlockBuffer must expose zero-alloc ReadInto"
+    )
+    hdr_cs = (REPO_ROOT / "Cavern.Format" / "Transcoders" / "EnhancedAC3Header.cs").read_text(encoding="utf-8")
+    assert "decodeExtractor" in hdr_cs and "ReadInto(" in hdr_cs and "GetChannelArrangement(ref ReferenceChannel[] channels)" in hdr_cs, (
+        "W61.6: EnhancedAC3Header must reuse decodeBuffer/decodeExtractor via ReadInto and zero-alloc GetChannelArrangement"
+    )
+    alloc_cs = (REPO_ROOT / "Cavern.Format" / "Transcoders" / "EnhancedAC3Body" / "Allocation.cs").read_text(encoding="utf-8")
+    assert "mantissaExtractor.Reset(" in alloc_cs and "new BitExtractor(rawMantissa)" not in alloc_cs, (
+        "W61.6: Allocation.ReadTransformCoeffs must reuse mantissaExtractor instead of allocating new BitExtractor per channel*block"
+    )
+    joc_dec_cs = (REPO_ROOT / "Cavern.Format" / "Decoders" / "EnhancedAC3" / "JointObjectCodingDecoder.cs").read_text(encoding="utf-8")
+    assert "ThreadPool.QueueUserWorkItem" not in joc_dec_cs, (
+        "W61.6: JointObjectCodingDecoder.GetMixingMatrices must run inline without ThreadPool closure/boxing allocations"
+    )
+    eac3_rend_cs = (REPO_ROOT / "Cavern.Format" / "Renderers" / "EnhancedAC3Renderer.cs").read_text(encoding="utf-8")
+    assert "readonly float[][] jocSources" in eac3_rend_cs, (
+        "W61.6: EnhancedAC3Renderer must cache jocSources field instead of allocating per timeslot"
+    )
+    eac3_dec_cs = (REPO_ROOT / "Cavern.Format" / "Decoders" / "EnhancedAC3Decoder.cs").read_text(encoding="utf-8")
+    assert "orderedOutputKeys" in eac3_dec_cs and "outputs.OrderBy(" not in eac3_dec_cs, (
+        "W61.6: EnhancedAC3Decoder must use cached orderedOutputKeys instead of per-frame LINQ OrderBy"
+    )
+    oam_cs = (REPO_ROOT / "Cavern.Format" / "Decoders" / "EnhancedAC3" / "ObjectAudioMetadata.cs").read_text(encoding="utf-8")
+    assert "ReadBitsInto(" in oam_cs and "standardAssignmentScratch" in oam_cs, (
+        "W61.6: ObjectAudioMetadata must reuse bed assignment bool[] via ReadBitsInto"
+    )
+    lgsr_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Services" / "LosslessTwinDiscoveryService.cs").read_text(encoding="utf-8")
+    assert "UnifyPcmBytesToStereoFloat" not in lgsr_cs and "ReadWavSampleNormalized" in lgsr_cs, (
+        "W61.6: LosslessTwinDiscoveryService must decode MediaCodec buffers via chunked blocks without per-chunk UnifyPcmBytesToStereoFloat LOH allocs"
+    )
+    sp42_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.SpatialV42.cs").read_text(encoding="utf-8")
+    ml_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.MediaLoader.cs").read_text(encoding="utf-8")
+    assert "startupDelayMs: 4500" in sp42_cs and "startupDelayMs: wasPlaying ? 4500 : 1200" in ml_cs, (
+        "W61.6: Auto-load LGSR must use 4500ms settle delay to avoid transient MediaCodec FD/GC churn during rapid track switches"
+    )
+    pt_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.PlayerTab.cs").read_text(encoding="utf-8")
+    assert "if (!isNowPlayingSheetOpen)" in pt_cs and "if (activeNowPlayingSubView == 2)" in pt_cs, (
+        "W61.6: SyncPlaybackUi must skip hidden NowPlaying updates and gate inactive subviews"
+    )
+    np_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.NowPlayingSheet.cs").read_text(encoding="utf-8")
+    ma_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.cs").read_text(encoding="utf-8")
+    assert "BehindViewsProvider = () => [backdropView]" in np_cs, (
+        "W61.6: miniPlayerBarHost must capture backdropView only instead of software-drawing full contentFrame"
+    )
+    assert "BehindViewsProvider = () => [backdropView]" in ma_cs, (
+        "W61.6: navFrostedHost must capture backdropView only instead of software-drawing full contentFrame"
+    )
+    theme_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Theme" / "OneUiTheme.Controls.cs").read_text(encoding="utf-8")
+    assert "cachedBackdropBitmap" in theme_cs and "canvas.DrawBitmap(cachedBackdropBitmap," in theme_cs, (
+        "W61.6: OneUiBackdropView must bake gradients into a cached downscaled Bitmap to eliminate 4x full-screen overdraw"
+    )
+    lib_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.PlayerMusic.Library.cs").read_text(encoding="utf-8")
+    assert "int inspectLimit = 12;" in lib_cs, (
+        "W61.6: ShowSmartCleanInspectorModal must cap initial inflation to 12 items to eliminate 124ms frame jank"
+    )
+    comp_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Views" / "OneUiComponents.cs").read_text(encoding="utf-8")
+    assert "SetBackgroundBlurRadius(" in comp_cs and "BlurBehindRadius" not in comp_cs, (
+        "W61.6: OneUiModalDialog must use single-pass SetBackgroundBlurRadius (REG-V4-005) without redundant full-screen BlurBehindRadius"
+    )
+
+
 PYTHON_CHECKS = [
     ("PY_StudioExportLifecycle_StreamingExportSink_FlacVsLgsr", _py_studio_export_lifecycle_check),
     ("PY_SpatialChoreo_SpatialGovernor_CntcAndMoodDigest", _py_spatial_choreo_cntc_and_mood_check),
@@ -7404,6 +7592,7 @@ PYTHON_CHECKS = [
     ("PY_T20_TrackB_LiveQaRemediation_Contracts", _py_stage20_trackb_live_qa_remediation_contracts),
     ("PY_T21_W59_W60_QaV3_Chaos_Headroom_Scarlett_Contracts", _py_stage21_qa_v3_chaos_headroom_scarlett_contracts),
     ("PY_T22_W61_5_ZeroFbo120Hz_OffUiCleanup_ModalCap_XRunPause_Contracts", _py_stage22_w61_5_zero_fbo_120hz_offui_modal_xrun_contracts),
+    ("PY_T23_W61_6_ZeroGcEac3_LgsrChunked_120HzUiGpu_Contracts", _py_stage23_w61_6_zero_gc_eac3_lgsr_120hz_contracts),
 ]
 
 

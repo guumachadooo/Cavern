@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 
 using Cavern.Format.Consts;
 using Cavern.Format.Utilities;
@@ -21,6 +21,11 @@ namespace Cavern.Format.Transcoders {
             int mantissaBits;
 
             /// <summary>
+            /// Reusable bitstream reader for <see cref="rawMantissa"/>.
+            /// </summary>
+            readonly BitExtractor mantissaExtractor = new BitExtractor();
+
+            /// <summary>
             /// Read the encoded mantissa values and convert them to transform coeffs into the <paramref name="target"/> array.
             /// </summary>
             public void ReadTransformCoeffs(BitExtractor extractor, float[] target, int start, int end) {
@@ -39,7 +44,8 @@ namespace Cavern.Format.Transcoders {
                     ((bapReads >> 16) & 0xFF) * bitsToRead[3] +
                     (host.bap4Pos + (bapReads >> 24)) / 2 * bitsToRead[4]);
                 extractor.ReadBitsInto(ref rawMantissa, mantissaBits);
-                DecodeTransformCoeffs(new BitExtractor(rawMantissa), target, start, end);
+                mantissaExtractor.Reset(rawMantissa, rawMantissa.Length);
+                DecodeTransformCoeffs(mantissaExtractor, target, start, end);
                 Array.Clear(target, 0, start);
                 Array.Clear(target, end, target.Length - end);
             }

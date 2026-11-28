@@ -311,7 +311,7 @@ public static class OneUiModalDialog {
 
         LinearLayout card = new(ctx) { Orientation = Orientation.Vertical };
         card.Background = OneUiTheme.CreateSecQsDetailDrawable(ctx, crossWindowBlur);
-        card.Elevation = dp(20);
+        card.Elevation = dp(10);
         card.SetPadding(dp(20), dp(18), dp(20), dp(16));
 
         // Header with crisp One UI 9 vector badge + optional '?' help trigger
@@ -430,14 +430,9 @@ public static class OneUiModalDialog {
 
             if (crossWindowBlur && OperatingSystem.IsAndroidVersionAtLeast(31)) {
                 try {
-                    int blurRadiusPx = Math.Clamp(dp(OneUiTheme.SecQsDetailBlurRadiusDp), 24, 96);
-                    dialog.Window.AddFlags(WindowManagerFlags.BlurBehind);
+                    // Single-pass API 31+ SetBackgroundBlurRadius (REG-V4-005 SecQSDetail) without redundant full-screen BlurBehind pass
+                    int blurRadiusPx = Math.Clamp(dp(OneUiTheme.SecQsDetailBlurRadiusDp), 16, 36);
                     dialog.Window.SetBackgroundBlurRadius(blurRadiusPx);
-                    WindowManagerLayoutParams wlp = dialog.Window.Attributes;
-                    if (wlp != null) {
-                        wlp.BlurBehindRadius = blurRadiusPx;
-                        dialog.Window.Attributes = wlp;
-                    }
                 } catch {
                     // Fallback surface already retains WCAG AA contrast
                 }

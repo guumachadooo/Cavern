@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Runtime.CompilerServices;
 
 namespace Cavern.Format.Utilities {
@@ -47,6 +47,23 @@ namespace Cavern.Format.Utilities {
         public BitExtractor(byte[] source, int lastByte) {
             this.source = source;
             BackPosition = lastByte * 8;
+        }
+
+        /// <summary>
+        /// Reuse this extractor on a new byte array slice without allocating a new <see cref="BitExtractor"/>.
+        /// </summary>
+        public void Reset(byte[] source, int byteLength) {
+            this.source = source;
+            Position = 0;
+            BackPosition = source != null ? byteLength * 8 : 0;
+        }
+
+        /// <summary>
+        /// Update the backing buffer and readable byte length while preserving the current bit <see cref="Position"/>.
+        /// </summary>
+        public void SetSourceSlice(byte[] source, int byteLength) {
+            this.source = source;
+            BackPosition = source != null ? byteLength * 8 : 0;
         }
 
         /// <summary>

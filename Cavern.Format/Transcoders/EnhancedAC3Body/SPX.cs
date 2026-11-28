@@ -1,4 +1,4 @@
-﻿using Cavern.Format.Utilities;
+using Cavern.Format.Utilities;
 
 namespace Cavern.Format.Transcoders {
     partial class EnhancedAC3Body {
@@ -21,7 +21,11 @@ namespace Cavern.Format.Transcoders {
                     spx_begin_subbnd = spxbegf < 6 ? spxbegf + 2 : (spxbegf * 2 - 3);
                     spx_end_subbnd = spxendf < 3 ? spxendf + 5 : (spxendf * 2 + 3);
                     if (spxbndstrce = extractor.ReadBit()) {
-                        spxbndstrc = new bool[spx_end_subbnd];
+                        if (spxbndstrc == null || spxbndstrc.Length < spx_end_subbnd) {
+                            spxbndstrc = new bool[spx_end_subbnd];
+                        } else {
+                            System.Array.Clear(spxbndstrc, 0, spx_end_subbnd);
+                        }
                         for (int band = spx_begin_subbnd + 1; band < spx_end_subbnd; band++) {
                             spxbndstrc[band] = extractor.ReadBit();
                         }

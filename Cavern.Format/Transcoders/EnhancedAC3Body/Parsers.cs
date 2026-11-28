@@ -5,9 +5,15 @@ namespace Cavern.Format.Transcoders {
         /// </summary>
         void ParseSPX() {
             nspxbnds = 1;
-            spxbndsztab = new int[spx_end_subbnd];
+            if (spxbndsztab == null || spxbndsztab.Length < spx_end_subbnd) {
+                spxbndsztab = new int[spx_end_subbnd];
+            }
             spxbndsztab[0] = 12;
-            spxbndstrc = new bool[spx_end_subbnd];
+            if (spxbndstrc == null || spxbndstrc.Length < spx_end_subbnd) {
+                spxbndstrc = new bool[spx_end_subbnd];
+            } else {
+                System.Array.Clear(spxbndstrc, 0, spx_end_subbnd);
+            }
             for (int bnd = spx_begin_subbnd + 1; bnd < spx_end_subbnd; ++bnd) {
                 if (!spxbndstrc[bnd]) {
                     spxbndsztab[nspxbnds] = 12;
@@ -17,8 +23,12 @@ namespace Cavern.Format.Transcoders {
                 }
             }
             for (int channel = 0; channel < channels.Length; ++channel) {
-                spxcoexp[channel] = new int[nspxbnds];
-                spxcomant[channel] = new int[nspxbnds];
+                if (spxcoexp[channel] == null || spxcoexp[channel].Length < nspxbnds) {
+                    spxcoexp[channel] = new int[nspxbnds];
+                }
+                if (spxcomant[channel] == null || spxcomant[channel].Length < nspxbnds) {
+                    spxcomant[channel] = new int[nspxbnds];
+                }
             }
         }
 

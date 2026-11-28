@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Runtime.CompilerServices;
 
 using Cavern.Channels;
@@ -91,16 +91,28 @@ namespace Cavern.Format.Transcoders {
         int frmsizecod;
 
         /// <summary>
+        /// Reusable syncframe byte buffer to avoid per-frame allocations during decoding.
+        /// </summary>
+        byte[] decodeBuffer = new byte[4096];
+
+        /// <summary>
+        /// Reusable bitstream reader bound to <see cref="decodeBuffer"/>.
+        /// </summary>
+        readonly BitExtractor decodeExtractor = new BitExtractor();
+
+        /// <summary>
         /// Reads an E-AC-3 header from a bitstream.
         /// </summary>
         /// <remarks>Has to read a calculated number of bytes from the source stream.</remarks>
         /// <returns>A <see cref="BitExtractor"/> that continues at the beginning of the audio frame
         /// or null if the frame is invalid or the end of stream is reached.</returns>
         public BitExtractor Decode(BlockBuffer<byte> reader) {
-            BitExtractor extractor = new BitExtractor(reader.Read(mustDecode));
-            if (!extractor.Readable) {
+            int headRead = reader.ReadInto(decodeBuffer, 0, mustDecode);
+            if (headRead < mustDecode) {
                 return null;
             }
+            decodeExtractor.Reset(decodeBuffer, mustDecode);
+            BitExtractor extractor = decodeExtractor;
 
             int readSyncWord = extractor.Read(16);
             if (readSyncWord != syncWord) {
@@ -137,7 +149,15 @@ namespace Cavern.Format.Transcoders {
                 bsmod = extractor.Read(3);
                 ChannelMode = extractor.Read(3);
             }
-            extractor.Expand(reader.Read(WordsPerSyncframe * 2 - mustDecode));
+            int totalBytes = WordsPerSyncframe * 2;
+            if (totalBytes > decodeBuffer.Length) {
+                Array.Resize(ref decodeBuffer, totalBytes);
+            }
+            int remaining = totalBytes - mustDecode;
+            if (remaining > 0) {
+                reader.ReadInto(decodeBuffer, mustDecode, remaining);
+            }
+            extractor.SetSourceSlice(decodeBuffer, totalBytes);
 
             if (StreamType == StreamTypes.Dependent) {
                 SubstreamID += 8; // There can be 8 dependent and independent substreams, both start at 0
@@ -195,7 +215,20 @@ namespace Cavern.Format.Transcoders {
         /// Gets the channels contained in the stream in order.
         /// </summary>
         public ReferenceChannel[] GetChannelArrangement() {
-            ReferenceChannel[] channels = channelArrangements[ChannelMode].FastClone();
+            ReferenceChannel[] channels = null;
+            GetChannelArrangement(ref channels);
+            return channels;
+        }
+
+        /// <summary>
+        /// Writes the channels contained in the stream in order into a reusable array, reallocating only when size changes.
+        /// </summary>
+        public void GetChannelArrangement(ref ReferenceChannel[] channels) {
+            ReferenceChannel[] template = channelArrangements[ChannelMode];
+            if (channels == null || channels.Length != template.Length) {
+                channels = new ReferenceChannel[template.Length];
+            }
+            Array.Copy(template, channels, template.Length);
             if (channelMapping.HasValue) {
                 int channel = 0;
                 for (int i = channelMappingBits - 1; i > 0; --i) {
@@ -209,7 +242,6 @@ namespace Cavern.Format.Transcoders {
                     }
                 }
             }
-            return channels;
         }
 
         /// <summary>

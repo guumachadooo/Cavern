@@ -122,8 +122,8 @@ public partial class MainActivity {
             CornerRadiusDp = 22f,
             GlazeTopColor = OneUiTheme.SurfaceFloatingBar,
             GlazeBottomColor = OneUiTheme.SurfaceFloatingBar,
-            BehindViewsProvider = () => [backdropView, behindContentView],
-            Elevation = Dp(12)
+            BehindViewsProvider = () => [backdropView],
+            Elevation = Dp(6)
         };
         miniPlayerBarHost.SetPadding(Dp(10), Dp(7), Dp(10), Dp(7));
 
@@ -609,14 +609,24 @@ public partial class MainActivity {
         if (showStage3d) {
             musicVideoStage?.PauseVideoDecoderOnly();
             Refresh3DStageProVisibility();
-            UpdateRoomCanvas();
+            if (playerEngine != null) {
+                SyncPlaybackUi(playerEngine.IsPlaying, playerEngine.CurrentSeconds, playerEngine.TotalSeconds);
+            } else {
+                UpdateRoomCanvas();
+            }
             RefreshSpatialChoreoClarifierUi();
         } else if (activeNowPlayingSubView == 1) {
             SetPlayerStageMode(PlayerStageMode.Lyrics, animate: false);
             RefreshLyricsSingDockUi();
+            if (playerEngine != null) {
+                SyncPlaybackUi(playerEngine.IsPlaying, playerEngine.CurrentSeconds, playerEngine.TotalSeconds);
+            }
         } else {
             bool hasVideo = currentMediaMeta?.HasVideo == true;
             SetPlayerStageMode(hasVideo ? PlayerStageMode.Video : PlayerStageMode.Cover, animate: false);
+            if (playerEngine != null) {
+                SyncPlaybackUi(playerEngine.IsPlaying, playerEngine.CurrentSeconds, playerEngine.TotalSeconds);
+            }
             nowPlayingSheetContentHost?.Post(() => UpdatePlayTabSpacingForViewport(force: true));
         }
         SyncPredictiveBackRegistration();

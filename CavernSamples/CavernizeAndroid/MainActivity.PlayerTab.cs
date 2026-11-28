@@ -1342,13 +1342,12 @@ public partial class MainActivity {
 
     void SyncPlaybackUi(bool isPlaying, double curSeconds, double totSeconds) {
         RefreshMiniPlayerPlaybackUi(isPlaying, curSeconds, totSeconds);
-        RefreshRoomTransportButtons();
+        if (!isNowPlayingSheetOpen) {
+            return;
+        }
         int prog = totSeconds > 0 ? Math.Clamp((int)(curSeconds / totSeconds * 1000.0), 0, 1000) : 0;
         string curStr = $"{TimeSpan.FromSeconds(Math.Max(0, curSeconds)):mm\\:ss}";
         string totStr = $"{TimeSpan.FromSeconds(Math.Max(0, totSeconds)):mm\\:ss}";
-        if (roomMiniTimeText != null && !isUserSeeking) {
-            roomMiniTimeText.Text = $"{curStr} / {totStr}";
-        }
 
         void ApplyToWaveBar(OneUiWaveMediaSeekBar bar) {
             if (bar == null) return;
@@ -1360,10 +1359,18 @@ public partial class MainActivity {
                 bar.Invalidate();
             }
         }
-        ApplyToWaveBar(playbackSeekBar);
-        ApplyToWaveBar(musicWaveSeekBar);
-        RefreshMusicPlayerControlsUi();
-        UpdateRoomCanvas();
+
+        if (activeNowPlayingSubView == 2) {
+            RefreshRoomTransportButtons();
+            if (roomMiniTimeText != null && !isUserSeeking) {
+                roomMiniTimeText.Text = $"{curStr} / {totStr}";
+            }
+            ApplyToWaveBar(playbackSeekBar);
+            UpdateRoomCanvas();
+        } else {
+            ApplyToWaveBar(musicWaveSeekBar);
+            RefreshMusicPlayerControlsUi();
+        }
     }
 
     void SyncRoomSlidersFromEngine() {

@@ -353,13 +353,14 @@ public sealed class OneUiBackdropView : View {
     int cachedC1;
     int cachedC2;
     int cachedC3;
-    RadialGradient cachedGrad1;
-    RadialGradient cachedGrad2;
-    RadialGradient cachedGrad3;
+    Bitmap cachedBackdropBitmap;
+    readonly Paint backdropBitmapPaint = new(PaintFlags.FilterBitmap);
+    readonly Rect drawDestRect = new();
 
     public OneUiBackdropView(Context context) : base(context) {
         basePaint.Color = OneUiTheme.BgScreen;
         basePaint.SetStyle(Paint.Style.Fill);
+        backdropBitmapPaint.Dither = true;
     }
 
     public void SetMediaAccent(Color? primary, Color? secondary) {
@@ -379,11 +380,6 @@ public sealed class OneUiBackdropView : View {
         if (iw <= 0 || ih <= 0) {
             return;
         }
-        float w = iw;
-        float h = ih;
-
-        basePaint.Color = OneUiTheme.BgScreen;
-        canvas.DrawRect(0, 0, w, h, basePaint);
 
         Color p1 = mediaPrimary ?? OneUiTheme.Primary;
         Color p2 = mediaSecondary ?? OneUiTheme.Tertiary;
@@ -395,20 +391,43 @@ public sealed class OneUiBackdropView : View {
         int c2 = Color.Argb(alpha2, p2.R, p2.G, p2.B).ToArgb();
         int c3 = Color.Argb(alpha3, p3.R, p3.G, p3.B).ToArgb();
 
-        float maxDim = Math.Max(w, h);
-        float r1 = maxDim * 0.58f;
-        float r2 = maxDim * 0.50f;
-        float r3 = maxDim * 0.48f;
-
         if (cachedW != iw || cachedH != ih || cachedC1 != c1 || cachedC2 != c2 || cachedC3 != c3 ||
-            cachedGrad1 == null || cachedGrad2 == null || cachedGrad3 == null) {
-            cachedGrad1?.Dispose();
-            cachedGrad2?.Dispose();
-            cachedGrad3?.Dispose();
+            cachedBackdropBitmap == null || cachedBackdropBitmap.IsRecycled) {
+            const int downscale = 8;
+            int bw = Math.Clamp(iw / downscale, 32, 240);
+            int bh = Math.Clamp(ih / downscale, 32, 480);
+            if (cachedBackdropBitmap == null || cachedBackdropBitmap.IsRecycled ||
+                cachedBackdropBitmap.Width != bw || cachedBackdropBitmap.Height != bh) {
+                cachedBackdropBitmap?.Recycle();
+                cachedBackdropBitmap?.Dispose();
+                cachedBackdropBitmap = Bitmap.CreateBitmap(bw, bh, Bitmap.Config.Argb8888!);
+            }
+
+            using Canvas offCanvas = new(cachedBackdropBitmap);
+            float fw = bw;
+            float fh = bh;
+            basePaint.Color = OneUiTheme.BgScreen;
+            offCanvas.DrawRect(0, 0, fw, fh, basePaint);
+
+            float maxDim = Math.Max(fw, fh);
+            float r1 = Math.Max(1f, maxDim * 0.58f);
+            float r2 = Math.Max(1f, maxDim * 0.50f);
+            float r3 = Math.Max(1f, maxDim * 0.48f);
             int transp = Color.Transparent.ToArgb();
-            cachedGrad1 = new RadialGradient(w * 0.30f, h * 0.12f, Math.Max(1f, r1), [c1, transp], [0f, 1f], Shader.TileMode.Clamp!);
-            cachedGrad2 = new RadialGradient(w * 0.86f, h * 0.44f, Math.Max(1f, r2), [c2, transp], [0f, 1f], Shader.TileMode.Clamp!);
-            cachedGrad3 = new RadialGradient(w * 0.22f, h * 0.86f, Math.Max(1f, r3), [c3, transp], [0f, 1f], Shader.TileMode.Clamp!);
+
+            using RadialGradient g1 = new(fw * 0.30f, fh * 0.12f, r1, [c1, transp], [0f, 1f], Shader.TileMode.Clamp!);
+            orbPaint.SetShader(g1);
+            offCanvas.DrawCircle(fw * 0.30f, fh * 0.12f, r1, orbPaint);
+
+            using RadialGradient g2 = new(fw * 0.86f, fh * 0.44f, r2, [c2, transp], [0f, 1f], Shader.TileMode.Clamp!);
+            orbPaint.SetShader(g2);
+            offCanvas.DrawCircle(fw * 0.86f, fh * 0.44f, r2, orbPaint);
+
+            using RadialGradient g3 = new(fw * 0.22f, fh * 0.86f, r3, [c3, transp], [0f, 1f], Shader.TileMode.Clamp!);
+            orbPaint.SetShader(g3);
+            offCanvas.DrawCircle(fw * 0.22f, fh * 0.86f, r3, orbPaint);
+            orbPaint.SetShader(null);
+
             cachedW = iw;
             cachedH = ih;
             cachedC1 = c1;
@@ -416,24 +435,16 @@ public sealed class OneUiBackdropView : View {
             cachedC3 = c3;
         }
 
-        // Smooth analytical radial bokeh orbs (zero full-screen RenderEffect GPU pass, zero per-draw shader allocs)
-        orbPaint.SetShader(cachedGrad1);
-        canvas.DrawCircle(w * 0.30f, h * 0.12f, r1, orbPaint);
-        orbPaint.SetShader(cachedGrad2);
-        canvas.DrawCircle(w * 0.86f, h * 0.44f, r2, orbPaint);
-        orbPaint.SetShader(cachedGrad3);
-        canvas.DrawCircle(w * 0.22f, h * 0.86f, r3, orbPaint);
-        orbPaint.SetShader(null);
+        // Single hardware-filtered quad draw (replaces 4x 1440x3120 radial-gradient overdraw passes per frame)
+        drawDestRect.Set(0, 0, iw, ih);
+        canvas.DrawBitmap(cachedBackdropBitmap, null, drawDestRect, backdropBitmapPaint);
     }
 
     protected override void Dispose(bool disposing) {
         if (disposing) {
-            cachedGrad1?.Dispose();
-            cachedGrad2?.Dispose();
-            cachedGrad3?.Dispose();
-            cachedGrad1 = null;
-            cachedGrad2 = null;
-            cachedGrad3 = null;
+            cachedBackdropBitmap?.Recycle();
+            cachedBackdropBitmap?.Dispose();
+            cachedBackdropBitmap = null;
         }
         base.Dispose(disposing);
     }

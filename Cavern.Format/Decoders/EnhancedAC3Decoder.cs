@@ -85,6 +85,16 @@ namespace Cavern.Format.Decoders {
         readonly Dictionary<ReferenceChannel, float[]> outputs = new Dictionary<ReferenceChannel, float[]>();
 
         /// <summary>
+        /// Cached ascending-sorted keys of <see cref="outputs"/> to avoid per-frame LINQ sorting allocations.
+        /// </summary>
+        ReferenceChannel[] orderedOutputKeys = Array.Empty<ReferenceChannel>();
+
+        /// <summary>
+        /// Set when a new channel key is inserted into <see cref="outputs"/> so <see cref="orderedOutputKeys"/> refreshes once.
+        /// </summary>
+        bool orderedOutputKeysDirty = true;
+
+        /// <summary>
         /// Indexed VBR frame byte/sample offsets for accurate <see cref="Seek(long)"/> without linear re-decode.
         /// </summary>
         readonly List<SeekFrameEntry> seekIndex = new List<SeekFrameEntry>();
@@ -324,9 +334,16 @@ namespace Cavern.Format.Decoders {
                     }
                 }
                 for (int i = 0, c = body.Channels.Count; i < c; ++i) {
-                    outputs[body.Channels[i]] = body.FrameResult[i];
+                    ReferenceChannel ch = body.Channels[i];
+                    if (!outputs.ContainsKey(ch)) {
+                        orderedOutputKeysDirty = true;
+                    }
+                    outputs[ch] = body.FrameResult[i];
                 }
                 if (header.LFE) {
+                    if (!outputs.ContainsKey(ReferenceChannel.ScreenLFE)) {
+                        orderedOutputKeysDirty = true;
+                    }
                     outputs[ReferenceChannel.ScreenLFE] = body.LFEResult;
                 }
 
@@ -344,10 +361,14 @@ namespace Cavern.Format.Decoders {
                 outCache = new float[outLength];
             }
 
-            int channelIndex = 0;
-            IOrderedEnumerable<KeyValuePair<ReferenceChannel, float[]>> orderedChannels = outputs.OrderBy(x => x.Key);
-            foreach (KeyValuePair<ReferenceChannel, float[]> channel in orderedChannels) {
-                WaveformUtils.Insert(channel.Value, outCache, channelIndex++, outputs.Count);
+            if (orderedOutputKeysDirty || orderedOutputKeys.Length != outputs.Count) {
+                orderedOutputKeys = new ReferenceChannel[outputs.Count];
+                outputs.Keys.CopyTo(orderedOutputKeys, 0);
+                Array.Sort(orderedOutputKeys);
+                orderedOutputKeysDirty = false;
+            }
+            for (int channelIndex = 0; channelIndex < orderedOutputKeys.Length; channelIndex++) {
+                WaveformUtils.Insert(outputs[orderedOutputKeys[channelIndex]], outCache, channelIndex, outputs.Count);
             }
 
             long timeslotByteEnd = Finished ? streamByteOffset : pendingSyncByteStart;

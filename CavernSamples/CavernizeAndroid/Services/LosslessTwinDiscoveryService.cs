@@ -690,16 +690,19 @@ public static partial class LosslessTwinDiscoveryService {
                 codec.Start();
                 codecStarted = true;
 
-                int initCap = Math.Min(Math.Max(sampleRate * 4, 65536), MaxDecodedTwinFrames);
-                List<float> listL = new(initCap);
-                List<float> listR = new(initCap);
+                const int blockFrames = 65536;
+                List<(float[] L, float[] R, int Count)> blocks = [];
+                float[] curL = new float[blockFrames];
+                float[] curR = new float[blockFrames];
+                int curCount = 0;
+                int totalFrames = 0;
                 using MediaCodec.BufferInfo info = new();
                 byte[] chunk = Array.Empty<byte>();
                 bool inputDone = false;
                 int pcmEncoding = (int)Android.Media.Encoding.Pcm16bit;
                 int drainRetries = 0;
 
-                while (listL.Count < MaxDecodedTwinFrames) {
+                while (totalFrames < MaxDecodedTwinFrames) {
                     ct.ThrowIfCancellationRequested();
                     if (!inputDone) {
                         int inIdx = codec.DequeueInputBuffer(10000);
@@ -740,14 +743,27 @@ public static partial class LosslessTwinDiscoveryService {
                                 outBuf.Get(chunk, 0, info.Size);
 
                                 ResolveMediaCodecPcmFormat(pcmEncoding, out int bits, out bool isFloat);
-                                int frameBytes = (bits / 8) * outChannels;
+                                int bytesPerSample = bits / 8;
+                                int frameBytes = bytesPerSample * outChannels;
                                 int frames = frameBytes > 0 ? info.Size / frameBytes : 0;
                                 if (frames > 0) {
-                                    KaiserSincResampler.UnifyPcmBytesToStereoFloat(chunk, frames * frameBytes, outChannels, bits, isFloat, out float[] cL, out float[] cR);
-                                    int take = Math.Min(frames, MaxDecodedTwinFrames - listL.Count);
+                                    int take = Math.Min(frames, MaxDecodedTwinFrames - totalFrames);
                                     for (int s = 0; s < take; s++) {
-                                        listL.Add(cL[s]);
-                                        listR.Add(cR[s]);
+                                        int baseOff = s * frameBytes;
+                                        float l = ReadWavSampleNormalized(chunk, baseOff, bits, isFloat);
+                                        float r = outChannels > 1
+                                            ? ReadWavSampleNormalized(chunk, baseOff + bytesPerSample, bits, isFloat)
+                                            : l;
+                                        curL[curCount] = SanitizeFloat(l);
+                                        curR[curCount] = SanitizeFloat(r);
+                                        curCount++;
+                                        totalFrames++;
+                                        if (curCount == blockFrames) {
+                                            blocks.Add((curL, curR, curCount));
+                                            curL = new float[blockFrames];
+                                            curR = new float[blockFrames];
+                                            curCount = 0;
+                                        }
                                     }
                                 }
                             }
@@ -763,11 +779,22 @@ public static partial class LosslessTwinDiscoveryService {
                     }
                 }
 
-                if (listL.Count < SubSampleSyncEngine.GccFftSize) {
+                if (curCount > 0) {
+                    blocks.Add((curL, curR, curCount));
+                }
+                if (totalFrames < SubSampleSyncEngine.GccFftSize) {
                     return false;
                 }
-                left = listL.ToArray();
-                right = listR.ToArray();
+                left = new float[totalFrames];
+                right = new float[totalFrames];
+                int dst = 0;
+                for (int b = 0; b < blocks.Count; b++) {
+                    var (bL, bR, cnt) = blocks[b];
+                    Array.Copy(bL, 0, left, dst, cnt);
+                    Array.Copy(bR, 0, right, dst, cnt);
+                    dst += cnt;
+                    blocks[b] = default;
+                }
                 return true;
             } catch (OperationCanceledException) {
                 throw;
@@ -947,8 +974,9 @@ public static partial class LosslessTwinDiscoveryService {
                 codec.Start();
                 codecStarted = true;
 
-                int wantSamples = (int)Math.Ceiling(srcSr * seconds);
-                List<float> mono = new(Math.Min(wantSamples, 262144));
+                int wantSamples = Math.Max(SubSampleSyncEngine.GccFftSize, (int)Math.Ceiling(srcSr * seconds));
+                float[] mono = new float[wantSamples];
+                int monoCount = 0;
                 using MediaCodec.BufferInfo info = new();
                 byte[] chunk = Array.Empty<byte>();
                 bool inputDone = false;
@@ -956,7 +984,7 @@ public static partial class LosslessTwinDiscoveryService {
                 int guard = 0;
                 int drainRetries = 0;
 
-                while (mono.Count < wantSamples && guard++ < 4000) {
+                while (monoCount < wantSamples && guard++ < 4000) {
                     ct.ThrowIfCancellationRequested();
                     if (!inputDone) {
                         int inIdx = codec.DequeueInputBuffer(8000);
@@ -1001,10 +1029,14 @@ public static partial class LosslessTwinDiscoveryService {
                                 int frameBytes = bytesPerSample * outChannels;
                                 int frames = frameBytes > 0 ? info.Size / frameBytes : 0;
                                 if (frames > 0) {
-                                    KaiserSincResampler.UnifyPcmBytesToStereoFloat(chunk, frames * frameBytes, outChannels, bits, isFloat, out float[] cL, out float[] cR);
-                                    int take = Math.Min(frames, wantSamples - mono.Count);
+                                    int take = Math.Min(frames, wantSamples - monoCount);
                                     for (int f = 0; f < take; f++) {
-                                        mono.Add(0.5f * (cL[f] + cR[f]));
+                                        int baseOff = f * frameBytes;
+                                        float l = SanitizeFloat(ReadWavSampleNormalized(chunk, baseOff, bits, isFloat));
+                                        float r = outChannels > 1
+                                            ? SanitizeFloat(ReadWavSampleNormalized(chunk, baseOff + bytesPerSample, bits, isFloat))
+                                            : l;
+                                        mono[monoCount++] = 0.5f * (l + r);
                                     }
                                 }
                             }
@@ -1016,13 +1048,15 @@ public static partial class LosslessTwinDiscoveryService {
                     }
                 }
 
-                if (mono.Count < SubSampleSyncEngine.GccFftSize) {
+                if (monoCount < SubSampleSyncEngine.GccFftSize) {
                     return null;
                 }
-                float[] rawMono = mono.ToArray();
+                if (monoCount < mono.Length) {
+                    Array.Resize(ref mono, monoCount);
+                }
                 return srcSr != targetSampleRate
-                    ? new KaiserSincResampler(srcSr, targetSampleRate).ResampleMono(rawMono)
-                    : rawMono;
+                    ? new KaiserSincResampler(srcSr, targetSampleRate).ResampleMono(mono)
+                    : mono;
             } catch (OperationCanceledException) {
                 throw;
             } catch {

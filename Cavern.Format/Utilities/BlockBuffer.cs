@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.IO;
 
 namespace Cavern.Format.Utilities {
@@ -168,6 +168,36 @@ namespace Cavern.Format.Utilities {
                 }
             }
             return result;
+        }
+
+        /// <summary>
+        /// Read the next fixed number of elements directly into <paramref name="target"/> starting at
+        /// <paramref name="offset"/> without allocating a scratch array.
+        /// </summary>
+        /// <returns>The number of elements actually read (0 if end of stream).</returns>
+        public int ReadInto(T[] target, int offset, int elements) {
+            LastFetchStart = lastFetchPosition;
+            if (LastFetch == null || LastFetch.Length == 0 || elements <= 0) {
+                return 0;
+            }
+            int pointer = 0;
+            while (pointer < elements) {
+                int next = Math.Min(elements - pointer, LastFetch.Length - lastFetchPosition);
+                Array.Copy(LastFetch, lastFetchPosition, target, offset + pointer, next);
+
+                pointer += next;
+                lastFetchPosition += next;
+                if (lastFetchPosition == LastFetch.Length) {
+                    LastFetch = Fetcher();
+                    if (LastFetch == null || LastFetch.Length == 0) {
+                        Array.Clear(target, offset + pointer, elements - pointer);
+                        return pointer;
+                    }
+                    LastFetchStart = 0;
+                    lastFetchPosition = 0;
+                }
+            }
+            return pointer;
         }
 
         /// <summary>

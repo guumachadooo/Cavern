@@ -650,7 +650,7 @@ public partial class MainActivity {
                     if (!(playerEngine?.NeuralStage?.HasPlayableSeparatedStems ?? false)) {
                         TryAutoBindCachedNeuralStemsAsync(readyTrack, startupDelayMs: wasPlaying ? 350 : 0);
                     }
-                    StartLosslessTwinDiscoveryAsync(readyTrack, startupDelayMs: wasPlaying ? 900 : 0);
+                    StartLosslessTwinDiscoveryAsync(readyTrack, startupDelayMs: wasPlaying ? 4500 : 1200);
                     NotifyUiDomainChanged(
                         UiStateDomain.Room3D | UiStateDomain.StudioExport | UiStateDomain.Neural | UiStateDomain.Playback,
                         immediate: true);

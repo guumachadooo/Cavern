@@ -736,8 +736,8 @@ public partial class MainActivity : Activity, ICavernizeApp {
             CornerRadiusDp = 999f,
             GlazeTopColor = OneUiTheme.SurfaceFloatingBar,
             GlazeBottomColor = OneUiTheme.SurfaceFloatingBar,
-            BehindViewsProvider = () => [backdropView, contentFrame],
-            Elevation = Dp(14)
+            BehindViewsProvider = () => [backdropView],
+            Elevation = Dp(6)
         };
         navFrostedHost.SetPadding(Dp(5), Dp(4), Dp(5), Dp(4));
 

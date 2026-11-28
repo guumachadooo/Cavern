@@ -88,6 +88,11 @@ namespace Cavern.Format.Renderers {
         float[][] inputData = Array.Empty<float[]>();
 
         /// <summary>
+        /// Reusable channel mapping array passed into <see cref="JointObjectCodingApplier.Apply"/> per timeslot.
+        /// </summary>
+        readonly float[][] jocSources = new float[JointObjectCodingTables.inputMatrix.Length][];
+
+        /// <summary>
         /// Object samples for the last rendered timeslot.
         /// </summary>
         float[][] timeslotResult;
@@ -208,11 +213,11 @@ namespace Cavern.Format.Renderers {
             if (HasObjects = decoder.Extensions.HasObjects) {
                 decoder.Extensions.OAMD.UpdateSources(decoder.LastFetchStart / stream.ChannelCount, objects);
 
-                float[][] sources = new float[JointObjectCodingTables.inputMatrix.Length][];
-                for (int i = 0; i < sources.Length; i++) {
+                Array.Clear(jocSources, 0, jocSources.Length);
+                for (int i = 0; i < jocSources.Length; i++) {
                     for (int j = 0; j < inputMatrix.Length; j++) {
                         if (JointObjectCodingTables.inputMatrix[i] == inputMatrix[j]) {
-                            sources[i] = inputData[j];
+                            jocSources[i] = inputData[j];
                             break;
                         }
                     }
@@ -224,7 +229,7 @@ namespace Cavern.Format.Renderers {
                     }
                 }
 
-                timeslotResult = applier.Apply(sources, decoder.Extensions.JOC);
+                timeslotResult = applier.Apply(jocSources, decoder.Extensions.JOC);
             }
             // Channel-based rendering or fallback to it when OAMD or JOC can't be decoded correctly
             else {
