@@ -5,7 +5,7 @@
 ## 0. Meta & Lineage
 BP_META|id=BP_VOCAL_STABILITY_CACHE_UX_LOUDNESS|domain_vec=ux-product:1.00,dsp-hw:0.67,ai-ml:0.33,data-bi:0.33,infra-ops:0.33,software:0.33|door=1-way|tier=T3|status=PARTIAL|h1_wave=W51
 PARENT_ADR|BP_SCARLETT_PROAUDIO_STABILITY_AND_LIVE_QA|BP_UI_AI_ORGANIZATION_MOTION_AND_STABILITY|BP_AUDIO_AI_SEPARATION_ENSEMBLE_AND_MVSEP
-HYGIENE_NOTE|W51.1-W51.7 code DONE (v2.9.81) + ONNX low-RAM fixes (v2.9.82); W52 live S25U verification pending.
+HYGIENE_NOTE|W51.1-W51.7 code DONE (v2.9.81) + ONNX low-RAM fixes (v2.9.82) + W62.1-W62.3 code DONE (FLAC<->Atmos live-cursor GCC-PHAT sync, glitch-free LGSR & rate-matched stage, cold-start Library load); W52 live S25U verification pending.
 - `ux-product`: Progressive disclosure (single primary CTA, zero jargon), offline/error clarity, <=3 taps to value, 60/120Hz zero-jank & 100% 4-lang l10n parity.
 - `dsp-hw`: Split Offline / RT 0-alloc 0-lock hot-path (<1ms/block) / Async control; fuse owned signals/hw; prove math in offline golden bench first.
 - `ai-ml`: Use AI ONLY where problem invariants generalize (0 per-song/user retraining); bound tokens/VRAM/latency; prove delta vs deterministic heuristic.
@@ -56,9 +56,12 @@ SLICE|W51.4|120 Hz GPU-only tab/section/pill animations & deferred frosted blur 
 SLICE|W51.5|Zero first-3s startup audio stutter (`Audio/AndroidAudioOutput.cs`, `MainActivity.MediaLoader.cs`, `MainActivity.NeuralWorkflows.cs`)|cold track open+play -> `UrgentAudio` + pre-primed ring + staggered background LGSR/cache/analyzer|build + audio telemetry XRun check
 SLICE|W51.6|Zero next-track album loudness spike (`Services/AudioTagReader.cs`, `Bs1770LoudnessPostProcessingStage.cs`, `Services/AudioQualityAnalyzer.cs`, `MainActivity.MediaLoader.cs`, `RealtimePlayerEngine.cs`)|album track advance -> ReplayGain/R128/iTunNORM + persistent LRU cache + async queue+1 pre-scan + sample-0 gain prime|unit BS.1770 priming & tag-parse tests
 SLICE|W51.7|Bidirectional App Volume <-> Android `Stream.Music` + ISO 226 coupling (`MainActivity.cs`, `MainActivity.PlayerMusic.Core.cs`, `MainActivity.PlayerMusic.Modals.cs`, `MainActivity.PlayerTab.cs`)|slider or hardware volume keys -> synced `AudioManager.Stream.Music` + ISO 226 ratio (Path B USB fallback)|unit volume-mapping tests + compile/lint check
+SLICE|W62.1|FLAC<->Atmos atomic live-cursor & GCC-PHAT sample-locked sync (`RealtimePlayerEngine.Streaming.cs`, `LosslessTwinDiscoveryService.cs`, `MainActivity.MediaLoader.cs`, `MainActivity.NeuralWorkflows.cs`)|Atmos<->FLAC hot-swap -> cached or <=16 s bounded GCC-PHAT `(BaseOffsetSamples, DriftPpm, SyncSampleRate)` mapped atomically inside `renderLock` w/ 32 ms cosine crossfade & 0-race live cursor|unit HotSwap offset/drift/inverse mapping tests
+SLICE|W62.2|LGSR Atmos+FLAC glitch elimination (`LgsrSpectralFusionEngine.cs`, `LgsrStageProcessor.cs`, `RealtimePlayerEngine.cs`, `RealtimePlayerEngine.Streaming.cs`, `LosslessTwinDiscoveryService.cs`)|Atmos+FLAC LGSR -> smoothed PSD/gain + 3-bin freq smoothing + engage ramp (0 WOLA aliasing/pops, exact 512-smp latency), rate-matched `providerRate/busRate` cursor, clean bypass/re-engage reset, native Cavern bitstream probe priority|GT-01/GT-05 audio ground truth + W62 LGSR smoothness/rate-match unit tests
+SLICE|W62.3|Library tab cold-start load & media-permission auto-scan (`MainActivity.cs`, `MainActivity.PlayerMusic.Library.cs`, `MainActivity.Navigation.cs`)|cold boot / Tab 0 / `ReqPermissions` grant -> immediate off-UI cache load + auto incremental background scan when cache empty or permissions granted|static contract tests + `check_android_cs.py --ci-parity --strict-warnings`
 
 ### H2+ Outcome Stubs
-STUB|W52|Post-release device verification confirming <5% transition jank, zero startup underruns, zero OOM kills under 20x vocal toggle stress, and verified Atmos-to-FLAC shared cache reuse.
+STUB|W52|Post-release S25U verification confirming <5% transition jank, zero startup underruns, zero OOM kills, sample-locked Atmos<->FLAC variant swaps, glitch-free LGSR Atmos+FLAC playback, and instant cold-start Library load.
 
 ## 7. Fitness Functions & Evolution
 FITNESS|python3 -B .agents/scripts/check_android_cs.py --ci-parity --strict-warnings && python3 -B .agents/scripts/run_w46_unit_tests.py && python3 -B .agents/scripts/run_audio_ground_truth.py && python3 -B .agents/scripts/file_budget_guard.py --check && python3 -B .agents/plugins/dynamic-fractal-planner/scripts/verify_universal.py --all

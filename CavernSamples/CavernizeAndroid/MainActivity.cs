@@ -383,6 +383,12 @@ public partial class MainActivity : Activity, ICavernizeApp {
         headTrackingManager.ApplySettings();
         NotifyUiDomainChanged(UiStateDomain.SpatialOutput | UiStateDomain.Neural | UiStateDomain.Settings, immediate: true);
         RequestMediaPermissionsIfNeeded();
+        ScheduleLibraryLoadAndRenderAsync(loadCacheFromDisk: true);
+        uiHandler?.PostDelayed(() => {
+            if (!uiDestroyed && !isLibraryScanning && HasAnyMediaReadPermission()) {
+                RefreshLibraryScanAsync(force: false);
+            }
+        }, 650);
         StartTelemetryTimer();
 
         if (Intent != null) {

@@ -1056,6 +1056,10 @@ public partial class MainActivity {
                 }
                 UpdateLibraryFilterStyles();
                 RenderLibraryView();
+                if (loadCacheFromDisk && loadedSnap == null && librarySnapshot == null &&
+                    !isLibraryScanning && HasAnyMediaReadPermission()) {
+                    RefreshLibraryScanAsync(force: false);
+                }
             });
         });
     }

@@ -486,8 +486,12 @@ public partial class MainActivity {
         string targetPath = targetVariant.FilePath;
         string prevTitle = currentMediaMeta?.Title;
         MediaArtworkMetadata prevMetaSnap = currentMediaMeta;
+        CavernizeTrack prevTrackSnap = GetActiveTrack();
+        string prevPathSnap = currentMediaMeta?.SourceMediaPath ?? LoadedFile?.Path ?? prevTrackSnap?.Path ?? "";
+        Cavernize.Logic.Spatial.UniversalLosslessTwinProvider activeTwinSnap = activeLosslessTwin;
+        string ffLocSnap = ffmpeg?.Found == true ? ffmpeg.Location : null;
 
-        // Keep current track playing seamlessly in the background while loading & decoding the target variant
+        // Keep current track playing seamlessly in the background while loading, decoding & sub-sample aligning the target variant
         Task.Run(() => {
             AudioFile newFile = null;
             string newFallbackDir = null;
@@ -530,7 +534,7 @@ public partial class MainActivity {
                         this,
                         bestTrack,
                         newFile.Path,
-                        ffmpeg.Found ? ffmpeg.Location : null,
+                        ffLocSnap,
                         truehddPath,
                         forcedPres,
                         null,
@@ -540,8 +544,57 @@ public partial class MainActivity {
                     readyTrack = newDecodedTrueHD;
                 }
 
+                string targetResolvedPath = meta?.SourceMediaPath ?? targetPath;
                 bool sameSong = prevMetaSnap != null &&
                     (string.Equals(prevTitle, meta?.Title, StringComparison.OrdinalIgnoreCase) || string.IsNullOrWhiteSpace(meta?.Title));
+
+                // W62.1: Resolve exact sub-sample Atmos <-> Lossless master offset & ppm drift so swaps never jump or lose beat sync
+                double timelineOffsetSamples = 0.0;
+                double timelineDriftPpm = 0.0;
+                int timelineOffsetSr = 0;
+                bool invertTimelineMapping = false;
+                if (sameSong && prevTrackSnap != null) {
+                    bool prevIsAtmos = IsTrackMultichannelOrAtmos(prevTrackSnap, prevPathSnap);
+                    bool targetIsAtmos = IsTrackMultichannelOrAtmos(readyTrack, targetResolvedPath);
+                    if (prevIsAtmos != targetIsAtmos) {
+                        invertTimelineMapping = !prevIsAtmos && targetIsAtmos;
+                        string canonKey = ResolveCanonicalSongKey(
+                            !string.IsNullOrWhiteSpace(meta?.Title) ? meta.Title : prevTitle,
+                            targetResolvedPath);
+                        bool hasSync = false;
+                        if (activeTwinSnap != null && activeTwinSnap.HasSyncedLosslessTwin) {
+                            timelineOffsetSamples = activeTwinSnap.SyncResult.BaseOffsetSamples;
+                            timelineDriftPpm = activeTwinSnap.SyncResult.DriftPpm;
+                            timelineOffsetSr = activeTwinSnap.SampleRate >= 8000 ? activeTwinSnap.SampleRate : 48000;
+                            hasSync = true;
+                            CacheCrossVariantAlignment(canonKey, timelineOffsetSamples, timelineDriftPpm, timelineOffsetSr, activeTwinSnap.SyncResult.Confidence);
+                        } else if (TryGetCachedCrossVariantAlignment(canonKey, out double cOff, out double cDrift, out int cSr, out _)) {
+                            timelineOffsetSamples = cOff;
+                            timelineDriftPpm = cDrift;
+                            timelineOffsetSr = cSr;
+                            hasSync = true;
+                        }
+                        if (!hasSync && !uiDestroyed && myGen == variantSwitchGeneration) {
+                            CavernizeTrack atmosTr = prevIsAtmos ? prevTrackSnap : readyTrack;
+                            string atmosP = prevIsAtmos ? prevPathSnap : targetResolvedPath;
+                            CavernizeTrack lossTr = prevIsAtmos ? readyTrack : prevTrackSnap;
+                            string lossP = prevIsAtmos ? targetResolvedPath : prevPathSnap;
+                            if (LosslessTwinDiscoveryService.TryComputeCrossVariantSync(
+                                this, atmosTr, atmosP, lossTr, lossP, ffLocSnap, CancellationToken.None,
+                                out Cavern.Restoration.SubSampleSyncResult syncRes, out int syncSr)) {
+                                timelineOffsetSamples = syncRes.BaseOffsetSamples;
+                                timelineDriftPpm = syncRes.DriftPpm;
+                                timelineOffsetSr = syncSr;
+                                CacheCrossVariantAlignment(canonKey, timelineOffsetSamples, timelineDriftPpm, timelineOffsetSr, syncRes.Confidence);
+                                AppLogger.Info(
+                                    $"W62.1 HotSwap sync ({(invertTimelineMapping ? "FLAC->Atmos" : "Atmos->FLAC")}): " +
+                                    $"offset={timelineOffsetSamples:0.00} smp ({timelineOffsetSamples * 1000.0 / Math.Max(1, timelineOffsetSr):0.00} ms), " +
+                                    $"drift={timelineDriftPpm:+0.00;-0.00;0.00} ppm, conf={syncRes.Confidence:0.00}");
+                            }
+                        }
+                    }
+                }
+
                 double liveSec = (wasPlaying && playerEngine.IsPlaying)
                     ? playerEngine.CurrentSeconds
                     : (wasPlaying ? baseSec + (SystemClock.ElapsedRealtime() - startElapsedMs) / 1000.0 : baseSec);
@@ -549,7 +602,7 @@ public partial class MainActivity {
                 if (!uiDestroyed && myGen == variantSwitchGeneration && readyTrack.Supported && readyTrack.Codec != Codec.TrueHD) {
                     try {
                         RecordActiveTrackMeasuredLoudnessIfValid();
-                        double crossOffset = ComputeCrossVariantNeuralOffsetSamples(readyTrack, meta?.SourceMediaPath ?? targetPath, out double crossDriftPpm);
+                        double crossOffset = ComputeCrossVariantNeuralOffsetSamples(readyTrack, targetResolvedPath, out double crossDriftPpm);
                         playerEngine.HotSwapTrackSeamless(
                             readyTrack,
                             liveSec,
@@ -557,8 +610,13 @@ public partial class MainActivity {
                             renderingSettings,
                             preserveNeuralStems: sameSong,
                             neuralReferenceOffset: crossOffset,
-                            neuralReferenceDriftPpm: crossDriftPpm);
-                        PrimeEngineLoudnessForPath(meta?.SourceMediaPath ?? targetPath, meta);
+                            neuralReferenceDriftPpm: crossDriftPpm,
+                            useLiveCursor: sameSong && playerEngine.TotalSeconds > 0,
+                            timelineOffsetSamples: timelineOffsetSamples,
+                            timelineDriftPpm: timelineDriftPpm,
+                            timelineOffsetSampleRate: timelineOffsetSr,
+                            invertTimelineMapping: invertTimelineMapping);
+                        PrimeEngineLoudnessForPath(targetResolvedPath, meta);
                         swapped = true;
                     } catch (Exception swapEx) {
                         AppLogger.Warn($"HotSwapTrackSeamless fallback: {swapEx.Message}");

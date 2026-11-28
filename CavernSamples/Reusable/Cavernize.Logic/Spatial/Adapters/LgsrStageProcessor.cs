@@ -23,20 +23,23 @@ public sealed class LgsrStageProcessor : ISpatialStageProcessor, IPreHrtfBusProc
     ILosslessReferenceProvider losslessReference;
     SpatialProgramMetadata activeMetadata = SpatialProgramMetadata.CreateDefault();
     int sampleRate = Listener.DefaultSampleRate;
+    int sourceTrackSampleRate = Listener.DefaultSampleRate;
 
     // Track position cursor synchronized on every SpatialSceneFrame.BeginBlock prior to Listener.Render()
     long activeBlockTrackSamplePos;
-    long preHrtfSampleCursor;
+    double preHrtfSampleCursorExact;
     bool activeTrackAlreadyLossless;
     bool? explicitLosslessOverride;
     bool lastBlockActivePreHrtf;
 
-    // Pre-allocated zero-GC scratch arrays for Pre-HRTF Virtual Speaker Bus & Direct 2.0 stereo fallback
+    // Pre-allocated zero-GC scratch arrays for Pre-HRTF Virtual Speaker Bus, rate-matched ref reads & Direct 2.0 stereo fallback
     readonly bool[] lfeScratch = new bool[LgsrSpectralFusionEngine.MaxBusChannels];
     readonly float[] panRightScratch = new float[LgsrSpectralFusionEngine.MaxBusChannels];
     readonly float[][] stereoBusScratch = new float[2][];
     float[] refLeftScratch = new float[2048];
     float[] refRightScratch = new float[2048];
+    float[] refResampleSrcL = new float[2048];
+    float[] refResampleSrcR = new float[2048];
 
     /// <inheritdoc/>
     public string StageId => "lgsr-slot2c-lossless-fusion";
@@ -138,23 +141,21 @@ public sealed class LgsrStageProcessor : ISpatialStageProcessor, IPreHrtfBusProc
         }
     }
 
+    /// <summary>Sets the decoded source track sample rate so track cursors map accurately onto the lossless twin rate.</summary>
+    public void SetSourceTrackSampleRate(int trackSampleRate) {
+        int safeRate = trackSampleRate >= 8000 ? trackSampleRate : Listener.DefaultSampleRate;
+        lock (stateLock) {
+            sourceTrackSampleRate = safeRate;
+        }
+    }
+
     /// <inheritdoc/>
     public void Configure(int sampleRate, SpatialProgramMetadata metadata) {
         int safeRate = sampleRate >= 8000 ? sampleRate : Listener.DefaultSampleRate;
         lock (stateLock) {
             activeMetadata = metadata;
             activeTrackAlreadyLossless = explicitLosslessOverride ?? !metadata.IsLossySpatialStream;
-            if (safeRate != this.sampleRate) {
-                this.sampleRate = safeRate;
-                fusionEngine.Dispose();
-                fusionEngine = new LgsrSpectralFusionEngine(safeRate, 16) {
-                    IsEnabled = config.Enabled,
-                    FusionStrength = config.FusionStrength,
-                    DynamicEnvelopeLock = config.DynamicEnvelopeLock,
-                    ClippingGuardEnabled = config.ClippingGuardEnabled,
-                    UseBitstreamGuide = config.UseBitstreamCouplingSpxGuide
-                };
-            }
+            EnsureFusionSampleRateLocked(safeRate);
             fusionEngine.BitstreamCouplingHz = metadata.CouplingStartHz;
             fusionEngine.BitstreamSpxHz = metadata.SpxStartHz;
         }
@@ -168,7 +169,13 @@ public sealed class LgsrStageProcessor : ISpatialStageProcessor, IPreHrtfBusProc
         lock (stateLock) {
             activeMetadata = frame.Metadata;
             activeBlockTrackSamplePos = frame.TrackSamplePosition;
-            preHrtfSampleCursor = frame.TrackSamplePosition;
+            int providerSr = losslessReference != null && losslessReference.SampleRate >= 8000
+                ? losslessReference.SampleRate
+                : sourceTrackSampleRate;
+            int srcSr = sourceTrackSampleRate >= 8000 ? sourceTrackSampleRate : providerSr;
+            preHrtfSampleCursorExact = providerSr == srcSr
+                ? frame.TrackSamplePosition
+                : frame.TrackSamplePosition * (providerSr / (double)srcSr);
             fusionEngine.BitstreamCouplingHz = frame.Metadata.CouplingStartHz;
             fusionEngine.BitstreamSpxHz = frame.Metadata.SpxStartHz;
 
@@ -214,11 +221,15 @@ public sealed class LgsrStageProcessor : ISpatialStageProcessor, IPreHrtfBusProc
                 return;
             }
 
+            int busSr = sampleRate >= 8000 ? sampleRate : this.sampleRate;
+            EnsureFusionSampleRateLocked(busSr);
             EnsureScratchCapacity(blockSize);
-            long samplePos = preHrtfSampleCursor;
-            preHrtfSampleCursor += blockSize;
 
-            if (!provider.TryReadAlignedStereoBlock(samplePos, refLeftScratch, refRightScratch, blockSize)) {
+            int providerSr = provider.SampleRate >= 8000 ? provider.SampleRate : busSr;
+            double cursor = preHrtfSampleCursorExact;
+            preHrtfSampleCursorExact += blockSize * (providerSr / (double)busSr);
+
+            if (!TryReadRateMatchedReferenceLocked(provider, cursor, blockSize, busSr)) {
                 lastBlockActivePreHrtf = false;
                 return;
             }
@@ -249,7 +260,12 @@ public sealed class LgsrStageProcessor : ISpatialStageProcessor, IPreHrtfBusProc
     /// Direct 2.0 stereo fallback when Headphone Virtualizer is bypassed (ensures lossless-guided restoration still
     /// works cleanly in stereo speaker / USB DAC Direct 2.0 mode without double-processing in binaural mode).
     /// </summary>
-    public void ProcessDirectStereoFallback(float[] interleavedStereo, int offset, int frameCount, long trackSamplePos) {
+    public void ProcessDirectStereoFallback(
+        float[] interleavedStereo,
+        int offset,
+        int frameCount,
+        long trackSamplePos,
+        int outputSampleRate = 0) {
         if (interleavedStereo == null || frameCount <= 0) {
             return;
         }
@@ -264,8 +280,17 @@ public sealed class LgsrStageProcessor : ISpatialStageProcessor, IPreHrtfBusProc
                 return;
             }
 
+            int busSr = outputSampleRate >= 8000 ? outputSampleRate : sampleRate;
+            EnsureFusionSampleRateLocked(busSr);
             EnsureScratchCapacity(frameCount);
-            if (!provider.TryReadAlignedStereoBlock(trackSamplePos, refLeftScratch, refRightScratch, frameCount)) {
+
+            int providerSr = provider.SampleRate >= 8000 ? provider.SampleRate : busSr;
+            int srcSr = sourceTrackSampleRate >= 8000 ? sourceTrackSampleRate : providerSr;
+            double startProviderPos = providerSr == srcSr
+                ? trackSamplePos
+                : trackSamplePos * (providerSr / (double)srcSr);
+
+            if (!TryReadRateMatchedReferenceLocked(provider, startProviderPos, frameCount, busSr)) {
                 lastBlockActivePreHrtf = false;
                 return;
             }
@@ -355,7 +380,7 @@ public sealed class LgsrStageProcessor : ISpatialStageProcessor, IPreHrtfBusProc
         lock (stateLock) {
             fusionEngine.Reset();
             activeBlockTrackSamplePos = 0L;
-            preHrtfSampleCursor = 0L;
+            preHrtfSampleCursorExact = 0.0;
             lastBlockActivePreHrtf = false;
         }
     }
@@ -369,6 +394,71 @@ public sealed class LgsrStageProcessor : ISpatialStageProcessor, IPreHrtfBusProc
         }
     }
 
+    void EnsureFusionSampleRateLocked(int targetRate) {
+        int safeRate = targetRate >= 8000 ? targetRate : Listener.DefaultSampleRate;
+        if (safeRate == sampleRate) {
+            return;
+        }
+        sampleRate = safeRate;
+        fusionEngine.Dispose();
+        fusionEngine = new LgsrSpectralFusionEngine(safeRate, 16) {
+            IsEnabled = config.Enabled,
+            FusionStrength = config.FusionStrength,
+            DynamicEnvelopeLock = config.DynamicEnvelopeLock,
+            ClippingGuardEnabled = config.ClippingGuardEnabled,
+            UseBitstreamGuide = config.UseBitstreamCouplingSpxGuide,
+            BitstreamCouplingHz = activeMetadata.CouplingStartHz,
+            BitstreamSpxHz = activeMetadata.SpxStartHz
+        };
+    }
+
+    bool TryReadRateMatchedReferenceLocked(
+        ILosslessReferenceProvider provider,
+        double startProviderSample,
+        int outFrames,
+        int busSampleRate) {
+        int providerSr = provider.SampleRate >= 8000 ? provider.SampleRate : busSampleRate;
+        if (providerSr == busSampleRate) {
+            long alignedPos = (long)Math.Round(startProviderSample);
+            return provider.TryReadAlignedStereoBlock(alignedPos, refLeftScratch, refRightScratch, outFrames);
+        }
+
+        // Zero-GC 4-point Catmull-Rom cubic interpolation when bus sample rate differs from lossless twin rate
+        // (e.g., 44.1 kHz lossy track on 48 kHz Virtualizer, or 48 kHz Atmos on 96/192 kHz USB DAC Direct 2.0)
+        double step = providerSr / (double)busSampleRate;
+        long baseIdx = (long)Math.Floor(startProviderSample) - 1L;
+        int srcNeeded = (int)Math.Ceiling(outFrames * step) + 4;
+        EnsureResampleScratchCapacity(srcNeeded);
+        if (!provider.TryReadAlignedStereoBlock(baseIdx, refResampleSrcL, refResampleSrcR, srcNeeded)) {
+            return false;
+        }
+
+        int maxIdx = srcNeeded - 1;
+        double startLocal = startProviderSample - baseIdx;
+        for (int i = 0; i < outFrames; i++) {
+            double pos = startLocal + i * step;
+            int idx = (int)Math.Floor(pos);
+            float t = (float)(pos - idx);
+            int i0 = Math.Clamp(idx - 1, 0, maxIdx);
+            int i1 = Math.Clamp(idx, 0, maxIdx);
+            int i2 = Math.Clamp(idx + 1, 0, maxIdx);
+            int i3 = Math.Clamp(idx + 2, 0, maxIdx);
+            refLeftScratch[i] = EvalCatmullRom(refResampleSrcL[i0], refResampleSrcL[i1], refResampleSrcL[i2], refResampleSrcL[i3], t);
+            refRightScratch[i] = EvalCatmullRom(refResampleSrcR[i0], refResampleSrcR[i1], refResampleSrcR[i2], refResampleSrcR[i3], t);
+        }
+        return true;
+    }
+
+    static float EvalCatmullRom(float y0, float y1, float y2, float y3, float t) {
+        float t2 = t * t;
+        float t3 = t2 * t;
+        return 0.5f * (
+            (2f * y1) +
+            (-y0 + y2) * t +
+            (2f * y0 - 5f * y1 + 4f * y2 - y3) * t2 +
+            (-y0 + 3f * y1 - 3f * y2 + y3) * t3);
+    }
+
     void EnsureScratchCapacity(int count) {
         if (refLeftScratch.Length < count) {
             int alloc = Math.Max(2048, count);
@@ -376,6 +466,14 @@ public sealed class LgsrStageProcessor : ISpatialStageProcessor, IPreHrtfBusProc
             refRightScratch = new float[alloc];
             stereoBusScratch[0] = new float[alloc];
             stereoBusScratch[1] = new float[alloc];
+        }
+    }
+
+    void EnsureResampleScratchCapacity(int count) {
+        if (refResampleSrcL.Length < count) {
+            int alloc = Math.Max(2048, count);
+            refResampleSrcL = new float[alloc];
+            refResampleSrcR = new float[alloc];
         }
     }
 }

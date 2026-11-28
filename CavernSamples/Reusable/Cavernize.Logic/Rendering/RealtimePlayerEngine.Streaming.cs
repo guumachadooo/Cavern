@@ -77,7 +77,9 @@ public sealed partial class RealtimePlayerEngine {
             }
             isPreviewingRecordedPerformance = false;
             previewPerformanceTake = null;
+            lgsrStage.Reset();
             lgsrStage.ClearExplicitLosslessStatus();
+            lgsrStage.SetSourceTrackSampleRate(track.SampleRate);
 
             neuralStemStage.SetSourceTrackSampleRate(track.SampleRate);
             sourceItems = [];
@@ -90,8 +92,34 @@ public sealed partial class RealtimePlayerEngine {
     }
 
     /// <summary>
+    /// Maps an exact sample position from an outgoing track variant onto a target track variant using
+    /// sub-sample GCC-PHAT alignment (<c>lossless = offset + atmos * (1 + driftPpm * 1e-6)</c>).
+    /// When <paramref name="invertMapping"/> is true, maps <c>Lossless -> Atmos</c>; otherwise <c>Atmos -> Lossless</c>.
+    /// </summary>
+    public static double MapCrossVariantSamplePosition(
+        double outgoingSample,
+        int outgoingSampleRate,
+        int targetSampleRate,
+        double offsetSamples,
+        double driftPpm,
+        int offsetSampleRate,
+        bool invertMapping) {
+        if (outgoingSampleRate <= 0 || targetSampleRate <= 0) {
+            return Math.Max(0.0, outgoingSample);
+        }
+        int refSr = offsetSampleRate >= 8000 ? offsetSampleRate : outgoingSampleRate;
+        double srcAtRef = outgoingSample * (refSr / (double)outgoingSampleRate);
+        double rateScale = Math.Clamp(1.0 + driftPpm * 1e-6, 0.99, 1.01);
+        double dstAtRef = invertMapping
+            ? (srcAtRef - offsetSamples) / rateScale
+            : (offsetSamples + srcAtRef * rateScale);
+        return Math.Max(0.0, dstAtRef * (targetSampleRate / (double)refSr));
+    }
+
+    /// <summary>
     /// Atomically swaps the playing track (e.g., switching Atmos ↔ FLAC ↔ Opus variant) at <paramref name="startSeconds"/>
-    /// without stopping playback hardware, blending smoothly via cosine crossfade from the previous audio tail.
+    /// or directly from the live audio-thread cursor (<paramref name="useLiveCursor"/>) with sub-sample master offset
+    /// &amp; ppm drift compensation, blending smoothly via raised-cosine crossfade without stopping playback hardware.
     /// </summary>
     public void HotSwapTrackSeamless(
         CavernizeTrack track,
@@ -100,7 +128,12 @@ public sealed partial class RealtimePlayerEngine {
         RenderingSettings rendering = null,
         bool preserveNeuralStems = false,
         double neuralReferenceOffset = double.NaN,
-        double neuralReferenceDriftPpm = double.NaN) {
+        double neuralReferenceDriftPpm = double.NaN,
+        bool useLiveCursor = false,
+        double timelineOffsetSamples = 0.0,
+        double timelineDriftPpm = 0.0,
+        int timelineOffsetSampleRate = 0,
+        bool invertTimelineMapping = false) {
         ArgumentNullException.ThrowIfNull(track);
         if (!track.Supported) {
             throw new NotSupportedException("Track format is not supported by Cavern.");
@@ -111,6 +144,8 @@ public sealed partial class RealtimePlayerEngine {
 
         lock (renderLock) {
             bool wasPlaying = IsPlaying;
+            CavernizeTrack outgoingTrack = currentTrack;
+            double outgoingSampleExact = currentTrackSampleExact;
             if (wasPlaying && hasRenderedAudio) {
                 ArmCrossfadeLocked();
             }
@@ -119,9 +154,36 @@ public sealed partial class RealtimePlayerEngine {
             upmixingSettings = upmixing ?? new UpmixingSettings(true);
             renderingSettings = rendering ?? new RenderingSettings();
 
-            double maxSec = track.SampleRate > 0 ? Math.Max(0, track.Length / (double)track.SampleRate - 0.1) : 0;
-            double clampedSec = Math.Clamp(startSeconds, 0, maxSec);
-            long targetSample = (long)Math.Round(clampedSec * track.SampleRate);
+            long maxSample = track.SampleRate > 0 ? Math.Max(0L, track.Length - track.SampleRate / 10) : 0L;
+            long targetSample;
+            if (useLiveCursor && outgoingTrack != null && outgoingTrack.SampleRate > 0 && track.SampleRate > 0) {
+                double mapped = MapCrossVariantSamplePosition(
+                    outgoingSampleExact,
+                    outgoingTrack.SampleRate,
+                    track.SampleRate,
+                    timelineOffsetSamples,
+                    timelineDriftPpm,
+                    timelineOffsetSampleRate,
+                    invertTimelineMapping);
+                targetSample = Math.Clamp((long)Math.Round(mapped), 0L, maxSample);
+            } else {
+                double maxSec = track.SampleRate > 0 ? Math.Max(0, track.Length / (double)track.SampleRate - 0.1) : 0;
+                double clampedSec = Math.Clamp(startSeconds, 0, maxSec);
+                double baseTargetSample = clampedSec * track.SampleRate;
+                if ((timelineOffsetSamples != 0.0 || timelineDriftPpm != 0.0) && track.SampleRate > 0) {
+                    int outSr = outgoingTrack != null && outgoingTrack.SampleRate > 0 ? outgoingTrack.SampleRate : track.SampleRate;
+                    baseTargetSample = MapCrossVariantSamplePosition(
+                        clampedSec * outSr,
+                        outSr,
+                        track.SampleRate,
+                        timelineOffsetSamples,
+                        timelineDriftPpm,
+                        timelineOffsetSampleRate,
+                        invertTimelineMapping);
+                }
+                targetSample = Math.Clamp((long)Math.Round(baseTargetSample), 0L, maxSample);
+            }
+
             currentTrackSample = track.Seek(targetSample);
             currentTrackSampleExact = currentTrackSample;
             subBlockAvailableFrames = 0;
@@ -149,7 +211,9 @@ public sealed partial class RealtimePlayerEngine {
                     neuralStemStage.ReferenceDriftPpm = neuralReferenceDriftPpm;
                 }
             }
+            lgsrStage.Reset();
             lgsrStage.ClearExplicitLosslessStatus();
+            lgsrStage.SetSourceTrackSampleRate(track.SampleRate);
 
             neuralStemStage.SetSourceTrackSampleRate(track.SampleRate);
             ConfigureListener(resetToStart: false);
@@ -504,7 +568,7 @@ public sealed partial class RealtimePlayerEngine {
 
                 // Direct 2.0 fallback for Slot 2C LGSR and Slot 2B Spatial Karaoke when Headphone Virtualizer is bypassed
                 if (!HeadphoneVirtualizer && lgsrActive) {
-                    lgsrStage.ProcessDirectStereoFallback(stereoOutput, outOffset, blockFrames, currentTrackSample);
+                    lgsrStage.ProcessDirectStereoFallback(stereoOutput, outOffset, blockFrames, currentTrackSample, srActive);
                 }
                 if (!HeadphoneVirtualizer && karaokeActive) {
                     neuralStemStage.ProcessStereoInterleavedKaraoke(stereoOutput, outOffset, blockFrames, currentTrackSample);
@@ -554,11 +618,19 @@ public sealed partial class RealtimePlayerEngine {
                 if (crossfadeRemaining > 0 && crossfadeTotal > 0) {
                     int blendCount = Math.Min(blockFrames, crossfadeRemaining);
                     int doneSoFar = crossfadeTotal - crossfadeRemaining;
+                    int fadeSpan = Math.Max(1, crossfadeTotal - crossfadeHoldFrames);
                     for (int s = 0; s < blendCount; s++) {
                         int step = doneSoFar + s;
-                        float t = (step + 1f) / crossfadeTotal;
-                        float gainIn = 0.5f * (1f - MathF.Cos(MathF.PI * t));
-                        float gainOut = 1f - gainIn;
+                        float gainIn;
+                        float gainOut;
+                        if (step < crossfadeHoldFrames) {
+                            gainIn = 0f;
+                            gainOut = 1f;
+                        } else {
+                            float t = (step - crossfadeHoldFrames + 1f) / fadeSpan;
+                            gainIn = 0.5f * (1f - MathF.Cos(MathF.PI * t));
+                            gainOut = 1f - gainIn;
+                        }
                         int snapIdx = step * 2;
                         int dstIdx = outOffset + s * 2;
                         stereoOutput[dstIdx] = stereoOutput[dstIdx] * gainIn + fadeOutSnapshot[snapIdx] * gainOut;
@@ -666,19 +738,20 @@ public sealed partial class RealtimePlayerEngine {
         hasRenderedAudio = true;
     }
 
-    void ArmCrossfadeLocked() {
+    void ArmCrossfadeLocked(int holdOutFrames = 0) {
         if (!hasRenderedAudio) {
             return;
         }
+        int clampedHold = Math.Clamp(holdOutFrames, 0, Math.Max(0, crossfadeFrames - 256));
         for (int s = 0; s < crossfadeFrames; s++) {
             int ringIdx = lastOutputRingWrite - crossfadeFrames + s;
             if (ringIdx < 0) {
                 ringIdx += crossfadeFrames;
             }
-            float decay = 1f - (float)s / crossfadeFrames;
-            fadeOutSnapshot[s * 2] = lastOutputRing[ringIdx * 2] * decay;
-            fadeOutSnapshot[s * 2 + 1] = lastOutputRing[ringIdx * 2 + 1] * decay;
+            fadeOutSnapshot[s * 2] = lastOutputRing[ringIdx * 2];
+            fadeOutSnapshot[s * 2 + 1] = lastOutputRing[ringIdx * 2 + 1];
         }
+        crossfadeHoldFrames = clampedHold;
         crossfadeTotal = crossfadeFrames;
         crossfadeRemaining = crossfadeFrames;
     }

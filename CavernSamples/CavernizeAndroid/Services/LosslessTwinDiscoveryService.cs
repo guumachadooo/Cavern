@@ -142,8 +142,9 @@ public static partial class LosslessTwinDiscoveryService {
 
             int targetSr = activeTrack != null && activeTrack.SampleRate >= 8000 ? activeTrack.SampleRate : 48000;
 
-            // Decode a lightweight 24 s mono probe from the active lossy Atmos file without touching live playback
-            float[] atmosProbe = DecodeMonoProbe(effectiveCtx, activeMediaPath, targetSr, AtmosProbeSeconds, safeFfmpeg, ct);
+            // Decode a lightweight 24 s mono probe from the active lossy Atmos bitstream without touching live playback.
+            // Prefer activeTrack.Path / RawBitstreamPath first so Cavern native reader achieves 0.000-sample priming parity.
+            float[] atmosProbe = DecodeActiveTrackMonoProbe(effectiveCtx, activeTrack, activeMediaPath, targetSr, AtmosProbeSeconds, safeFfmpeg, ct);
             if (atmosProbe == null || atmosProbe.Length < SubSampleSyncEngine.GccFftSize) {
                 AppLogger.Warn($"W09 LGSR: unable to extract mono sync probe for '{IOPath.GetFileName(activeMediaPath ?? "")}'.");
                 provider.SetState(LosslessTwinVerificationState.BypassedLowConfidence);
@@ -205,6 +206,103 @@ public static partial class LosslessTwinDiscoveryService {
                 : LosslessTwinVerificationState.BypassedLowConfidence);
             return provider;
         }, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Computes a bounded (&lt;=16 s) GCC-PHAT sub-sample offset &amp; ppm drift alignment between an Atmos/multichannel
+    /// variant and a Stereo/Lossless variant of the same song in the canonical <see cref="SubSampleSyncEngine"/>
+    /// convention (<c>losslessSample = BaseOffsetSamples + atmosSample * (1 + DriftPpm * 1e-6)</c> at <paramref name="syncSampleRate"/>).
+    /// Used during live FLAC ↔ Atmos variant hot-swaps when LGSR has not yet cached an alignment.
+    /// </summary>
+    public static bool TryComputeCrossVariantSync(
+        Context ctx,
+        CavernizeTrack atmosTrack,
+        string atmosMediaPath,
+        CavernizeTrack losslessTrack,
+        string losslessMediaPath,
+        string ffmpegPath,
+        CancellationToken ct,
+        out SubSampleSyncResult syncResult,
+        out int syncSampleRate) {
+        syncResult = default;
+        syncSampleRate = atmosTrack != null && atmosTrack.SampleRate >= 8000
+            ? atmosTrack.SampleRate
+            : (losslessTrack != null && losslessTrack.SampleRate >= 8000 ? losslessTrack.SampleRate : 48000);
+        try {
+            ct.ThrowIfCancellationRequested();
+            Context effectiveCtx = ctx ?? Android.App.Application.Context;
+            string safeFfmpeg = ResolveSafeFfmpegPath(effectiveCtx, ffmpegPath);
+            const double SwapProbeSeconds = 16.0;
+
+            float[] atmosProbe = DecodeActiveTrackMonoProbe(
+                effectiveCtx, atmosTrack, atmosMediaPath, syncSampleRate, SwapProbeSeconds, safeFfmpeg, ct);
+            if (atmosProbe == null || atmosProbe.Length < SubSampleSyncEngine.GccFftSize) {
+                return false;
+            }
+
+            ct.ThrowIfCancellationRequested();
+            float[] losslessProbe = DecodeActiveTrackMonoProbe(
+                effectiveCtx, losslessTrack, losslessMediaPath, syncSampleRate, SwapProbeSeconds, safeFfmpeg, ct);
+            if (losslessProbe == null || losslessProbe.Length < SubSampleSyncEngine.GccFftSize) {
+                return false;
+            }
+
+            SubSampleSyncResult res = SubSampleSyncEngine.Align(
+                atmosProbe,
+                losslessProbe,
+                syncSampleRate,
+                SubSampleSyncEngine.DefaultMaxMacroSearchSeconds,
+                minConfidenceGate: 0.30f);
+            if (!res.IsSynced) {
+                return false;
+            }
+            syncResult = res;
+            return true;
+        } catch (OperationCanceledException) {
+            throw;
+        } catch (Exception ex) {
+            AppLogger.Warn($"W62 TryComputeCrossVariantSync: {ex.Message}");
+            return false;
+        }
+    }
+
+    static float[] DecodeActiveTrackMonoProbe(
+        Context ctx,
+        CavernizeTrack activeTrack,
+        string fallbackMediaPath,
+        int targetSampleRate,
+        double seconds,
+        string safeFfmpeg,
+        CancellationToken ct) {
+        // 1. Prefer the exact decoded/extracted local bitstream path backing CavernizeTrack for 0.000-sample MDCT parity
+        string trackPath = activeTrack?.Path;
+        if (!string.IsNullOrEmpty(trackPath) && CanOpenFileForRead(trackPath)) {
+            float[] nativeMono = TryDecodeCavernNativeMonoProbe(trackPath, targetSampleRate, seconds, ct);
+            if (nativeMono != null && nativeMono.Length >= SubSampleSyncEngine.GccFftSize) {
+                return nativeMono;
+            }
+        }
+        string rawPath = activeTrack?.RawBitstreamPath;
+        if (!string.IsNullOrEmpty(rawPath) &&
+            !string.Equals(rawPath, trackPath, StringComparison.OrdinalIgnoreCase) &&
+            CanOpenFileForRead(rawPath)) {
+            float[] rawMono = TryDecodeCavernNativeMonoProbe(rawPath, targetSampleRate, seconds, ct);
+            if (rawMono != null && rawMono.Length >= SubSampleSyncEngine.GccFftSize) {
+                return rawMono;
+            }
+        }
+        // 2. Fallback to full DecodeMonoProbe chain (Cavern native on media path -> FFmpeg -> MediaCodec)
+        if (!string.IsNullOrEmpty(fallbackMediaPath)) {
+            float[] probe = DecodeMonoProbe(ctx, fallbackMediaPath, targetSampleRate, seconds, safeFfmpeg, ct);
+            if (probe != null && probe.Length >= SubSampleSyncEngine.GccFftSize) {
+                return probe;
+            }
+        }
+        if (!string.IsNullOrEmpty(trackPath) &&
+            !string.Equals(trackPath, fallbackMediaPath, StringComparison.OrdinalIgnoreCase)) {
+            return DecodeMonoProbe(ctx, trackPath, targetSampleRate, seconds, safeFfmpeg, ct);
+        }
+        return null;
     }
 
     static List<LibraryTrackItem> FindLosslessCandidates(

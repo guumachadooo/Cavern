@@ -82,6 +82,7 @@ public sealed partial class RealtimePlayerEngine : IDisposable {
     readonly float[] fadeOutSnapshot = new float[crossfadeFrames * 2];
     int crossfadeRemaining;
     int crossfadeTotal;
+    int crossfadeHoldFrames;
     long lastSourceMaskHash;
     bool lastDynamicCeilingState;
     Source[] cachedActiveSources = Array.Empty<Source>();
@@ -898,13 +899,14 @@ public sealed partial class RealtimePlayerEngine : IDisposable {
     /// </summary>
     public void BindLosslessReference(ILosslessReferenceProvider provider) {
         lock (renderLock) {
-            bool wasActive = lgsrStage.IsActivelyRestoring;
+            bool wasActive = lgsrStage.IsActivelyRestoring && !lgsrBypassed;
             neuralStemStage.BindLosslessReference(provider);
             lgsrStage.BindLosslessReference(provider);
             sceneHub.BindLosslessReference(provider);
-            bool nowActive = lgsrStage.IsActivelyRestoring;
+            bool nowActive = lgsrStage.IsActivelyRestoring && !lgsrBypassed;
             if (wasActive != nowActive && IsPlaying && hasRenderedAudio) {
-                ArmCrossfadeLocked();
+                int holdFrames = nowActive ? lgsrStage.ActiveLatencySamples : 0;
+                ArmCrossfadeLocked(holdFrames);
             }
             sceneHub.NeuralDiagnostics = neuralStemStage.BuildDiagnosticsSnapshot();
             sceneHub.LgsrDiagnostics = lgsrStage.BuildDiagnosticsSnapshot();
@@ -959,8 +961,12 @@ public sealed partial class RealtimePlayerEngine : IDisposable {
                 if (lgsrBypassed != value) {
                     lgsrBypassed = value;
                     sceneHub.LgsrBypassed = value;
+                    if (!value) {
+                        lgsrStage.Reset();
+                    }
                     if (IsPlaying && hasRenderedAudio) {
-                        ArmCrossfadeLocked();
+                        int holdFrames = (!value && lgsrStage.IsActivelyRestoring) ? lgsrStage.ActiveLatencySamples : 0;
+                        ArmCrossfadeLocked(holdFrames);
                     }
                 }
             }
@@ -1160,8 +1166,12 @@ public sealed partial class RealtimePlayerEngine : IDisposable {
             bool wasActive = lgsrStage.IsActivelyRestoring && !lgsrBypassed;
             lgsrStage.ApplyConfig(config);
             bool nowActive = lgsrStage.IsActivelyRestoring && !lgsrBypassed;
+            if (!wasActive && nowActive) {
+                lgsrStage.Reset();
+            }
             if (wasActive != nowActive && IsPlaying && hasRenderedAudio) {
-                ArmCrossfadeLocked();
+                int holdFrames = nowActive ? lgsrStage.ActiveLatencySamples : 0;
+                ArmCrossfadeLocked(holdFrames);
             }
             sceneHub.LgsrDiagnostics = lgsrStage.BuildDiagnosticsSnapshot();
         }

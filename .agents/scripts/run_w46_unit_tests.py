@@ -5587,11 +5587,147 @@ RunTest("T63_W61_6_ZeroGcEac3UtilitiesAndParity", () => {
     }
 });
 
+RunTest("T64_W62_FlacAtmosSync_LgsrSmoothAndRateMatchedStage", () => {
+    // 1. W62.1: Exact Atmos <-> FLAC master offset, ppm drift, & sample-rate round-trip mapping
+    double atmosStart = 48000.0 * 30.0; // 30.0 s at 48 kHz
+    double offsetSmp = -5361.49;        // Observed S25U Atmos vs FLAC offset (-111.70 ms)
+    double driftPpm = 22.5;
+    double flacMapped44 = RealtimePlayerEngine.MapCrossVariantSamplePosition(
+        atmosStart, outgoingSampleRate: 48000, targetSampleRate: 44100,
+        offsetSamples: offsetSmp, driftPpm: driftPpm, offsetSampleRate: 48000, invertMapping: false);
+    double expectedFlac44 = (offsetSmp + atmosStart * (1.0 + driftPpm * 1e-6)) * (44100.0 / 48000.0);
+    Assert(Math.Abs(flacMapped44 - expectedFlac44) < 1e-4,
+        $"W62.1 Atmos->FLAC 44.1k mapping mismatch: got={flacMapped44:0.000}, expected={expectedFlac44:0.000}");
+
+    double atmosRoundTrip = RealtimePlayerEngine.MapCrossVariantSamplePosition(
+        flacMapped44, outgoingSampleRate: 44100, targetSampleRate: 48000,
+        offsetSamples: offsetSmp, driftPpm: driftPpm, offsetSampleRate: 48000, invertMapping: true);
+    Assert(Math.Abs(atmosRoundTrip - atmosStart) < 1e-3,
+        $"W62.1 FLAC->Atmos inverse round-trip error too high: err={Math.Abs(atmosRoundTrip - atmosStart):0.0000} smp");
+
+    // 2. W62.2: LgsrSpectralFusionEngine smooth gain (zero WOLA aliasing clicks, exact 512-smp latency, 0 B RT GC)
+    int sr = 48000;
+    int total = sr * 2;
+    using Cavern.Restoration.LgsrSpectralFusionEngine lgsr = new(sr, 4) {
+        IsEnabled = true,
+        FusionStrength = 0.85f,
+        DynamicEnvelopeLock = true,
+        ClippingGuardEnabled = true,
+        UseBitstreamGuide = true,
+        BitstreamCouplingHz = 3500f,
+        BitstreamSpxHz = 8000f
+    };
+    float[] flacL = new float[total], flacR = new float[total];
+    float[] lossyL = new float[total], lossyR = new float[total];
+    Random rng = new(6202);
+    for (int i = 0; i < total; i++) {
+        double t = i / (double)sr;
+        float mid = 0.28f * (float)Math.Sin(2.0 * Math.PI * 1000.0 * t);
+        float hi = 0.14f * (float)Math.Sin(2.0 * Math.PI * 11500.0 * t) + 0.04f * (float)(rng.NextDouble() * 2.0 - 1.0);
+        flacL[i] = mid + hi;
+        flacR[i] = mid - hi * 0.85f;
+        lossyL[i] = mid + hi * 0.25f;
+        lossyR[i] = mid - hi * 0.22f;
+    }
+    bool[] isLfe = [false, false];
+    float[] pan = [-1f, 1f];
+    float[] blkL = new float[512], blkR = new float[512], rL = new float[512], rR = new float[512];
+    float[][] bus = [blkL, blkR];
+    float prevSample = 0f;
+    float maxHopStep = 0f;
+    long allocStart = 0L;
+    for (int p = 0; p < total; p += 512) {
+        int n = Math.Min(512, total - p);
+        Array.Copy(lossyL, p, blkL, 0, n);
+        Array.Copy(lossyR, p, blkR, 0, n);
+        Array.Copy(flacL, p, rL, 0, n);
+        Array.Copy(flacR, p, rR, 0, n);
+        if (p == 4096) allocStart = GC.GetAllocatedBytesForCurrentThread();
+        lgsr.ProcessPreHrtfBusInPlace(bus, isLfe, pan, 2, n, rL, rR, syncConfidence: 0.95f);
+        if (p >= 24576) {
+            float hopDelta = MathF.Abs(blkL[0] - prevSample);
+            if (hopDelta > maxHopStep) maxHopStep = hopDelta;
+        }
+        prevSample = blkL[n - 1];
+        for (int i = 0; i < n; i++) {
+            if (!float.IsFinite(blkL[i]) || !float.IsFinite(blkR[i])) {
+                Assert(false, $"W62.2 non-finite LGSR sample at {p + i}");
+            }
+        }
+    }
+    long allocDelta = GC.GetAllocatedBytesForCurrentThread() - allocStart;
+    Assert(allocDelta == 0, $"W62.2 LGSR steady-state allocated {allocDelta} bytes (expected 0)");
+    Assert(lgsr.Telemetry.RestoredHfEnergyDb > 1.0f,
+        $"W62.2 LGSR failed to restore HF energy cleanly: RestoredHfEnergyDb={lgsr.Telemetry.RestoredHfEnergyDb:0.2}");
+    Assert(maxHopStep < 0.75f, $"W62.2 LGSR boundary discontinuity click too high: maxHopStep={maxHopStep:0.3}");
+
+    // 3. W62.2: LgsrStageProcessor rate-matched reference reads (44.1 kHz twin on 48 kHz Pre-HRTF bus & 48 kHz twin on 96 kHz Direct 2.0)
+    int twin44Len = 44100 * 2;
+    float[] twin44L = new float[twin44Len], twin44R = new float[twin44Len];
+    Random rng44 = new(44100);
+    for (int i = 0; i < twin44Len; i++) {
+        double t = i / 44100.0;
+        float env = 0.35f + 0.65f * MathF.Abs(MathF.Sin((float)(Math.PI * 2.3 * t)));
+        float noise = (float)(rng44.NextDouble() * 2.0 - 1.0) * 0.22f * env;
+        float tone = 0.24f * (float)Math.Sin(2.0 * Math.PI * 1000.0 * t) + 0.12f * (float)Math.Sin(2.0 * Math.PI * 9500.0 * t);
+        twin44L[i] = Math.Clamp(tone + noise, -0.9f, 0.9f);
+        twin44R[i] = twin44L[i];
+    }
+    using UniversalLosslessTwinProvider twin44 = new();
+    bool synced44 = twin44.InitializeAndSync(
+        new LosslessTwinMetadata { FilePath = "twin44.flac", FileName = "twin44.flac", CodecFamily = "FLAC", NativeSampleRate = 44100, EffectiveBitDepth = 16 },
+        twin44L, 0L, 44100, twin44L, twin44R, 44100, 0.35f);
+    Assert(synced44, "W62.2 44.1 kHz synthetic twin sync failed");
+
+    using LgsrStageProcessor stage44To48 = new();
+    stage44To48.SetSourceTrackSampleRate(44100);
+    stage44To48.BindLosslessReference(twin44);
+    stage44To48.SetActiveTrackLosslessStatus(false);
+    SpatialProgramMetadata lossyMeta = new() { IsLossySpatialStream = true, CouplingStartHz = 3500f, SpxStartHz = 8000f };
+    stage44To48.ApplyConfig(new LgsrConfig { Enabled = true, FusionStrength = 0.85f });
+    stage44To48.Configure(48000, lossyMeta);
+
+    VirtualChannel[] layout2 = [new VirtualChannel(0, -30, false), new VirtualChannel(0, 30, false)];
+    SpatialSceneFrame frame = new();
+    float[] dummyOut = new float[2048];
+    float[][] vBus = [new float[1024], new float[1024]];
+    for (int b = 0; b < 16; b++) {
+        long trackPos44 = (long)Math.Round(b * 1024.0 * (44100.0 / 48000.0));
+        frame.BeginBlock(48000, 1024, trackPos44, 0L, new Vector3(6, 3, 6), Environments.Home, true,
+            ListenerPose6DoF.Identity, lossyMeta, Array.Empty<SpatialSourceDescriptor>(), dummyOut, 0, 2);
+        stage44To48.Process(frame);
+        for (int i = 0; i < 1024; i++) {
+            double t = (b * 1024 + i) / 48000.0;
+            vBus[0][i] = 0.3f * (float)Math.Sin(2.0 * Math.PI * 1000.0 * t) + 0.04f * (float)Math.Sin(2.0 * Math.PI * 9500.0 * t);
+            vBus[1][i] = vBus[0][i];
+        }
+        stage44To48.ProcessPreHrtfBus(vBus, layout2, 2, 1024, 48000);
+        for (int i = 0; i < 1024; i++) {
+            Assert(float.IsFinite(vBus[0][i]) && float.IsFinite(vBus[1][i]), $"W62.2 rate-matched 44.1->48 non-finite at b={b}, i={i}");
+        }
+    }
+    Assert(stage44To48.LastAppliedLatencySamples == Cavern.Restoration.LgsrSpectralFusionEngine.LatencySamples,
+        $"W62.2 expected active latency {Cavern.Restoration.LgsrSpectralFusionEngine.LatencySamples}, got {stage44To48.LastAppliedLatencySamples}");
+
+    // Direct 2.0 fallback at 96 kHz output with 44.1 kHz twin (USB DAC oversampled path)
+    float[] stereo96 = new float[2048];
+    for (int i = 0; i < 1024; i++) {
+        double t = i / 96000.0;
+        float s = 0.3f * (float)Math.Sin(2.0 * Math.PI * 1000.0 * t);
+        stereo96[i * 2] = s;
+        stereo96[i * 2 + 1] = s;
+    }
+    stage44To48.ProcessDirectStereoFallback(stereo96, 0, 1024, 0L, outputSampleRate: 96000);
+    for (int i = 0; i < stereo96.Length; i++) {
+        Assert(float.IsFinite(stereo96[i]), $"W62.2 Direct 2.0 96 kHz fallback non-finite at {i}");
+    }
+});
+
 if (!string.IsNullOrEmpty(testFilter) && passed == 0) {
     Console.WriteLine($"NO_CS_TESTS_MATCHED filter='{testFilter}'");
     return 0;
 }
-Console.WriteLine($"\nALL {passed} W46/W48/W49/W50/W51/BP1-3/T2/T3/T5/T6/BP_UI_AI/W59-W61 UNIT TESTS PASSED (0 failures).");
+Console.WriteLine($"\nALL {passed} W46/W48/W49/W50/W51/BP1-3/T2/T3/T5/T6/BP_UI_AI/W59-W62 UNIT TESTS PASSED (0 failures).");
 return 0;
 
 static byte[] BuildSyntheticVbrEac3Stream(int[] frameWords) {
@@ -7567,6 +7703,44 @@ def _py_stage23_w61_6_zero_gc_eac3_lgsr_120hz_contracts() -> None:
     )
 
 
+def _py_stage24_w62_sync_lgsr_library_contracts() -> None:
+    # W62.1: FLAC <-> Atmos atomic live-cursor & GCC-PHAT variant sync
+    stream_cs = (REPO_ROOT / "CavernSamples" / "Reusable" / "Cavernize.Logic" / "Rendering" / "RealtimePlayerEngine.Streaming.cs").read_text(encoding="utf-8")
+    for tok in ("MapCrossVariantSamplePosition(", "bool useLiveCursor = false", "double timelineOffsetSamples = 0.0", "bool invertTimelineMapping = false"):
+        assert tok in stream_cs, f"W62.1 missing {tok} in RealtimePlayerEngine.Streaming.cs"
+    loader_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.MediaLoader.cs").read_text(encoding="utf-8")
+    for tok in ("TryComputeCrossVariantSync(", "useLiveCursor:", "timelineOffsetSamples:", "invertTimelineMapping:"):
+        assert tok in loader_cs, f"W62.1 missing {tok} in MainActivity.MediaLoader.cs"
+    twin_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Services" / "LosslessTwinDiscoveryService.cs").read_text(encoding="utf-8")
+    for tok in ("TryComputeCrossVariantSync(", "DecodeActiveTrackMonoProbe("):
+        assert tok in twin_cs, f"W62.1/W62.2 missing {tok} in LosslessTwinDiscoveryService.cs"
+
+    # W62.2: LGSR glitch-free spectral fusion, rate-matched stage & clickless WOLA warmup hold
+    lgsr_cs = (REPO_ROOT / "Cavern" / "Restoration" / "LgsrSpectralFusionEngine.cs").read_text(encoding="utf-8")
+    for tok in ("sAtmPowL", "smoothGainL", "EngageRampHops", "binNoiseFloor"):
+        assert tok in lgsr_cs, f"W62.2 missing {tok} in LgsrSpectralFusionEngine.cs"
+    stage_cs = (REPO_ROOT / "CavernSamples" / "Reusable" / "Cavernize.Logic" / "Spatial" / "Adapters" / "LgsrStageProcessor.cs").read_text(encoding="utf-8")
+    for tok in ("SetSourceTrackSampleRate(", "TryReadRateMatchedReferenceLocked(", "EnsureFusionSampleRateLocked("):
+        assert tok in stage_cs, f"W62.2 missing {tok} in LgsrStageProcessor.cs"
+    rpe_cs = (REPO_ROOT / "CavernSamples" / "Reusable" / "Cavernize.Logic" / "Rendering" / "RealtimePlayerEngine.cs").read_text(encoding="utf-8")
+    assert "int crossfadeHoldFrames;" in rpe_cs and "ArmCrossfadeLocked(holdFrames)" in rpe_cs, (
+        "W62.2 missing clickless WOLA warmup crossfadeHoldFrames in RealtimePlayerEngine.cs"
+    )
+
+    # W62.3: Library tab cold-start load, empty-cache auto-scan & ReqPermissions handler
+    ma_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.cs").read_text(encoding="utf-8")
+    assert "ScheduleLibraryLoadAndRenderAsync(loadCacheFromDisk: true);" in ma_cs, (
+        "W62.3 missing cold-start ScheduleLibraryLoadAndRenderAsync in MainActivity.cs OnCreate"
+    )
+    nav_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.Navigation.cs").read_text(encoding="utf-8")
+    for tok in ("requestCode == ReqPermissions", "HasAnyMediaReadPermission()", "ScheduleLibraryLoadAndRenderAsync(loadCacheFromDisk: true)"):
+        assert tok in nav_cs, f"W62.3 missing {tok} in MainActivity.Navigation.cs"
+    lib_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.PlayerMusic.Library.cs").read_text(encoding="utf-8")
+    assert "if (loadCacheFromDisk && loadedSnap == null && librarySnapshot == null" in lib_cs, (
+        "W62.3 missing empty-cache auto-scan in MainActivity.PlayerMusic.Library.cs"
+    )
+
+
 PYTHON_CHECKS = [
     ("PY_StudioExportLifecycle_StreamingExportSink_FlacVsLgsr", _py_studio_export_lifecycle_check),
     ("PY_SpatialChoreo_SpatialGovernor_CntcAndMoodDigest", _py_spatial_choreo_cntc_and_mood_check),
@@ -7593,6 +7767,7 @@ PYTHON_CHECKS = [
     ("PY_T21_W59_W60_QaV3_Chaos_Headroom_Scarlett_Contracts", _py_stage21_qa_v3_chaos_headroom_scarlett_contracts),
     ("PY_T22_W61_5_ZeroFbo120Hz_OffUiCleanup_ModalCap_XRunPause_Contracts", _py_stage22_w61_5_zero_fbo_120hz_offui_modal_xrun_contracts),
     ("PY_T23_W61_6_ZeroGcEac3_LgsrChunked_120HzUiGpu_Contracts", _py_stage23_w61_6_zero_gc_eac3_lgsr_120hz_contracts),
+    ("PY_T24_W62_FlacAtmosSync_LgsrGlitch_LibraryStartup_Contracts", _py_stage24_w62_sync_lgsr_library_contracts),
 ]
 
 

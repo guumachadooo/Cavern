@@ -36,8 +36,49 @@ namespace CavernizeAndroid;
 
 
 public partial class MainActivity {
+    readonly object crossVariantOffsetLock = new();
     readonly Dictionary<string, (double OffsetSamples, double DriftPpm, int SampleRate, float Confidence)> crossVariantOffsetByCanonicalSong = new(StringComparer.OrdinalIgnoreCase);
     CancellationTokenSource neuralAutoBindCts;
+
+    static string ResolveCanonicalSongKey(string title, string fallbackPath) {
+        string raw = !string.IsNullOrWhiteSpace(title) ? title : fallbackPath;
+        return NeuralTrackCacheService.ExtractCanonicalSongStem(raw);
+    }
+
+    bool TryGetCachedCrossVariantAlignment(
+        string canonKey,
+        out double offsetSamples,
+        out double driftPpm,
+        out int sampleRate,
+        out float confidence) {
+        offsetSamples = 0.0;
+        driftPpm = 0.0;
+        sampleRate = 48000;
+        confidence = 0f;
+        if (string.IsNullOrEmpty(canonKey)) {
+            return false;
+        }
+        lock (crossVariantOffsetLock) {
+            if (crossVariantOffsetByCanonicalSong.TryGetValue(canonKey, out var cached)) {
+                offsetSamples = cached.OffsetSamples;
+                driftPpm = cached.DriftPpm;
+                sampleRate = cached.SampleRate >= 8000 ? cached.SampleRate : 48000;
+                confidence = cached.Confidence;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    void CacheCrossVariantAlignment(string canonKey, double offsetSamples, double driftPpm, int sampleRate, float confidence) {
+        if (string.IsNullOrEmpty(canonKey)) {
+            return;
+        }
+        int safeSr = sampleRate >= 8000 ? sampleRate : 48000;
+        lock (crossVariantOffsetLock) {
+            crossVariantOffsetByCanonicalSong[canonKey] = (offsetSamples, driftPpm, safeSr, confidence);
+        }
+    }
 
     (double OffsetSamples, double DriftPpm, bool HasAlignment) ComputeCrossVariantNeuralAlignment(CavernizeTrack targetTrack, string targetPath) {
         if (targetTrack == null || playerEngine?.NeuralStage == null) {
@@ -55,8 +96,7 @@ public partial class MainActivity {
             return (0.0, 0.0, true);
         }
 
-        string canon = NeuralTrackCacheService.ExtractCanonicalSongStem(
-            !string.IsNullOrWhiteSpace(currentMediaMeta?.Title) ? currentMediaMeta.Title : targetPath);
+        string canon = ResolveCanonicalSongKey(currentMediaMeta?.Title, targetPath);
         double baseOffset = 0.0;
         double baseDriftPpm = 0.0;
         int offsetSr = 48000;
@@ -64,10 +104,10 @@ public partial class MainActivity {
             baseOffset = activeLosslessTwin.SyncResult.BaseOffsetSamples;
             baseDriftPpm = activeLosslessTwin.SyncResult.DriftPpm;
             offsetSr = activeLosslessTwin.SampleRate >= 8000 ? activeLosslessTwin.SampleRate : 48000;
-        } else if (!string.IsNullOrEmpty(canon) && crossVariantOffsetByCanonicalSong.TryGetValue(canon, out var cached)) {
-            baseOffset = cached.OffsetSamples;
-            baseDriftPpm = cached.DriftPpm;
-            offsetSr = cached.SampleRate >= 8000 ? cached.SampleRate : 48000;
+        } else if (TryGetCachedCrossVariantAlignment(canon, out double cOff, out double cDrift, out int cSr, out _)) {
+            baseOffset = cOff;
+            baseDriftPpm = cDrift;
+            offsetSr = cSr;
         } else {
             return (0.0, 0.0, false);
         }
@@ -214,14 +254,13 @@ public partial class MainActivity {
                     lastLgsrSyncedPath = twin != null ? activePath : "";
                     lastLgsrSyncedConfigHash = cfgHash;
                     if (twin != null && twin.HasSyncedLosslessTwin) {
-                        string canon = NeuralTrackCacheService.ExtractCanonicalSongStem(!string.IsNullOrWhiteSpace(title) ? title : activePath);
-                        if (!string.IsNullOrEmpty(canon)) {
-                            crossVariantOffsetByCanonicalSong[canon] = (
-                                twin.SyncResult.BaseOffsetSamples,
-                                twin.SyncResult.DriftPpm,
-                                twin.SampleRate >= 8000 ? twin.SampleRate : 48000,
-                                twin.SyncResult.Confidence);
-                        }
+                        string canon = ResolveCanonicalSongKey(title, activePath);
+                        CacheCrossVariantAlignment(
+                            canon,
+                            twin.SyncResult.BaseOffsetSamples,
+                            twin.SyncResult.DriftPpm,
+                            twin.SampleRate >= 8000 ? twin.SampleRate : 48000,
+                            twin.SyncResult.Confidence);
                     }
                     playerEngine.BindLosslessReference(twin);
                     SyncNeuralReferenceOffsetForActiveTrack(activeTrack);

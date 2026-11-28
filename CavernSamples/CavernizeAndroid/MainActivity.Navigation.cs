@@ -291,10 +291,15 @@ public partial class MainActivity {
         activeTab = idx;
         if (idx != 0) {
             musicVideoStage?.PauseVideoDecoderOnly();
-        } else if (musicStageMode == PlayerStageMode.Video && !isLibrarySectionOpen) {
-            musicVideoStage?.SyncPlaybackState(playerEngine?.IsPlaying == true, playerEngine?.CurrentSeconds ?? 0);
-        } else if (musicStageMode == PlayerStageMode.Lyrics && !isLibrarySectionOpen) {
-            musicLyricsView?.UpdatePlayback(playerEngine?.CurrentSeconds ?? 0, playerEngine?.IsPlaying == true);
+        } else {
+            if (librarySnapshot == null && !isLibraryScanning && !isLibraryIndexBuilding) {
+                ScheduleLibraryLoadAndRenderAsync(loadCacheFromDisk: true);
+            }
+            if (musicStageMode == PlayerStageMode.Video && !isLibrarySectionOpen) {
+                musicVideoStage?.SyncPlaybackState(playerEngine?.IsPlaying == true, playerEngine?.CurrentSeconds ?? 0);
+            } else if (musicStageMode == PlayerStageMode.Lyrics && !isLibrarySectionOpen) {
+                musicLyricsView?.UpdatePlayback(playerEngine?.CurrentSeconds ?? 0, playerEngine?.IsPlaying == true);
+            }
         }
 
         int myGen = ++tabSwitchAnimGen;
@@ -782,9 +787,23 @@ public partial class MainActivity {
         return false;
     }
 
+    bool HasAnyMediaReadPermission() {
+        if (OperatingSystem.IsAndroidVersionAtLeast(33)) {
+            return CheckSelfPermission(Manifest.Permission.ReadMediaAudio) == Permission.Granted ||
+                CheckSelfPermission(Manifest.Permission.ReadMediaVideo) == Permission.Granted ||
+                (OperatingSystem.IsAndroidVersionAtLeast(34) &&
+                 CheckSelfPermission(Manifest.Permission.ReadMediaVisualUserSelected) == Permission.Granted);
+        }
+        return CheckSelfPermission(Manifest.Permission.ReadExternalStorage) == Permission.Granted;
+    }
+
     public override void OnRequestPermissionsResult(int requestCode, string[] permissions, Permission[] grantResults) {
         base.OnRequestPermissionsResult(requestCode, permissions, grantResults);
-        if (requestCode == ReqBluetoothPermissions) {
+        if (requestCode == ReqPermissions) {
+            if (HasAnyMediaReadPermission()) {
+                RefreshLibraryScanAsync(force: librarySnapshot == null || librarySnapshot.Tracks.Count == 0);
+            }
+        } else if (requestCode == ReqBluetoothPermissions) {
             bool allGranted = grantResults != null && grantResults.Length > 0 && grantResults.All(r => r == Permission.Granted);
             if (!allGranted) {
                 ShowToast(S["HeadTrackingPermNeededToast"]);
