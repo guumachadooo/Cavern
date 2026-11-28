@@ -223,7 +223,10 @@ public sealed partial class RealtimePlayerEngine {
         bool rebuiltSources = false;
         int totalFramesWritten = 0;
 
+        long lockWaitStart = Stopwatch.GetTimestamp();
         lock (renderLock) {
+            double lockWaitMs = (Stopwatch.GetTimestamp() - lockWaitStart) * 1000.0 / Stopwatch.Frequency;
+            Volatile.Write(ref lastRenderLockWaitMs, double.IsFinite(lockWaitMs) && lockWaitMs >= 0.0 ? lockWaitMs : 0.0);
             // Standalone live-microphone monitoring (with Slot 2D live vocal chain) or MLS RTT calibration when paused
             if (!IsPlaying || currentTrack == null || listener == null) {
                 int safeFrames = Math.Min(maxStereoFrames, stereoOutput.Length / 2);
@@ -767,12 +770,13 @@ public sealed partial class RealtimePlayerEngine {
     }
 
     void ScheduleBackgroundLohCompaction() {
-        if (isDisposed || Interlocked.Exchange(ref lohCompactPending, 1) != 0) {
+        if (isDisposed || HasActiveRealtimeStream || IsPlaying || IsLiveMonitoringOrCalibrating ||
+            Interlocked.Exchange(ref lohCompactPending, 1) != 0) {
             return;
         }
         _ = Task.Run(() => {
             try {
-                if (isDisposed) {
+                if (isDisposed || HasActiveRealtimeStream || IsPlaying || IsLiveMonitoringOrCalibrating) {
                     return;
                 }
                 System.Runtime.GCSettings.LargeObjectHeapCompactionMode =

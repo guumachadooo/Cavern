@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -9,6 +9,11 @@ namespace Cavern.Utilities.Threading {
     /// </summary>
     public class Parallelizer : IDisposable {
         /// <summary>
+        /// Pre-boxed indices to avoid per-block heap boxing on real-time audio threads.
+        /// </summary>
+        static readonly object[] boxedIndices = CreateBoxedIndices(64);
+
+        /// <summary>
         /// Waits while started tasks work.
         /// </summary>
         readonly ManualResetEventSlim taskWaiter = new ManualResetEventSlim(false);
@@ -17,6 +22,16 @@ namespace Cavern.Utilities.Threading {
         /// The action to perform if an instance is created and not the static methods are called.
         /// </summary>
         readonly Action<int> action;
+
+        /// <summary>
+        /// Cached worker delegate for <see cref="For(int, int)"/> to eliminate per-call delegate allocations.
+        /// </summary>
+        readonly WaitCallback stepCallback;
+
+        /// <summary>
+        /// Cached worker delegate for <see cref="ForUnchecked(int, int)"/> to eliminate per-call delegate allocations.
+        /// </summary>
+        readonly WaitCallback stepUncheckedCallback;
 
         /// <summary>
         /// Remaining number of runs.
@@ -31,7 +46,11 @@ namespace Cavern.Utilities.Threading {
         /// <summary>
         /// Creates a parallel runner for a predetermined <paramref name="action"/>.
         /// </summary>
-        public Parallelizer(Action<int> action) => this.action = action;
+        public Parallelizer(Action<int> action) {
+            this.action = action;
+            stepCallback = Step;
+            stepUncheckedCallback = StepUnchecked;
+        }
 
         /// <summary>
         /// Performs the <paramref name="action"/> for all values between <paramref name="start"/> (inclusive) and
@@ -90,16 +109,32 @@ namespace Cavern.Utilities.Threading {
         /// <paramref name="end"/> (exclusive) in parallel, while blocking the calling thread.
         /// </summary>
         public void For(int start, int end) {
-            runs = end - start;
-            if (runs == 0) {
+            int count = end - start;
+            if (count <= 0) {
                 return;
             }
+            if (count == 1) {
+                try {
+                    action(start);
+                } catch (Exception e) {
+                    throw new OperationCanceledException("Parallel operation failed.", e);
+                }
+                return;
+            }
+            runs = count;
             exception = null;
             taskWaiter.Reset();
-            for (int i = start; i < end; i++) {
-                ThreadPool.QueueUserWorkItem(Step, i);
+            for (int i = start + 1; i < end; i++) {
+                ThreadPool.UnsafeQueueUserWorkItem(stepCallback, GetBoxedIndex(i));
             }
-            taskWaiter.Wait();
+            try {
+                action(start);
+            } catch (Exception e) {
+                exception = e;
+            }
+            if (Interlocked.Decrement(ref runs) > 0) {
+                taskWaiter.Wait();
+            }
             if (exception != null) {
                 throw new OperationCanceledException("Parallel operation failed.", exception);
             }
@@ -111,15 +146,23 @@ namespace Cavern.Utilities.Threading {
         /// This function gets a deadlock on exceptions, but has better performance when the <see cref="action"/> can't throw any exceptions.
         /// </summary>
         public void ForUnchecked(int start, int end) {
-            runs = end - start;
-            if (runs == 0) {
+            int count = end - start;
+            if (count <= 0) {
                 return;
             }
-            taskWaiter.Reset();
-            for (int i = start; i < end; i++) {
-                ThreadPool.QueueUserWorkItem(StepUnchecked, i);
+            if (count == 1) {
+                action(start);
+                return;
             }
-            taskWaiter.Wait();
+            runs = count;
+            taskWaiter.Reset();
+            for (int i = start + 1; i < end; i++) {
+                ThreadPool.UnsafeQueueUserWorkItem(stepUncheckedCallback, GetBoxedIndex(i));
+            }
+            action(start);
+            if (Interlocked.Decrement(ref runs) > 0) {
+                taskWaiter.Wait();
+            }
         }
 
         /// <summary>
@@ -149,6 +192,19 @@ namespace Cavern.Utilities.Threading {
             if (Interlocked.Decrement(ref runs) == 0) {
                 taskWaiter.Set();
             }
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static object GetBoxedIndex(int index) {
+            return (uint)index < (uint)boxedIndices.Length ? boxedIndices[index] : (object)index;
+        }
+
+        static object[] CreateBoxedIndices(int count) {
+            object[] indices = new object[count];
+            for (int i = 0; i < count; i++) {
+                indices[i] = i;
+            }
+            return indices;
         }
     }
 }

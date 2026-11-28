@@ -565,6 +565,11 @@ namespace Cavern.Virtualizer {
         /// </summary>
         readonly Parallelizer processor;
 
+        // Per-channel silence/tail-drain state so inactive/silent virtual speakers skip FFT convolution cleanly
+        int[] channelTailRemaining;
+        bool[] channelOutputZeroed;
+        int[] activeChannelIndices;
+
         // Pre-allocated rational Catmull-Rom rate conversion state used when Listener.SampleRate != FilterSampleRate
         int rateSrcRate;
         int rateFltRate;
@@ -680,7 +685,7 @@ namespace Cavern.Virtualizer {
         /// <summary>
         /// Convolution filters for each ear and virtual channel to simulate a spatial environment.
         /// </summary>
-        public VirtualizerFilter() => processor = new Parallelizer(ProcessChannel);
+        public VirtualizerFilter() => processor = new Parallelizer(ProcessActiveChannelSlot);
 
         /// <summary>
         /// Apply a new set of HRIR filters. The reference distance of the sound sources from the subject will be 1 meter.
@@ -843,6 +848,9 @@ namespace Cavern.Virtualizer {
             rightSplit = new float[activeSet.Length][];
             nearFieldFilters = new NearFieldHeadFilter[activeSet.Length];
             channelCosRight = new float[activeSet.Length];
+            channelTailRemaining = new int[activeSet.Length];
+            channelOutputZeroed = new bool[activeSet.Length];
+            activeChannelIndices = new int[activeSet.Length];
             for (int channel = 0; channel < activeSet.Length; channel++) {
                 originalSplit[channel] = Array.Empty<float>();
                 lowSplit[channel] = Array.Empty<float>();
@@ -942,6 +950,9 @@ namespace Cavern.Virtualizer {
             for (int channel = 0; channel < channels; channel++) {
                 VirtualChannel ch = activeSet[channel];
                 if (ch.active) {
+                    if (channelOutputZeroed != null && channel < channelOutputZeroed.Length && channelOutputZeroed[channel]) {
+                        continue;
+                    }
                     float[] leftSamples = leftSplit[channel],
                         rightSamples = rightSplit[channel];
                     if (ch.Crossover != null) {
@@ -1020,7 +1031,55 @@ namespace Cavern.Virtualizer {
             blockReferenceDistance = ReferenceDistance;
             blockFilterSampleRate = FilterSampleRate;
             blockMinDistances = ActiveLiveChannelMinDistances;
-            processor.ForUnchecked(0, channels);
+
+            if (channelTailRemaining == null || channelTailRemaining.Length != channels) {
+                channelTailRemaining = new int[channels];
+                channelOutputZeroed = new bool[channels];
+                activeChannelIndices = new int[channels];
+            }
+
+            int activeWorkCount = 0;
+            for (int c = 0; c < channels; c++) {
+                VirtualChannel vc = activeSet[c];
+                if (!vc.active) {
+                    continue;
+                }
+                float[] src = originalSplit[c];
+                bool hasEnergy = false;
+                for (int s = 0; s < sampleCount; s++) {
+                    if (MathF.Abs(src[s]) > 1e-12f) {
+                        hasEnergy = true;
+                        break;
+                    }
+                }
+                if (hasEnergy) {
+                    int impLen = vc.Filter != null ? vc.Filter.ImpulseLength : 256;
+                    channelTailRemaining[c] = Math.Max(1024, impLen + 512);
+                    channelOutputZeroed[c] = false;
+                    activeChannelIndices[activeWorkCount++] = c;
+                } else if (channelTailRemaining[c] > 0) {
+                    int rem = channelTailRemaining[c] - sampleCount;
+                    channelTailRemaining[c] = rem > 0 ? rem : 0;
+                    channelOutputZeroed[c] = false;
+                    activeChannelIndices[activeWorkCount++] = c;
+                } else if (!channelOutputZeroed[c]) {
+                    Array.Clear(leftSplit[c], 0, sampleCount);
+                    Array.Clear(rightSplit[c], 0, sampleCount);
+                    if (vc.Crossover != null) {
+                        Array.Clear(lowSplit[c], 0, sampleCount);
+                    }
+                    channelOutputZeroed[c] = true;
+                }
+            }
+
+            if (activeWorkCount == 1) {
+                ProcessChannel(activeChannelIndices[0]);
+            } else if (activeWorkCount == 2) {
+                ProcessChannel(activeChannelIndices[0]);
+                ProcessChannel(activeChannelIndices[1]);
+            } else if (activeWorkCount > 2) {
+                processor.ForUnchecked(0, activeWorkCount);
+            }
 
             bool anyNearFieldActive = false;
             if (nearFieldFilters != null) {
@@ -1079,6 +1138,9 @@ namespace Cavern.Virtualizer {
                 for (int channel = 0; channel < channels; channel++) {
                     VirtualChannel ch = activeSet[channel];
                     if (ch.active) {
+                        if (channelOutputZeroed != null && channel < channelOutputZeroed.Length && channelOutputZeroed[channel]) {
+                            continue;
+                        }
                         float[] leftSamples = slot.Left[channel];
                         float[] rightSamples = slot.Right[channel];
                         if (ch.Crossover != null) {
@@ -1228,6 +1290,8 @@ namespace Cavern.Virtualizer {
                 output[baseIdx + 1] = r;
             }
         }
+
+        void ProcessActiveChannelSlot(int slot) => ProcessChannel(activeChannelIndices[slot]);
 
         /// <summary>
         /// Split (when crossover is enabled) and convolve a single virtual channel by ID,

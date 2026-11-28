@@ -264,6 +264,7 @@ namespace Cavern.Virtualizer {
         float[][] reflectionAccum;
         Vector3[] channelHeadUnits;
         bool[] channelIsSpatial;
+        int[] channelTailRemaining;
 
         // Precomputed per-source-channel reflection routing table and previous snapshot for zipper-free crossfades
         IsmReflectionTap[][] tapTable;
@@ -360,6 +361,9 @@ namespace Cavern.Virtualizer {
                 Array.Clear(lpLowState, 0, lpLowState.Length);
                 Array.Clear(lpMidState, 0, lpMidState.Length);
             }
+            if (channelTailRemaining != null) {
+                Array.Clear(channelTailRemaining, 0, channelTailRemaining.Length);
+            }
             writeIndex = 0;
             hasValidTaps = false;
             prevActiveTapCount = 0;
@@ -419,17 +423,36 @@ namespace Cavern.Virtualizer {
                 }
             }
 
-            // 2. Write each spatial channel's dry signal into its 3-band circular delay lines (exact complementary sum: L + M + H == x)
+            // 2. Write each active spatial channel's dry signal into its 3-band circular delay lines (exact complementary sum: L + M + H == x)
+            // Skip channels whose input is silent AND whose entire circular delay buffer has already drained to zero.
             int mask = delayBufferMask;
             float aLow = lpLowAlpha;
             float aMid = lpMidAlpha;
             int baseWrite = writeIndex;
+            bool anyActiveSource = false;
 
             for (int ch = 0; ch < channels; ch++) {
                 if (!channelIsSpatial[ch]) {
                     continue;
                 }
                 float[] src = channelBuffers[ch];
+                bool hasEnergy = false;
+                for (int s = 0; s < blockSize; s++) {
+                    if (MathF.Abs(src[s]) > 1e-12f) {
+                        hasEnergy = true;
+                        break;
+                    }
+                }
+                if (hasEnergy) {
+                    channelTailRemaining[ch] = delayBufferLength + blockSize;
+                } else if (channelTailRemaining[ch] <= 0) {
+                    continue;
+                } else {
+                    int rem = channelTailRemaining[ch] - blockSize;
+                    channelTailRemaining[ch] = rem > 0 ? rem : 0;
+                }
+
+                anyActiveSource = true;
                 float[] dL = delayLow[ch];
                 float[] dM = delayMid[ch];
                 float[] dH = delayHigh[ch];
@@ -452,17 +475,22 @@ namespace Cavern.Virtualizer {
 
             // 3. Tap all active 1st/2nd-order image sources and route to head-tracked target virtual HRIR speakers
             // Smoothly crossfade across tap rebuilds (0.5 deg yaw or 6DoF motion) to eliminate zipper noise
-            if (crossfadeTaps) {
-                int rampSamples = Math.Min(blockSize, Math.Max(1, (int)(sampleRate * 0.01f)));
-                AccumulateTapTable(prevTapTable, prevActiveTapCount, channels, baseWrite, mask, rampSamples, 1f, 0f, rampSamples);
-                AccumulateTapTable(tapTable, activeTapCount, channels, baseWrite, mask, blockSize, 0f, 1f, rampSamples);
-            } else {
-                AccumulateTapTable(tapTable, activeTapCount, channels, baseWrite, mask, blockSize, 1f, 1f, 0);
+            if (anyActiveSource) {
+                if (crossfadeTaps) {
+                    int rampSamples = Math.Min(blockSize, Math.Max(1, (int)(sampleRate * 0.01f)));
+                    AccumulateTapTable(prevTapTable, prevActiveTapCount, channels, baseWrite, mask, rampSamples, 1f, 0f, rampSamples);
+                    AccumulateTapTable(tapTable, activeTapCount, channels, baseWrite, mask, blockSize, 0f, 1f, rampSamples);
+                } else {
+                    AccumulateTapTable(tapTable, activeTapCount, channels, baseWrite, mask, blockSize, 1f, 1f, 0);
+                }
             }
 
             // 4. Advance circular write cursor and mix energy-conserving feed-forward reflections into pre-HRIR buffers
             // (exact direct+early RMS normalization keeps 0 dB loudness parity when toggling ISM Room ON/OFF)
             writeIndex = (baseWrite + blockSize) & mask;
+            if (!anyActiveSource) {
+                return;
+            }
             float norm = activeEnergyNorm;
             for (int ch = 0; ch < channels; ch++) {
                 if (!channelIsSpatial[ch]) {
@@ -488,9 +516,11 @@ namespace Cavern.Virtualizer {
             int rampSamples) {
             bool hasRamp = rampSamples > 0 && MathF.Abs(fadeEnd - fadeStart) > 1e-5f;
             float fadeStep = hasRamp ? (fadeEnd - fadeStart) / rampSamples : 0f;
+            int delayLen = delayBufferLength;
+            int simdWidth = Vector<float>.Count;
 
             for (int srcCh = 0; srcCh < channels; srcCh++) {
-                if (!channelIsSpatial[srcCh]) {
+                if (!channelIsSpatial[srcCh] || channelTailRemaining[srcCh] <= 0) {
                     continue;
                 }
                 float[] dL = delayLow[srcCh];
@@ -514,28 +544,119 @@ namespace Cavern.Virtualizer {
                     int dInt = (int)tap.DelaySamples;
                     float frac = tap.DelaySamples - dInt;
                     float oneMinusFrac = 1f - frac;
+                    float gL0 = gL * oneMinusFrac;
+                    float gL1 = gL * frac;
+                    float gM0 = gM * oneMinusFrac;
+                    float gM1 = gM * frac;
+                    float gH0 = gH * oneMinusFrac;
+                    float gH1 = gH * frac;
 
                     float[] accA = reflectionAccum[dstA];
                     float[] accB = dstB >= 0 && wB > 1e-4f ? reflectionAccum[dstB] : null;
 
-                    for (int s = 0; s < sampleCount; s++) {
-                        int r0 = (baseWrite + s - dInt) & mask;
-                        int r1 = (r0 - 1) & mask;
+                    if (hasRamp) {
+                        for (int s = 0; s < sampleCount; s++) {
+                            int r0 = (baseWrite + s - dInt) & mask;
+                            int r1 = (r0 - 1) & mask;
+                            float refl = dL[r0] * gL0 + dL[r1] * gL1 +
+                                         dM[r0] * gM0 + dM[r1] * gM1 +
+                                         dH[r0] * gH0 + dH[r1] * gH1;
+                            if (s < rampSamples) {
+                                refl *= fadeStart + fadeStep * s;
+                            } else if (fadeEnd <= 1e-5f) {
+                                break;
+                            }
+                            accA[s] += refl * wA;
+                            if (accB != null) {
+                                accB[s] += refl * wB;
+                            }
+                        }
+                        continue;
+                    }
 
-                        float vL = dL[r0] * oneMinusFrac + dL[r1] * frac;
-                        float vM = dM[r0] * oneMinusFrac + dM[r1] * frac;
-                        float vH = dH[r0] * oneMinusFrac + dH[r1] * frac;
-                        float refl = vL * gL + vM * gM + vH * gH;
+                    // Steady-state fast path: split into contiguous non-wrapping spans (zero bitmasking) + NEON SIMD
+                    Vector<float> vgL0 = new Vector<float>(gL0);
+                    Vector<float> vgL1 = new Vector<float>(gL1);
+                    Vector<float> vgM0 = new Vector<float>(gM0);
+                    Vector<float> vgM1 = new Vector<float>(gM1);
+                    Vector<float> vgH0 = new Vector<float>(gH0);
+                    Vector<float> vgH1 = new Vector<float>(gH1);
+                    Vector<float> vwA = new Vector<float>(wA);
+                    Vector<float> vwB = accB != null ? new Vector<float>(wB) : Vector<float>.Zero;
 
-                        if (hasRamp && s < rampSamples) {
-                            refl *= fadeStart + fadeStep * s;
-                        } else if (hasRamp && fadeEnd <= 1e-5f) {
-                            break;
+                    int sIdx = 0;
+                    while (sIdx < sampleCount) {
+                        int r0 = (baseWrite + sIdx - dInt) & mask;
+                        if (r0 == 0) {
+                            // Single boundary sample where r1 wraps to delayLen - 1
+                            int r1 = delayLen - 1;
+                            float refl = dL[0] * gL0 + dL[r1] * gL1 +
+                                         dM[0] * gM0 + dM[r1] * gM1 +
+                                         dH[0] * gH0 + dH[r1] * gH1;
+                            accA[sIdx] += refl * wA;
+                            if (accB != null) {
+                                accB[sIdx] += refl * wB;
+                            }
+                            sIdx++;
+                            continue;
                         }
 
-                        accA[s] += refl * wA;
+                        int span = sampleCount - sIdx;
+                        int toEnd = delayLen - r0;
+                        if (span > toEnd) {
+                            span = toEnd;
+                        }
+                        int spanEnd = sIdx + span;
+                        int r1Base = r0 - 1;
+
                         if (accB != null) {
-                            accB[s] += refl * wB;
+                            int vecEnd = sIdx + (span - (span % simdWidth));
+                            int curR0 = r0;
+                            int curR1 = r1Base;
+                            while (sIdx < vecEnd) {
+                                Vector<float> refl =
+                                    new Vector<float>(dL, curR0) * vgL0 + new Vector<float>(dL, curR1) * vgL1 +
+                                    new Vector<float>(dM, curR0) * vgM0 + new Vector<float>(dM, curR1) * vgM1 +
+                                    new Vector<float>(dH, curR0) * vgH0 + new Vector<float>(dH, curR1) * vgH1;
+                                (new Vector<float>(accA, sIdx) + refl * vwA).CopyTo(accA, sIdx);
+                                (new Vector<float>(accB, sIdx) + refl * vwB).CopyTo(accB, sIdx);
+                                sIdx += simdWidth;
+                                curR0 += simdWidth;
+                                curR1 += simdWidth;
+                            }
+                            while (sIdx < spanEnd) {
+                                float refl = dL[curR0] * gL0 + dL[curR1] * gL1 +
+                                             dM[curR0] * gM0 + dM[curR1] * gM1 +
+                                             dH[curR0] * gH0 + dH[curR1] * gH1;
+                                accA[sIdx] += refl * wA;
+                                accB[sIdx] += refl * wB;
+                                sIdx++;
+                                curR0++;
+                                curR1++;
+                            }
+                        } else {
+                            int vecEnd = sIdx + (span - (span % simdWidth));
+                            int curR0 = r0;
+                            int curR1 = r1Base;
+                            while (sIdx < vecEnd) {
+                                Vector<float> refl =
+                                    new Vector<float>(dL, curR0) * vgL0 + new Vector<float>(dL, curR1) * vgL1 +
+                                    new Vector<float>(dM, curR0) * vgM0 + new Vector<float>(dM, curR1) * vgM1 +
+                                    new Vector<float>(dH, curR0) * vgH0 + new Vector<float>(dH, curR1) * vgH1;
+                                (new Vector<float>(accA, sIdx) + refl * vwA).CopyTo(accA, sIdx);
+                                sIdx += simdWidth;
+                                curR0 += simdWidth;
+                                curR1 += simdWidth;
+                            }
+                            while (sIdx < spanEnd) {
+                                float refl = dL[curR0] * gL0 + dL[curR1] * gL1 +
+                                             dM[curR0] * gM0 + dM[curR1] * gM1 +
+                                             dH[curR0] * gH0 + dH[curR1] * gH1;
+                                accA[sIdx] += refl * wA;
+                                sIdx++;
+                                curR0++;
+                                curR1++;
+                            }
                         }
                     }
                 }
@@ -574,6 +695,7 @@ namespace Cavern.Virtualizer {
                 lpMidState = new float[channels];
                 channelHeadUnits = new Vector3[channels];
                 channelIsSpatial = new bool[channels];
+                channelTailRemaining = new int[channels];
 
                 // Exact 1-pole RC alphas for complementary 3-band split
                 lpLowAlpha = (float)(1.0 - Math.Exp(-2.0 * Math.PI * lowMidCrossHz / sampleRate));

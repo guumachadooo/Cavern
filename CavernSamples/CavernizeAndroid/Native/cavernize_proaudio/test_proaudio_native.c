@@ -184,7 +184,23 @@ static void test_pcm_pack_unpack_and_scarlett2(void) {
     uint16_t out_len = 0;
     assert(cav_scarlett2_validate_response(pkt, n, CAV_SCARLETT_CMD_GET_METER, 42u, &out_len) == 0);
     assert(out_len == 4u);
-    printf("[PASS] UAC2 PCM24/PCM32/Float32 bit-exact packers & Scarlett2 packet codec\n");
+
+    /* W61.1 (D1): Gen 4 FCP CmdInit1 returns a 16-byte all-zero ACK (cmd=0, sz=0, seq=0, err=0) even if expected_seq != 0 */
+    uint8_t init1_zero_ack[16];
+    memset(init1_zero_ack, 0, sizeof(init1_zero_ack));
+    out_len = 99u;
+    assert(cav_scarlett2_validate_response(init1_zero_ack, sizeof(init1_zero_ack), CAV_SCARLETT_CMD_INIT_1, 0u, &out_len) == 0);
+    assert(out_len == 0u);
+    assert(cav_scarlett2_validate_response(init1_zero_ack, sizeof(init1_zero_ack), CAV_SCARLETT_CMD_INIT_1, 1u, &out_len) == 0);
+    assert(out_len == 0u);
+
+    /* Non-CmdInit1 commands MUST still reject seq mismatches strictly */
+    uint8_t init2_pkt[24];
+    size_t n2 = cav_scarlett2_build_packet(CAV_SCARLETT_CMD_INIT_2, 0u, NULL, 0u, init2_pkt, sizeof(init2_pkt));
+    assert(n2 == 16u);
+    assert(cav_scarlett2_validate_response(init2_pkt, n2, CAV_SCARLETT_CMD_INIT_2, 1u, &out_len) != 0);
+    assert(cav_scarlett2_validate_response(init2_pkt, n2, CAV_SCARLETT_CMD_INIT_2, 0u, &out_len) == 0);
+    printf("[PASS] UAC2 PCM24/PCM32/Float32 bit-exact packers & Scarlett2 packet codec (incl. W61 Gen4 CmdInit1 ACK)\n");
 }
 
 static void test_sigpipe_shield(void) {

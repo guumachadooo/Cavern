@@ -973,14 +973,18 @@ public sealed partial class AndroidAudioOutput {
         int dGc2 = Math.Max(0, GC.CollectionCount(2) - gc2Before);
 
         bool activeStream = engine.IsPlaying || engine.IsLiveMonitoringOrCalibrating;
+        double trueLockWaitMs = engine.LastRenderLockWaitMs;
+        if (!double.IsFinite(trueLockWaitMs) || trueLockWaitMs < 0.0) {
+            trueLockWaitMs = 0.0;
+        }
         if (rendered <= 0) {
             if (activeStream) {
                 lock (rtMetricsLock) {
                     rtZeroFrameStarveCount++;
-                    if (elapsedMs > 0.25) {
-                        rtRenderLockContentionTotalMs += elapsedMs;
-                        if (elapsedMs > rtRenderLockContentionMaxMs) {
-                            rtRenderLockContentionMaxMs = elapsedMs;
+                    if (trueLockWaitMs > 0.0) {
+                        rtRenderLockContentionTotalMs += trueLockWaitMs;
+                        if (trueLockWaitMs > rtRenderLockContentionMaxMs) {
+                            rtRenderLockContentionMaxMs = trueLockWaitMs;
                         }
                     }
                     rtGcGen0DuringRender += dGc0;
@@ -994,7 +998,7 @@ public sealed partial class AndroidAudioOutput {
         int sr = activeSampleRate >= 44100 ? activeSampleRate : Math.Max(44100, engine.OutputSampleRate);
         double blockBudgetMs = (rendered * 1000.0) / sr;
         double cpuPct = blockBudgetMs > 0.001 ? Math.Min(1000.0, (elapsedMs / blockBudgetMs) * 100.0) : 0.0;
-        double contentionMs = elapsedMs > (blockBudgetMs * 0.5) ? (elapsedMs - blockBudgetMs * 0.5) : 0.0;
+        double contentionMs = trueLockWaitMs;
         int safeSite = Math.Clamp(siteIndex, 0, 3);
 
         lock (rtMetricsLock) {

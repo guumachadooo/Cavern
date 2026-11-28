@@ -89,8 +89,16 @@ namespace Cavern.Filters {
             }
         };
 
-        // Flattened float taps for tight zero-GC inner loops
-        static readonly float[] FlatTaps = BuildFlatTaps();
+        const int DelayStride = TapsPerPhase * 2;
+
+        // Exact ITU-R BS.1770-5 Annex 2 Table 4 float tap constants (Phase 3 = reverse(Phase 0), Phase 2 = reverse(Phase 1))
+        const float P0_0 = 0.0017089843750f, P0_1 = 0.0109863281250f, P0_2 = -0.0196533203125f, P0_3 = 0.0332031250000f;
+        const float P0_4 = -0.0594482421875f, P0_5 = 0.1373291015625f, P0_6 = 0.9721679687500f, P0_7 = -0.1022949218750f;
+        const float P0_8 = 0.0476074218750f, P0_9 = -0.0266113281250f, P0_10 = 0.0148925781250f, P0_11 = -0.0083007812500f;
+
+        const float P1_0 = -0.0291748046875f, P1_1 = 0.0292968750000f, P1_2 = -0.0517578125000f, P1_3 = 0.0891113281250f;
+        const float P1_4 = -0.1665039062500f, P1_5 = 0.4650878906250f, P1_6 = 0.7797851562500f, P1_7 = -0.2003173828125f;
+        const float P1_8 = 0.1015625000000f, P1_9 = -0.0582275390625f, P1_10 = 0.0330810546875f, P1_11 = -0.0189208984375f;
 
         float[] delayLines = Array.Empty<float>();
         int[] writeIndex = Array.Empty<int>();
@@ -104,9 +112,9 @@ namespace Cavern.Filters {
         /// <summary>Configures channel count and resets FIR delay state.</summary>
         public void Configure(int channelCount) {
             int ch = channelCount > 0 ? channelCount : 2;
-            if (ch != channels || delayLines.Length != ch * TapsPerPhase) {
+            if (ch != channels || delayLines.Length != ch * DelayStride) {
                 channels = ch;
-                delayLines = new float[ch * TapsPerPhase];
+                delayLines = new float[ch * DelayStride];
                 writeIndex = new int[ch];
             } else {
                 Reset();
@@ -129,52 +137,57 @@ namespace Cavern.Filters {
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public float ProcessSample(int channel, float sample) {
-            if (channel < 0 || channel >= channels) {
+            if ((uint)channel >= (uint)channels) {
                 return MathF.Abs(sample);
             }
-            int baseOff = channel * TapsPerPhase;
+            float[] dl = delayLines;
+            int baseOff = channel * DelayStride;
             int w = writeIndex[channel];
-            delayLines[baseOff + w] = sample;
+            int p = baseOff + w;
+            dl[p] = sample;
+            dl[p + TapsPerPhase] = sample;
             int nextW = w + 1;
             if (nextW == TapsPerPhase) {
                 nextW = 0;
             }
             writeIndex[channel] = nextW;
 
-            // Evaluate all 4 polyphase branches (k = 0 is most recent sample at index w, going backwards mod 12)
+            // Contiguous reverse load from doubled ring: x0 = newest (w), x11 = oldest (w-11 mod 12)
+            float x0 = sample;
+            float x1 = dl[p + 11];
+            float x2 = dl[p + 10];
+            float x3 = dl[p + 9];
+            float x4 = dl[p + 8];
+            float x5 = dl[p + 7];
+            float x6 = dl[p + 6];
+            float x7 = dl[p + 5];
+            float x8 = dl[p + 4];
+            float x9 = dl[p + 3];
+            float x10 = dl[p + 2];
+            float x11 = dl[p + 1];
+
+            float p0 = x0 * P0_0 + x1 * P0_1 + x2 * P0_2 + x3 * P0_3 +
+                       x4 * P0_4 + x5 * P0_5 + x6 * P0_6 + x7 * P0_7 +
+                       x8 * P0_8 + x9 * P0_9 + x10 * P0_10 + x11 * P0_11;
+            float p3 = x11 * P0_0 + x10 * P0_1 + x9 * P0_2 + x8 * P0_3 +
+                       x7 * P0_4 + x6 * P0_5 + x5 * P0_6 + x4 * P0_7 +
+                       x3 * P0_8 + x2 * P0_9 + x1 * P0_10 + x0 * P0_11;
+            float p1 = x0 * P1_0 + x1 * P1_1 + x2 * P1_2 + x3 * P1_3 +
+                       x4 * P1_4 + x5 * P1_5 + x6 * P1_6 + x7 * P1_7 +
+                       x8 * P1_8 + x9 * P1_9 + x10 * P1_10 + x11 * P1_11;
+            float p2 = x11 * P1_0 + x10 * P1_1 + x9 * P1_2 + x8 * P1_3 +
+                       x7 * P1_4 + x6 * P1_5 + x5 * P1_6 + x4 * P1_7 +
+                       x3 * P1_8 + x2 * P1_9 + x1 * P1_10 + x0 * P1_11;
+
             float maxAbs = MathF.Abs(sample);
-            float p0 = 0f;
-            float p1 = 0f;
-            float p2 = 0f;
-            float p3 = 0f;
-            int idx = w;
-            for (int k = 0; k < TapsPerPhase; k++) {
-                float x = delayLines[baseOff + idx];
-                p0 += x * FlatTaps[k];
-                p1 += x * FlatTaps[12 + k];
-                p2 += x * FlatTaps[24 + k];
-                p3 += x * FlatTaps[36 + k];
-                idx--;
-                if (idx < 0) {
-                    idx = TapsPerPhase - 1;
-                }
-            }
             float a0 = MathF.Abs(p0);
             float a1 = MathF.Abs(p1);
             float a2 = MathF.Abs(p2);
             float a3 = MathF.Abs(p3);
-            if (a0 > maxAbs) {
-                maxAbs = a0;
-            }
-            if (a1 > maxAbs) {
-                maxAbs = a1;
-            }
-            if (a2 > maxAbs) {
-                maxAbs = a2;
-            }
-            if (a3 > maxAbs) {
-                maxAbs = a3;
-            }
+            if (a0 > maxAbs) maxAbs = a0;
+            if (a1 > maxAbs) maxAbs = a1;
+            if (a2 > maxAbs) maxAbs = a2;
+            if (a3 > maxAbs) maxAbs = a3;
             return maxAbs;
         }
 
@@ -215,16 +228,6 @@ namespace Cavern.Filters {
             TruePeakDetector detector = new TruePeakDetector(channelCount);
             float peak = detector.ProcessBlockMax(interleaved, offset, frameCount, channelCount);
             return LinearToDbtp(peak);
-        }
-
-        static float[] BuildFlatTaps() {
-            float[] flat = new float[OversampleFactor * TapsPerPhase];
-            for (int p = 0; p < OversampleFactor; p++) {
-                for (int k = 0; k < TapsPerPhase; k++) {
-                    flat[p * TapsPerPhase + k] = (float)PolyphaseTaps[p][k];
-                }
-            }
-            return flat;
         }
     }
 

@@ -729,7 +729,7 @@ struct PathBLibUsbEngine {
             }
         }
         uint16_t wIndex = static_cast<uint16_t>(target_if);
-        uint8_t step0_buf[24] = {0};
+        uint8_t step0_buf[84] = {0};
         int recvd = libusb_control_transfer(devh, 0xA1, kScarlettUsbCmdInit, 0, wIndex,
                                             step0_buf, static_cast<uint16_t>(sizeof(step0_buf)), kScarlettControlTimeoutMs);
         if (recvd == LIBUSB_ERROR_NO_DEVICE) {
@@ -1058,8 +1058,13 @@ int32_t path_b_write_playback(const float* data, int32_t frames) {
         return -1;
     }
     int32_t written = static_cast<int32_t>(cav_rb_write(&g_libusb.out_rb, data, static_cast<uint32_t>(frames)));
-    if (written > 0) {
-        g_libusb.playback_primed.store(true, std::memory_order_release);
+    if (written > 0 && !g_libusb.playback_primed.load(std::memory_order_acquire)) {
+        int32_t target_burst = g_libusb.active_buf_frames.load(std::memory_order_relaxed);
+        uint32_t prime_frames = target_burst >= 64 ? static_cast<uint32_t>(target_burst) : 64u;
+        if (prime_frames > 512u) prime_frames = 512u;
+        if (cav_rb_avail_read_frames(&g_libusb.out_rb) >= prime_frames) {
+            g_libusb.playback_primed.store(true, std::memory_order_release);
+        }
     }
     return written;
 }

@@ -687,10 +687,17 @@ public partial class MainActivity {
     public void OpenContent(AudioFile file) => OpenContent(file, null);
 
     void OpenContent(AudioFile file, MediaArtworkMetadata meta) {
+        AudioFile prevFile = LoadedFile;
+        ExternalDecodedTrack prevDecoded = decodedTrueHDTrack;
+        string prevTrueHDSession = activeTrueHDSessionDir;
         StopPlayback();
         MediaArtworkMetadata prevMeta = currentMediaMeta;
-        currentMediaMeta = meta ?? (!string.IsNullOrEmpty(file?.Path)
-            ? MediaMetadataHelper.Extract(this, null, file.Path, Path.GetFileName(file.Path))
+        bool deferMetaExtract = meta == null && !string.IsNullOrEmpty(file?.Path);
+        currentMediaMeta = meta ?? (deferMetaExtract
+            ? new MediaArtworkMetadata {
+                Title = Path.GetFileNameWithoutExtension(file.Path),
+                SourceMediaPath = file.Path
+            }
             : null);
 
         LoadedFile = file;
@@ -709,6 +716,14 @@ public partial class MainActivity {
             SelectedTrack = null;
         }
 
+        // D7: deterministically dispose superseded container/file handles so repeated track switches never leak FDs
+        if (prevDecoded != null && prevDecoded != decodedTrueHDTrack && !IsSessionProtectedByQueue(prevTrueHDSession)) {
+            try { prevDecoded.Dispose(); } catch { }
+        }
+        if (prevFile != null && prevFile != file && renderQueue.Jobs.FirstOrDefault(x => x.IsUsingFile(prevFile)) == null) {
+            try { prevFile.Dispose(); } catch { }
+        }
+
         if (prevMeta != null && prevMeta != currentMediaMeta &&
             prevMeta.ArtworkBitmap != null && prevMeta.ArtworkBitmap != currentMediaMeta?.ArtworkBitmap) {
             prevMeta.ArtworkBitmap.Dispose();
@@ -718,10 +733,39 @@ public partial class MainActivity {
         activeSubtitleTrackId = null;
         activeSubtitleCues = [];
         musicVideoStage?.SetSubtitles(activeSubtitleCues);
-        if (currentMediaMeta?.HasVideo == true) {
-            StartBackgroundSubtitleDiscovery(file?.Path);
+        if (deferMetaExtract) {
+            string extractPath = file.Path;
+            string extractName = Path.GetFileName(extractPath);
+            AudioFile targetFile = file;
+            _ = Task.Run(() => {
+                MediaArtworkMetadata extracted = MediaMetadataHelper.Extract(this, null, extractPath, extractName);
+                RunOnUiThread(() => {
+                    if (uiDestroyed || LoadedFile != targetFile) {
+                        try { extracted?.ArtworkBitmap?.Dispose(); } catch { }
+                        return;
+                    }
+                    MediaArtworkMetadata stale = currentMediaMeta;
+                    currentMediaMeta = extracted;
+                    if (stale != null && stale != extracted && stale.ArtworkBitmap != null && stale.ArtworkBitmap != extracted?.ArtworkBitmap) {
+                        stale.ArtworkBitmap.Dispose();
+                        stale.ArtworkBitmap = null;
+                    }
+                    SetWorkspaceHeaderText(!string.IsNullOrWhiteSpace(extracted?.Title)
+                        ? extracted.Title
+                        : Path.GetFileName(targetFile.Path));
+                    if (extracted?.HasVideo == true) {
+                        StartBackgroundSubtitleDiscovery(targetFile.Path);
+                    }
+                    StartBackgroundOnlineEnrichment(extracted);
+                    RefreshMusicPlayerUi();
+                });
+            });
+        } else {
+            if (currentMediaMeta?.HasVideo == true) {
+                StartBackgroundSubtitleDiscovery(file?.Path);
+            }
+            StartBackgroundOnlineEnrichment(currentMediaMeta);
         }
-        StartBackgroundOnlineEnrichment(currentMediaMeta);
         RefreshMusicPlayerUi();
     }
 

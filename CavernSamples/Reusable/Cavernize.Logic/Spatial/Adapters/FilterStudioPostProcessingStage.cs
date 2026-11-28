@@ -33,7 +33,12 @@ public sealed class FilterStudioPostProcessingStage : IPostProcessingStage {
     readonly double[] goertzelS2 = new double[SpectrumBinCount];
     int goertzelSampleRate;
     int goertzelBlockCount;
+    long lastSpectrumObserverTicks = long.MinValue / 2;
     const int GoertzelWindowFrames = 1024;
+    const long SpectrumObserverWindowMs = 1000L;
+
+    bool IsSpectrumObserverActive =>
+        (Environment.TickCount64 - Volatile.Read(ref lastSpectrumObserverTicks)) <= SpectrumObserverWindowMs;
 
     sealed class FilterBankSnapshot {
         public readonly CytomicSvfFilter[][] FiltersByChannel; // [channel][band]
@@ -193,6 +198,7 @@ public sealed class FilterStudioPostProcessingStage : IPostProcessingStage {
 
     /// <summary>Copy latest lock-free 48-bin spectrum levels (in dBFS, -72..0) into <paramref name="destination"/>.</summary>
     public void CopySpectrumDb(float[] destination) {
+        Volatile.Write(ref lastSpectrumObserverTicks, Environment.TickCount64);
         if (destination == null) {
             return;
         }
@@ -261,7 +267,11 @@ public sealed class FilterStudioPostProcessingStage : IPostProcessingStage {
             Configure(sr, channels);
         }
 
-        // Feed lightweight real-time spectrum meter even when FilterStudio EQ is bypassed (so UI overlay stays live)
+        if (!isEnabled && !IsSpectrumObserverActive) {
+            return;
+        }
+
+        // Feed real-time spectrum meter only when FilterStudio EQ is active or UI overlay is polling CopySpectrumDb
         UpdateSpectrumMeter(buffer, offset, frameCount, channels);
 
         if (!isEnabled) {

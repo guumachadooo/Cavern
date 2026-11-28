@@ -5200,11 +5200,202 @@ RunTest("T61_W59_1_MvsepQaFailClosedHandler_BootLeaseGuard_And_DisarmSafety", ()
     }
 });
 
+// =========================================================================
+// TEST 62 (W61): Track B Stage 1 Live QA Remediation (D1-D7) Invariants
+// =========================================================================
+RunTest("T62_W61_TrackB_Remediation_D1_To_D7", () => {
+    // 1. D1: Scarlett2Protocol.TryParseResponseHeader accepts 16B all-zero CmdInit1 ACK (seq=0)
+    //    even when expectedSeq != 0, while still enforcing strict seq matching on CmdInit2
+    byte[] init1ZeroAck = new byte[16];
+    Assert(Scarlett2Protocol.TryParseResponseHeader(init1ZeroAck, init1ZeroAck.Length,
+            Scarlett2Protocol.CmdInit1, 0, out uint err0, out int sz0) && err0 == 0 && sz0 == 0,
+        "W61.1: CmdInit1 all-zero ACK must pass for expectedSeq=0");
+    Assert(Scarlett2Protocol.TryParseResponseHeader(init1ZeroAck, init1ZeroAck.Length,
+            Scarlett2Protocol.CmdInit1, 1, out uint err1, out int sz1) && err1 == 0 && sz1 == 0,
+        "W61.1: CmdInit1 all-zero ACK must pass for expectedSeq=1 (Gen 4 FCP firmware returns seq=0)");
+
+    byte[] init2Resp = new byte[16];
+    BinaryPrimitives.WriteUInt32LittleEndian(init2Resp.AsSpan(0, 4), Scarlett2Protocol.CmdInit2);
+    Assert(!Scarlett2Protocol.TryParseResponseHeader(init2Resp, init2Resp.Length,
+            Scarlett2Protocol.CmdInit2, 1, out _, out _),
+        "W61.1: CmdInit2 must still reject seq mismatch");
+    Assert(Scarlett2Protocol.TryParseResponseHeader(init2Resp, init2Resp.Length,
+            Scarlett2Protocol.CmdInit2, 0, out uint err2, out int sz2) && err2 == 0 && sz2 == 0,
+        "W61.1: CmdInit2 must accept matching seq=0");
+
+    // 2. D2: TruePeakDetector doubled-ring unrolled FIR matches ITU-R BS.1770-5 Annex 2
+    const int sr = 48000;
+    TruePeakDetector tpDet = new(1);
+    float maxTp1k = 0f;
+    for (int i = 0; i < 4096; i++) {
+        float x = MathF.Sin((float)(2.0 * Math.PI * 1000.0 * i / sr));
+        float tp = tpDet.ProcessSample(0, x);
+        if (i >= 128 && tp > maxTp1k) maxTp1k = tp;
+    }
+    double db1k = 20.0 * Math.Log10(maxTp1k);
+    Assert(Math.Abs(db1k) <= 0.02, $"W61.2: 1 kHz 0 dBFS sine TruePeak drifted: {db1k:0.000} dBTP");
+
+    tpDet.Reset();
+    float maxTpIsp = 0f;
+    // fs/4 at 45 deg: 0.70710678 * sqrt(2) = 1.0 -> actual alternating +1, +1, -1, -1 peak = +3.01..+3.06 dBTP
+    for (int i = 0; i < 1024; i++) {
+        float x = ((i & 2) == 0) ? 1.0f : -1.0f;
+        float tp = tpDet.ProcessSample(0, x);
+        if (i >= 64 && tp > maxTpIsp) maxTpIsp = tp;
+    }
+    double dbIsp = 20.0 * Math.Log10(maxTpIsp);
+    Assert(dbIsp >= 3.00 && dbIsp <= 3.12,
+        $"W61.2: fs/4 45-deg ISP TruePeak out of BS.1770-5 Annex 2 tolerance: {dbIsp:0.000} dBTP");
+
+    // 3. D2: TruePeakLimiter unity pass-through optimization stays bit-exact below ceiling and limits +3 dBFS ISP
+    TruePeakLimiter limiter = new(sr, 2, -1.0f, 80f);
+    int la = limiter.LatencySamples;
+    int subFrames = 2048;
+    float[] origSub = new float[subFrames * 2];
+    float[] procSub = new float[subFrames * 2];
+    for (int i = 0; i < subFrames; i++) {
+        float v = 0.5f * MathF.Sin((float)(2.0 * Math.PI * 440.0 * i / sr));
+        origSub[i * 2] = v;
+        origSub[i * 2 + 1] = -v;
+        procSub[i * 2] = v;
+        procSub[i * 2 + 1] = -v;
+    }
+    limiter.ProcessInterleaved(procSub, 0, subFrames, 2);
+    float maxUnityErr = 0f;
+    for (int i = la + 32; i < subFrames; i++) {
+        float errL = MathF.Abs(procSub[i * 2] - origSub[(i - la) * 2]);
+        float errR = MathF.Abs(procSub[i * 2 + 1] - origSub[(i - la) * 2 + 1]);
+        if (errL > maxUnityErr) maxUnityErr = errL;
+        if (errR > maxUnityErr) maxUnityErr = errR;
+    }
+    Assert(maxUnityErr < 1e-6f, $"W61.2: TruePeakLimiter unity pass-through error={maxUnityErr}");
+
+    float[] hotBuf = new float[2048 * 2];
+    for (int i = 0; i < 2048; i++) {
+        float x = (i >= 256 && i < 1024) ? (((i & 2) == 0) ? 1.4f : -1.4f) : 0f;
+        hotBuf[i * 2] = x;
+        hotBuf[i * 2 + 1] = x;
+    }
+    limiter.ProcessInterleaved(hotBuf, 0, 2048, 2);
+    TruePeakDetector verifyDet = new(2);
+    float maxHotOutTp = 0f;
+    for (int i = 0; i < 2048; i++) {
+        float tpL = verifyDet.ProcessSample(0, hotBuf[i * 2]);
+        float tpR = verifyDet.ProcessSample(1, hotBuf[i * 2 + 1]);
+        if (tpL > maxHotOutTp) maxHotOutTp = tpL;
+        if (tpR > maxHotOutTp) maxHotOutTp = tpR;
+    }
+    double maxHotOutDbtp = 20.0 * Math.Log10(Math.Max(1e-9, maxHotOutTp));
+    Assert(maxHotOutDbtp <= -0.85,
+        $"W61.2: TruePeakLimiter failed to enforce -1.0 dBTP ceiling on +3 dBFS ISP burst (got {maxHotOutDbtp:0.00} dBTP)");
+
+    // 4. D2/D3: Parallelizer.ForUnchecked executes accurately across 1, 2, 17 items with zero per-call heap allocations
+    int[] hits = new int[17];
+    Cavern.Utilities.Threading.Parallelizer par = new(idx => Interlocked.Increment(ref hits[idx]));
+    par.ForUnchecked(0, 1);
+    par.ForUnchecked(0, 2);
+    par.ForUnchecked(0, 17);
+    Assert(hits[0] == 3 && hits[1] == 2 && hits[16] == 1,
+        $"W61.2: Parallelizer.ForUnchecked count mismatch ({hits[0]},{hits[1]},{hits[16]})");
+    // Warmup JIT & thread pool then verify:
+    // (a) inline single-item ForUnchecked(0, 1) allocates strictly 0 bytes, and
+    // (b) multi-item ForUnchecked(0, 8) incurs zero closure/boxing overhead (only BCL 32 B QueueUserWorkItemCallback on netstandard2.1)
+    for (int w = 0; w < 8; w++) par.ForUnchecked(0, 8);
+    long allocInlineBefore = GC.GetAllocatedBytesForCurrentThread();
+    for (int r = 0; r < 50; r++) {
+        par.ForUnchecked(0, 1);
+    }
+    long allocInlineDelta = GC.GetAllocatedBytesForCurrentThread() - allocInlineBefore;
+    Assert(allocInlineDelta == 0, $"W61.2: Parallelizer.ForUnchecked(0, 1) allocated {allocInlineDelta} bytes (expected 0)");
+
+    long allocMultiBefore = GC.GetAllocatedBytesForCurrentThread();
+    for (int r = 0; r < 50; r++) {
+        par.ForUnchecked(0, 8);
+    }
+    long allocMultiDelta = GC.GetAllocatedBytesForCurrentThread() - allocMultiBefore;
+    Assert(allocMultiDelta <= 50L * 7L * 40L,
+        $"W61.2: Parallelizer.ForUnchecked(0, 8) allocated {allocMultiDelta} bytes across 350 queued items (closure/boxing regression)");
+
+    // 5. D2: VirtualizerFilter + IsmRoomEngine silent-channel skip & SIMD produce finite non-silent output
+    using (VirtualizerFilter.BeginStaticStateScope()) {
+        Listener.HeadphoneVirtualizer = true;
+        Listener.EnvironmentSize = new Vector3(10f, 7f, 10f);
+        Listener.EnvironmentType = Environments.Studio;
+        VirtualizerFilter.Reset(false);
+        VirtualizerFilter.ConfigureExternalization(true, IsmRoomPreset.MasteringStudio, IsmWallMaterial.StudioBroadband,
+            2, 1f, false, false, 20f, 50f, new Vector3(5f, 3.5f, 5f), false);
+        float[] tone = new float[1024 * 6];
+        for (int i = 0; i < tone.Length; i++) {
+            tone[i] = 0.25f * MathF.Sin((float)(2.0 * Math.PI * 500.0 * i / sr));
+        }
+        // Sparse (2 active sources inside 16-ch virtualizer layout -> 14 silent channels skipped after tail drain)
+        Listener sparseListener = new(false) { SampleRate = sr, UpdateRate = 1024, LFESeparation = true };
+        sparseListener.AttachSource(new Source { Clip = new Clip(tone, 1, sr), Position = new Vector3(-4f, 0f, 5f), Volume = 1f });
+        sparseListener.AttachSource(new Source { Clip = new Clip(tone, 1, sr), Position = new Vector3(4f, 0f, 5f), Volume = 1f });
+        float[] sparseOut = Array.Empty<float>();
+        for (int b = 0; b < 5; b++) {
+            sparseOut = sparseListener.Render(1);
+        }
+        Assert(sparseOut.Length >= 2048 && sparseOut.All(float.IsFinite), "W61.2: VirtualizerFilter+ISM sparse output contained NaN/Inf");
+        Assert(sparseOut.Max(MathF.Abs) > 1e-4f, "W61.2: VirtualizerFilter+ISM sparse output was silent");
+
+        // Full multi-direction active bed (all surround directions active)
+        Listener fullListener = new(false) { SampleRate = sr, UpdateRate = 1024, LFESeparation = true };
+        for (int s = 0; s < 8; s++) {
+            float ang = s * (MathF.PI * 0.25f);
+            fullListener.AttachSource(new Source {
+                Clip = new Clip(tone, 1, sr),
+                Position = new Vector3(MathF.Sin(ang) * 5f, (s % 2 == 0 ? 0f : 3f), MathF.Cos(ang) * 5f),
+                Volume = 0.25f
+            });
+        }
+        float[] fullOut = fullListener.Render(1);
+        fullOut = fullListener.Render(1);
+        Assert(fullOut.Length >= 2048 && fullOut.All(float.IsFinite) && fullOut.Max(MathF.Abs) > 1e-4f,
+            "W61.2: VirtualizerFilter+ISM multi-direction active output invalid");
+    }
+
+    // 6. D4/D5: RealtimePlayerEngine.HasActiveRealtimeStream tracks IsPlaying & Dispose cleanly
+    bool baselinePlaying = RealtimePlayerEngine.HasActiveRealtimeStream;
+    using (RealtimePlayerEngine rtEng = new()) {
+        rtEng.IsPlaying = true;
+        Assert(RealtimePlayerEngine.HasActiveRealtimeStream, "W61.3: HasActiveRealtimeStream must be true while IsPlaying=true");
+        rtEng.IsPlaying = false;
+        Assert(RealtimePlayerEngine.HasActiveRealtimeStream == baselinePlaying,
+            "W61.3: HasActiveRealtimeStream must revert when IsPlaying=false");
+        rtEng.IsPlaying = true;
+    }
+    Assert(RealtimePlayerEngine.HasActiveRealtimeStream == baselinePlaying,
+        "W61.3: HasActiveRealtimeStream must decrement on Dispose()");
+
+    // 7. D7: AudioFile disposes owned file/container resources cleanly
+    string tmpWav = Path.Combine(Path.GetTempPath(), $"w61_fd_test_{Guid.NewGuid():N}.wav");
+    try {
+        float[] pcm2 = new float[4800 * 2];
+        for (int i = 0; i < 4800; i++) {
+            float v = 0.2f * MathF.Sin((float)(2.0 * Math.PI * 440.0 * i / sr));
+            pcm2[i * 2] = v;
+            pcm2[i * 2 + 1] = v;
+        }
+        RIFFWaveWriter.Write(tmpWav, pcm2, 2, sr, BitDepth.Int16);
+        using (AudioFile af = new(tmpWav)) {
+            Assert(af.Tracks.Count == 1, "W61.4: AudioFile failed to open synthetic WAV");
+        }
+        // Verify ownedContainer field exists on AudioFile for Matroska/MP4/MXF deterministic disposal
+        FieldInfo ownedField = typeof(AudioFile).GetField("ownedContainer", BindingFlags.Instance | BindingFlags.NonPublic);
+        Assert(ownedField != null, "W61.4: AudioFile must retain ownedContainer for deterministic Dispose()");
+        File.Delete(tmpWav);
+        Assert(!File.Exists(tmpWav), "W61.4: Temp WAV remained locked after AudioFile.Dispose()");
+    } finally {
+        if (File.Exists(tmpWav)) File.Delete(tmpWav);
+    }
+});
+
 if (!string.IsNullOrEmpty(testFilter) && passed == 0) {
     Console.WriteLine($"NO_CS_TESTS_MATCHED filter='{testFilter}'");
     return 0;
 }
-Console.WriteLine($"\nALL {passed} W46/W48/W49/W50/W51/BP1-3/T2/T3/T5/T6/BP_UI_AI/W59-W60 UNIT TESTS PASSED (0 failures).");
+Console.WriteLine($"\nALL {passed} W46/W48/W49/W50/W51/BP1-3/T2/T3/T5/T6/BP_UI_AI/W59-W61 UNIT TESTS PASSED (0 failures).");
 return 0;
 
 static byte[] BuildSyntheticVbrEac3Stream(int[] frameWords) {

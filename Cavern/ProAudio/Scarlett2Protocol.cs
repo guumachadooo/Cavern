@@ -888,7 +888,8 @@ namespace Cavern.ProAudio {
             ushort seq = (ushort)(response[6] | (response[7] << 8));
             errorCode = ReadUInt32Le(response, 8);
 
-            if (cmd != expectedCmd || seq != expectedSeq || errorCode != 0u) {
+            bool seqMatches = seq == expectedSeq || (expectedCmd == CmdInit1 && seq == 0);
+            if (cmd != expectedCmd || !seqMatches || errorCode != 0u) {
                 return false;
             }
             if (PacketHeaderBytes + size > length) {

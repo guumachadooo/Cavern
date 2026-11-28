@@ -1052,12 +1052,13 @@ public sealed class UsbProAudioDeviceManager : IDisposable {
             if (IsUsbDetachedOrAborted(entryEpoch)) {
                 return false;
             }
-            if (!SendScarlettCommandLocked(vendorIf, Scarlett2Protocol.CmdInit1, null, out _, expectedRespPayloadBytes: 0) ||
+            scarlettSeq = 0;
+            if (!SendScarlettCommandLocked(vendorIf, Scarlett2Protocol.CmdInit1, null, out _, expectedRespPayloadBytes: 0, explicitSeq: 0) ||
                 IsUsbDetachedOrAborted(entryEpoch)) {
                 AppLogger.Warn($"Scarlett handshake attempt {attempt + 1}: CmdInit1 failed (vendorIf={vendorIf}, PID=0x{scarlettState.ProductId:X4})");
                 continue;
             }
-            if (!SendScarlettCommandLocked(vendorIf, Scarlett2Protocol.CmdInit2, null, out int init2PayloadLen, expectedRespPayloadBytes: 32) ||
+            if (!SendScarlettCommandLocked(vendorIf, Scarlett2Protocol.CmdInit2, null, out int init2PayloadLen, expectedRespPayloadBytes: 84) ||
                 IsUsbDetachedOrAborted(entryEpoch)) {
                 AppLogger.Warn($"Scarlett handshake attempt {attempt + 1}: CmdInit2 failed (vendorIf={vendorIf}, PID=0x{scarlettState.ProductId:X4})");
                 continue;
@@ -1221,7 +1222,7 @@ public sealed class UsbProAudioDeviceManager : IDisposable {
 
     bool SendScarlettInitStep0Locked(int vendorIf) {
         if (IsPathBTransportActive()) {
-            int rxBytes = NativeProAudioBridge.Scarlett2InitStep0(vendorIf, scarlettRxScratch, 24);
+            int rxBytes = NativeProAudioBridge.Scarlett2InitStep0(vendorIf, scarlettRxScratch, 84);
             if (rxBytes < 0) {
                 AppLogger.Warn($"Scarlett2InitStep0 (Path B) returned {rxBytes}");
                 return false;
@@ -1243,7 +1244,7 @@ public sealed class UsbProAudioDeviceManager : IDisposable {
                 0,
                 vendorIf,
                 scarlettRxScratch,
-                24,
+                84,
                 250);
             if (rxBytes < 0) {
                 AppLogger.Warn($"Scarlett2InitStep0 (EP0) returned {rxBytes}");
@@ -1288,9 +1289,9 @@ public sealed class UsbProAudioDeviceManager : IDisposable {
                Scarlett2Protocol.TryParseResponseHeader(scarlettRxScratch, rxLen, Scarlett2Protocol.CmdSetData, seq, out _, out _);
     }
 
-    bool SendScarlettCommandLocked(int vendorIf, uint cmd, byte[] payload, out int payloadSize, int expectedRespPayloadBytes = -1) {
+    bool SendScarlettCommandLocked(int vendorIf, uint cmd, byte[] payload, out int payloadSize, int expectedRespPayloadBytes = -1, int explicitSeq = -1) {
         payloadSize = 0;
-        ushort seq = NextScarlettSeqLocked();
+        ushort seq = explicitSeq >= 0 ? (ushort)explicitSeq : NextScarlettSeqLocked();
         byte[] tx = Scarlett2Protocol.BuildCommandPacket(cmd, seq, payload);
         int rxCap = expectedRespPayloadBytes >= 0
             ? Math.Clamp(Scarlett2Protocol.PacketHeaderBytes + expectedRespPayloadBytes, Scarlett2Protocol.PacketHeaderBytes, scarlettRxScratch.Length)

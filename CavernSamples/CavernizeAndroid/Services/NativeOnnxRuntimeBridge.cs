@@ -622,7 +622,8 @@ public sealed partial class NativeOnnxRuntimeBridge : INeuralInferenceRuntime, I
                         quantizedModelPath = resolvedQuant;
                         hasValidQuantCache = true;
                     }
-                    if (modelBytes >= 120L * 1024L * 1024L) {
+                    if (modelBytes >= 120L * 1024L * 1024L &&
+                        !Cavernize.Logic.Rendering.RealtimePlayerEngine.HasActiveRealtimeStream) {
                         System.Runtime.GCSettings.LargeObjectHeapCompactionMode =
                             System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
                         GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
@@ -840,9 +841,13 @@ public sealed partial class NativeOnnxRuntimeBridge : INeuralInferenceRuntime, I
         string fileName = Path.GetFileName(modelPath);
         ModelMemoryCheckResult check = CheckMemoryForModelBytes(totalModelBytes, fileName, effectiveQuantMode);
         if (!check.HasSufficientMemory) {
-            // Reclaim any lingering managed audio buffers from prior runs once before rejecting load
-            GC.Collect(GC.MaxGeneration, GCCollectionMode.Optimized, blocking: true, compacting: false);
-            GC.WaitForPendingFinalizers();
+            // Reclaim any lingering managed audio buffers from prior runs without freezing active RT audio
+            if (Cavernize.Logic.Rendering.RealtimePlayerEngine.HasActiveRealtimeStream) {
+                GC.Collect(GC.MaxGeneration, GCCollectionMode.Optimized, blocking: false, compacting: false);
+            } else {
+                GC.Collect(GC.MaxGeneration, GCCollectionMode.Optimized, blocking: true, compacting: false);
+                GC.WaitForPendingFinalizers();
+            }
             check = CheckMemoryForModelBytes(totalModelBytes, fileName, effectiveQuantMode);
         }
 

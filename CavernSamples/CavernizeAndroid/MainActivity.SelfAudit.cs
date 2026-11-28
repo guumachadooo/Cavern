@@ -210,6 +210,10 @@ public partial class MainActivity {
                 }
                 return true;
             }, 4000).ConfigureAwait(false);
+            // W61.4 (D6): Start FrameMetrics window cleanly after initial NowPlaying settle so stale cold-start
+            // or prior chaos frames cannot pollute this audit's 120 Hz headroom summary.
+            AndroidRuntimeTelemetry.ResetFrameMetricsWindow();
+            await Task.Delay(16, ct).ConfigureAwait(false);
 
             string[] tabLabels = ["Tab0:Library", "Tab1:Sound", "Tab2:Export"];
             for (int t = 0; t < tabLabels.Length; t++) {
@@ -385,6 +389,9 @@ public partial class MainActivity {
                         OneUiModalDialog.DismissAllActiveDialogs();
                         return true;
                     }, 4000).ConfigureAwait(false);
+                    // W61.4 (D6): Allow SurfaceFlinger/RenderThread a clean vsync breather to retire dialog surfaces
+                    // instead of piling 29 consecutive window attach/detach queues into a single frame spike.
+                    await Task.Delay(24, ct).ConfigureAwait(false);
                 } catch (System.OperationCanceledException) {
                     throw;
                 } catch (Exception ex) {
@@ -426,6 +433,8 @@ public partial class MainActivity {
             List<string> ctrlWarns = [];
             int selectorChecks = 0;
 
+            // W61.4 (D6): Execute the 4 L10 interactive checks in separate UI frames with a 1-frame breather
+            // so search + Pro toggle + full view-tree selector walk + full refresh never fuse into an artificial mega-frame.
             await RunOnUiThreadWithTimeoutAsync(() => {
                 SwitchTab(1);
                 OpenSettingsCategory(-1);
@@ -444,7 +453,11 @@ public partial class MainActivity {
                 } else {
                     ctrlWarns.Add("settingsSearchInput null");
                 }
+                return true;
+            }, 4000).ConfigureAwait(false);
+            await Task.Delay(16, ct).ConfigureAwait(false);
 
+            await RunOnUiThreadWithTimeoutAsync(() => {
                 // 2. Pro mode toggle round-trip
                 bool beforePro = isSettingsProMode;
                 SetSettingsProMode(!beforePro);
@@ -452,7 +465,11 @@ public partial class MainActivity {
                     ctrlFails.Add("SetSettingsProMode failed to toggle state");
                 }
                 SetSettingsProMode(beforePro);
+                return true;
+            }, 4000).ConfigureAwait(false);
+            await Task.Delay(16, ct).ConfigureAwait(false);
 
+            await RunOnUiThreadWithTimeoutAsync(() => {
                 // 3. Verify all OneUiInlineSelector controls in settings tree have valid items & selection
                 void InspectSelectors(View v) {
                     if (v == null) return;
@@ -471,13 +488,17 @@ public partial class MainActivity {
                     }
                 }
                 InspectSelectors(rootFrameHost);
+                return true;
+            }, 4000).ConfigureAwait(false);
+            await Task.Delay(16, ct).ConfigureAwait(false);
 
+            await RunOnUiThreadWithTimeoutAsync(() => {
                 // 4. Full UI refresh stress (must never throw)
                 RefreshAllUiState();
                 RefreshSettingsTabButtons();
                 RefreshLogSummaryLabel();
                 return true;
-            }, 6000).ConfigureAwait(false);
+            }, 4000).ConfigureAwait(false);
             swL10.Stop();
 
             SelfCheckStatus stL10 = ctrlFails.Count > 0
@@ -682,9 +703,12 @@ public partial class MainActivity {
                     if (checkZeroSize && (vw <= 0 || vh <= 0)) {
                         acc.Warnings.Add($"{scopeName}: zero-size visible TextView '{TruncateAuditText(txt)}'");
                     }
-                    // Check hard-clipped single-line TextView without ellipsize
-                    if (vw > 0 && tv.MaxLines == 1 && tv.Ellipsize == null && v is not EditText && tv.Paint != null) {
-                        float meas = tv.Paint.MeasureText(txt) + tv.CompoundPaddingLeft + tv.CompoundPaddingRight;
+                    // Check hard-clipped single-line TextView without ellipsize (prefer cached Layout.GetLineWidth(0) over HarfBuzz MeasureText)
+                    if (vw > 0 && tv.MaxLines == 1 && tv.Ellipsize == null && v is not EditText) {
+                        float textWidth = (tv.Layout != null && tv.Layout.LineCount > 0)
+                            ? tv.Layout.GetLineWidth(0)
+                            : (tv.Paint != null ? tv.Paint.MeasureText(txt) : 0f);
+                        float meas = textWidth + tv.CompoundPaddingLeft + tv.CompoundPaddingRight;
                         if (float.IsFinite(meas) && meas > vw + hardClipTolPx) {
                             acc.Warnings.Add($"{scopeName}: hard-clipped text in {v.GetType().Name} '{TruncateAuditText(txt)}' (meas={(int)Math.Ceiling(meas)}px > w={vw}px)");
                         }

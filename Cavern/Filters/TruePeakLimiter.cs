@@ -63,6 +63,7 @@ namespace Cavern.Filters {
         float currentGainReductionDb;
         float peakGainReductionDb;
         float maxOutputTruePeakLinear;
+        int outputDetectorTailFrames;
 
         /// <summary>Creates a transparent 4x-oversampled True-Peak brickwall limiter.</summary>
         public TruePeakLimiter(
@@ -161,6 +162,7 @@ namespace Cavern.Filters {
             currentGainReductionDb = 0f;
             peakGainReductionDb = 0f;
             maxOutputTruePeakLinear = 0f;
+            outputDetectorTailFrames = 0;
         }
 
         /// <summary>
@@ -281,8 +283,11 @@ namespace Cavern.Filters {
                     blockMinGain = appliedGain;
                 }
 
-                // 4. Apply channel-linked gain (exact bit-transparent skip when unity 1.0f) and measure 4x output True Peak
+                // 4. Apply channel-linked gain (exact bit-transparent skip when unity 1.0f) and measure 4x output True Peak.
+                // During steady unity pass-through, the delayed frame is unmodified and its exact 4x True Peak is delayedSlotPeak;
+                // arm outputDetector ahead via the 72-frame lookahead window (windowPeak > detectCeil) and keep warm for 12 frames after limiting.
                 if (appliedGain < 0.999999f) {
+                    outputDetectorTailFrames = TruePeakDetector.TapsPerPhase;
                     for (int c = 0; c < channelCount; c++) {
                         float y = buffer[baseIdx + c] * appliedGain;
                         buffer[baseIdx + c] = y;
@@ -291,13 +296,20 @@ namespace Cavern.Filters {
                             blockMaxOut = outTp;
                         }
                     }
-                } else {
+                } else if (windowPeak > detectCeil || outputDetectorTailFrames > 0) {
+                    if (windowPeak > detectCeil) {
+                        outputDetectorTailFrames = TruePeakDetector.TapsPerPhase;
+                    } else {
+                        outputDetectorTailFrames--;
+                    }
                     for (int c = 0; c < channelCount; c++) {
                         float outTp = outputDetector.ProcessSample(c, buffer[baseIdx + c]);
                         if (outTp > blockMaxOut) {
                             blockMaxOut = outTp;
                         }
                     }
+                } else if (delayedSlotPeak > blockMaxOut) {
+                    blockMaxOut = delayedSlotPeak;
                 }
 
                 audioDelayWriteFrame++;

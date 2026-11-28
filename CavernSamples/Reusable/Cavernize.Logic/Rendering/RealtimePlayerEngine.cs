@@ -1458,10 +1458,38 @@ public sealed partial class RealtimePlayerEngine : IDisposable {
     double outputPipelineLatencySeconds;
     Action outputFlushCallback;
 
+    static int activePlayingEngineCount;
+    int isPlayingFlag;
+    double lastRenderLockWaitMs;
+
+    /// <summary>
+    /// True whenever any <see cref="RealtimePlayerEngine"/> instance is actively streaming real-time audio.
+    /// Background services MUST avoid blocking Gen2 <see cref="GC.Collect"/> pauses while true.
+    /// </summary>
+    public static bool HasActiveRealtimeStream => Volatile.Read(ref activePlayingEngineCount) > 0;
+
+    /// <summary>
+    /// True lock acquisition wait time in milliseconds measured on the most recent <see cref="RenderNextInterleavedBlock"/> call.
+    /// </summary>
+    public double LastRenderLockWaitMs => Volatile.Read(ref lastRenderLockWaitMs);
+
     /// <summary>
     /// True when playback is currently active.
     /// </summary>
-    public bool IsPlaying { get; set; }
+    public bool IsPlaying {
+        get => Volatile.Read(ref isPlayingFlag) != 0;
+        set {
+            int next = value ? 1 : 0;
+            int prev = Interlocked.Exchange(ref isPlayingFlag, next);
+            if (prev != next) {
+                if (next != 0) {
+                    Interlocked.Increment(ref activePlayingEngineCount);
+                } else {
+                    Interlocked.Decrement(ref activePlayingEngineCount);
+                }
+            }
+        }
+    }
 
     /// <summary>
     /// Restart playback automatically when reaching the end of the track.

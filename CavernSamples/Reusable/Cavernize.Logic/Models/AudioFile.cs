@@ -1,4 +1,4 @@
-﻿using Cavern.Format;
+using Cavern.Format;
 using Cavern.Format.Common;
 using Cavern.Format.Common.Metadata;
 using Cavern.Format.Container;
@@ -34,6 +34,7 @@ public class AudioFile : IDisposable {
     protected readonly List<CavernizeTrack> tracks = [];
 
     readonly bool customTracksMode;
+    ContainerReader ownedContainer;
 
     /// <summary>
     /// Loads an audio file.
@@ -162,6 +163,8 @@ public class AudioFile : IDisposable {
         for (int i = 0; i < tracks.Count; i++) {
             tracks[i].Dispose();
         }
+        ownedContainer?.Dispose();
+        ownedContainer = null;
         GC.SuppressFinalize(this);
     }
 
@@ -184,6 +187,8 @@ public class AudioFile : IDisposable {
     /// Add the tracks of a container to the track list.
     /// </summary>
     void AddTracksFromContainer(ContainerReader reader) {
+        ownedContainer?.Dispose();
+        ownedContainer = reader;
         int trackId = 0;
         for (int i = 0; i < reader.Tracks.Length; i++) {
             if (reader.Tracks[i].Extra is TrackExtraAudio audioExtra) {

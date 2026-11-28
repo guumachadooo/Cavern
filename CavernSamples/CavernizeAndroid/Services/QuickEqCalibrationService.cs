@@ -262,7 +262,9 @@ public sealed class QuickEqCalibrationService {
     }
 
     static float[] PlayAndCaptureSweep(float[] sweep, int sr, RealtimePlayerEngine engine, AndroidAudioOutput audioOutput, CancellationToken ct) {
-        int leadFrames = (int)Math.Round(sr * 0.12), tailFrames = (int)Math.Round(sr * 0.35);
+        bool isPathB = NativeProAudioBridge.TryGetStatus(out NativeProAudioStatus paSt) &&
+            paSt.ActiveBackend == NativeProAudioBridge.BackendPathBLibUsb;
+        int leadFrames = (int)Math.Round(sr * (isPathB ? 1.85 : 0.15)), tailFrames = (int)Math.Round(sr * 0.35);
         float[] stereoPlay = new float[(leadFrames + sweep.Length + tailFrames) * 2];
         for (int i = 0; i < sweep.Length; i++) {
             int dst = (leadFrames + i) * 2;

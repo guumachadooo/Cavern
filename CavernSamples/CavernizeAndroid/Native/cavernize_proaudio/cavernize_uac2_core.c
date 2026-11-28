@@ -339,7 +339,8 @@ int cav_scarlett2_validate_response(
     uint16_t sz = read_u16_le(resp + 4);
     uint16_t seq = read_u16_le(resp + 6);
     uint32_t err = read_u32_le(resp + 8);
-    if (cmd != expected_cmd || seq != expected_seq || err != 0u) return -2;
+    int seq_ok = (seq == expected_seq) || (expected_cmd == 0u && seq == 0u);
+    if (cmd != expected_cmd || !seq_ok || err != 0u) return -2;
     if ((size_t)CAV_SCARLETT_PKT_HDR_SIZE + (size_t)sz > resp_len) return -3;
     if (out_payload_len) *out_payload_len = sz;
     return 0;

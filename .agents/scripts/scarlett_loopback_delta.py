@@ -38,7 +38,7 @@ DEFAULT_SR = 48000
 DEFAULT_SWEEP_SEC = 2.0
 DEFAULT_F_START_HZ = 20.0
 DEFAULT_F_END_HZ = 20000.0
-DEFAULT_SILENCE_SEC = 0.5
+DEFAULT_SILENCE_SEC = 1.8  # >=1.8s Path B DAC anti-pop mute warmup (Scarlett Gen4 ~1.5s)
 DEFAULT_GAP_SEC = 0.5
 HARD_H2_H3_REJECT_DB = -45.0
 HARD_CAL_PEAK_REJECT_DBFS = -1.0
@@ -694,6 +694,7 @@ def run_self_test() -> int:
     ts_entry = [c for c in cmp_res["candidates"] if c["cable"] == "line_out_2xp10"][0]
     assert not ts_entry["passed"], "Distorted TS-on-TRS cable must be rejected!"
 
+    assert DEFAULT_SILENCE_SEC >= 1.8, f"Path B DAC warmup silence {DEFAULT_SILENCE_SEC}s < 1.8s"
     # 2. Synthesize 0.5s silence with 60 Hz + 120 Hz + 180 Hz mains hum and verify detected-only notch
     n_sil = int(0.5 * sr)
     sil = [

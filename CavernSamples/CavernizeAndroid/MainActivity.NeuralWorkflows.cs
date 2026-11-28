@@ -1104,9 +1104,11 @@ public partial class MainActivity {
                             lastChoreoBuiltStemTrack = null;
                             playerEngine?.BindSpatialUpmixTrack(null);
                         }
-                        System.Runtime.GCSettings.LargeObjectHeapCompactionMode =
-                            System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
-                        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+                        if (!Cavernize.Logic.Rendering.RealtimePlayerEngine.HasActiveRealtimeStream) {
+                            System.Runtime.GCSettings.LargeObjectHeapCompactionMode =
+                                System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
+                            GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+                        }
                         (separated, rtf, fromCache) = neuralOrchestrator.ExecuteTrackPipeline(
                             sourceTrackKey: activePath,
                             fileSizeBytes: keyInfo.Length,
@@ -1128,8 +1130,12 @@ public partial class MainActivity {
                         cfg.StudioBundlePreset != Cavernize.Logic.Spatial.NeuralEnsembleBundlePreset.FastSingle ||
                         cfg.OrchestrationMode == Cavernize.Logic.Spatial.NeuralOrchestrationMode.Manual) {
                         AppLogger.Warn($"ONNX heavy bundle exceeded safe RAM budget ({memEx.Message}); automatically falling back to memory-safe FastSingle local plan.");
-                        GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: false);
-                        GC.WaitForPendingFinalizers();
+                        if (Cavernize.Logic.Rendering.RealtimePlayerEngine.HasActiveRealtimeStream) {
+                            GC.Collect(GC.MaxGeneration, GCCollectionMode.Optimized, blocking: false, compacting: false);
+                        } else {
+                            GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: false);
+                            GC.WaitForPendingFinalizers();
+                        }
                         Cavernize.Logic.Spatial.NeuralAudioConfig liteCfg = cfg.WithMemorySafeFallback();
                         Cavernize.Logic.Spatial.NeuralExecutionPlan litePlan = neuralOrchestrator.BuildPlan(goal, liteCfg);
                         if (litePlan != null && litePlan.IsRunnable && !string.Equals(litePlan.PlanSignature, plan?.PlanSignature, StringComparison.Ordinal)) {
