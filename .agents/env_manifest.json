@@ -8,33 +8,37 @@
       "name": "GITHUB_TOKEN",
       "aliases": ["GH_TOKEN"],
       "expectedInAiStudio": true,
+      "vaultHydrated": true,
       "capability": "githubDirectPushAndCi",
-      "purpose": "Direct atomic GitHub commits/push, Actions CI status/logs, and Releases directly from AI Studio without routing through phone",
-      "lastConfirmedUtc": "2026-11-23T13:01:00Z"
+      "purpose": "Direct atomic GitHub commits/push, 1:1 mirror pull, Actions CI status/logs, and Releases (auto-hydrated from Cloudflare Vault via CLOUDFLARE_API_TOKEN)",
+      "lastConfirmedUtc": "2026-11-28T12:00:00Z"
     },
     {
       "name": "CLOUDFLARE_API_TOKEN",
       "aliases": [],
       "expectedInAiStudio": true,
+      "singleMasterKey": true,
       "capability": "cloudflareDirectDeploy",
-      "purpose": "Direct Cloudflare Unified Hub Worker v6 deployment & SQLite Durable Object migration from AI Studio in ~1s",
-      "lastConfirmedUtc": "2026-11-23T13:01:00Z"
+      "purpose": "SINGLE MASTER KEY: unlocks E2E-encrypted Cloudflare Vault (auto-hydrating GITHUB_TOKEN, CAVERN_BRIDGE_PAIR_SECRET, CAVERN_RELAY_URL) AND deploys Cloudflare Unified Hub Worker v6",
+      "lastConfirmedUtc": "2026-11-28T12:00:00Z"
     },
     {
       "name": "CAVERN_BRIDGE_PAIR_SECRET",
       "aliases": [],
       "expectedInAiStudio": true,
+      "vaultHydrated": true,
       "capability": "omniAgentZeroKnockAuth",
-      "purpose": "Zero-knock instant E2E authentication with OmniAgent (S25 Ultra Termux + Android), Cavernize Live Bridge hot_exec, and 3-tier Flight Recorder",
-      "lastConfirmedUtc": "2026-11-23T13:01:00Z"
+      "purpose": "Zero-knock instant E2E authentication with OmniAgent (S25U Termux + Android), Cavernize Live Bridge hot_exec, and 3-tier Flight Recorder (auto-hydrated from Cloudflare Vault)",
+      "lastConfirmedUtc": "2026-11-28T12:00:00Z"
     },
     {
       "name": "CAVERN_RELAY_URL",
       "aliases": [],
       "expectedInAiStudio": true,
+      "vaultHydrated": true,
       "capability": "omniAgentZeroKnockAuth",
-      "purpose": "Cloudflare Unified Hub v6 relay endpoint for OmniAgent, Live Bridge, Swarm Bus, and 3-tier Flight Recorder",
-      "lastConfirmedUtc": "2026-11-23T13:01:00Z"
+      "purpose": "Cloudflare Unified Hub v6 relay endpoint for OmniAgent, Vault, Live Bridge, Swarm Bus, and 3-tier Flight Recorder (auto-discovered & hydrated via Cloudflare Vault)",
+      "lastConfirmedUtc": "2026-11-28T12:00:00Z"
     },
     {
       "name": "CAVERN_ADMIN_KEY",

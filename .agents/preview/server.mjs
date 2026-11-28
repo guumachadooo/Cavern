@@ -22,6 +22,7 @@ const LIVE_SYNC_STATUS_PATH = '/tmp/cavern-flight-recorder/watcher_status.json';
 const LIVE_SYNC_SCRIPT_PATH = path.join(ROOT_DIR, '.agents', 'agent', 'live_sync_watcher.py');
 const FEDERATION_STATUS_PATH = '/tmp/cavern-federation/federation_status.json';
 const FEDERATION_SCRIPT_PATH = path.join(ROOT_DIR, '.agents', 'agent', 'repo_federation.py');
+const OMNI_AGENT_SCRIPT_PATH = path.join(ROOT_DIR, '.agents', 'scripts', 'omni_agent.py');
 const WHITELISTED_RUNTIME_KEYS = [
   'GITHUB_TOKEN',
   'GH_TOKEN',
@@ -36,7 +37,16 @@ const WHITELISTED_RUNTIME_KEYS = [
 
 function syncPrivateRuntimeEnvBridge() {
   try {
-    const payload = {};
+    let existing = {};
+    if (fs.existsSync(RUNTIME_ENV_BRIDGE_PATH)) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(RUNTIME_ENV_BRIDGE_PATH, 'utf8'));
+        if (parsed && typeof parsed === 'object') existing = parsed;
+      } catch {
+        existing = {};
+      }
+    }
+    const payload = { ...existing };
     for (const key of WHITELISTED_RUNTIME_KEYS) {
       const val = String(process.env[key] || '').trim();
       if (val) payload[key] = val;
@@ -49,12 +59,41 @@ function syncPrivateRuntimeEnvBridge() {
         // Best effort on non-POSIX filesystems
       }
     }
+    return payload;
   } catch {
     // Never block preview server boot if /tmp is read-only
+    return {};
   }
 }
 
-syncPrivateRuntimeEnvBridge();
+const syncedRuntimeEnv = syncPrivateRuntimeEnvBridge();
+
+function hydrateFromCloudflareVaultOnBoot(currentEnv) {
+  if (process.env.CAVERN_DISABLE_VAULT_AUTO_PULL === '1') return;
+  if (!currentEnv.CLOUDFLARE_API_TOKEN) return;
+  const needsHydrate =
+    !currentEnv.GITHUB_TOKEN ||
+    !currentEnv.CAVERN_BRIDGE_PAIR_SECRET ||
+    !currentEnv.CAVERN_RELAY_URL;
+  if (!needsHydrate) return;
+  if (!fs.existsSync(OMNI_AGENT_SCRIPT_PATH)) return;
+  try {
+    const child = spawn(
+      'python3',
+      ['-B', OMNI_AGENT_SCRIPT_PATH, 'vault', 'pull', '--quiet'],
+      {
+        cwd: ROOT_DIR,
+        stdio: 'ignore',
+        env: { ...process.env },
+      }
+    );
+    child.unref();
+  } catch {
+    // Best-effort single-key vault auto-hydration; never block preview boot
+  }
+}
+
+hydrateFromCloudflareVaultOnBoot(syncedRuntimeEnv);
 
 // Zero-quota background live Antigravity mirror + Flight Recorder watcher
 let liveWatcherProc = null;
