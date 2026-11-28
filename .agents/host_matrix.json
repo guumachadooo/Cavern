@@ -24,7 +24,8 @@
       "ignore_cloud_env_alerts": false,
       "boot_steps": [
         "python3 -B .agents/scripts/flight_recorder.py resume",
-        "python3 -B .agents/plugins/dynamic-fractal-planner/scripts/plan_tool.py host-boot"
+        "python3 -B .agents/plugins/dynamic-fractal-planner/scripts/plan_tool.py host-boot",
+        "python3 -B .agents/plugins/dynamic-fractal-planner/scripts/plan_tool.py preflight --prompt \"<turn_goal>\""
       ]
     },
     "ci-runner": {
