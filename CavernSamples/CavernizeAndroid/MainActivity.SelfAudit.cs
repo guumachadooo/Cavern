@@ -200,6 +200,7 @@ public partial class MainActivity {
 
             await RunOnUiThreadWithTimeoutAsync(() => {
                 CloseNowPlayingSheet();
+                SetBackgroundShellHiddenForNowPlaying(false);
                 if (nowPlayingSheetHost != null) {
                     nowPlayingSheetHost.Animate()?.Cancel();
                     OneUiMotionBlur.ClearMotionBlur(nowPlayingSheetHost);
@@ -295,6 +296,7 @@ public partial class MainActivity {
 
             await RunOnUiThreadWithTimeoutAsync(() => {
                 CloseNowPlayingSheet();
+                SetBackgroundShellHiddenForNowPlaying(false);
                 if (nowPlayingSheetHost != null) {
                     nowPlayingSheetHost.Animate()?.Cancel();
                     OneUiMotionBlur.ClearMotionBlur(nowPlayingSheetHost);

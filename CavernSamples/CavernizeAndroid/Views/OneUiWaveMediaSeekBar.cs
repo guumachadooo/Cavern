@@ -33,11 +33,11 @@ public sealed class OneUiWaveMediaSeekBar : View {
     readonly Paint thumbRingPaint = new(PaintFlags.AntiAlias);
     readonly Paint timeLeftPaint = new(PaintFlags.AntiAlias);
     readonly Paint timeRightPaint = new(PaintFlags.AntiAlias);
-    readonly Android.Graphics.Path wavePath = new();
+    const int MaxStripSamples = 44;
 
     readonly List<WaveLayerSpec> layers = new(5);
-    readonly float[] upperY = new float[256];
-    readonly float[] lowerY = new float[256];
+    readonly float[] stripVerts = new float[(MaxStripSamples + 1) * 4];
+    readonly int[] stripColors = new int[(MaxStripSamples + 1) * 2];
 
     Color thumbCenterColor;
     Color thumbGlowColor;
@@ -62,7 +62,6 @@ public sealed class OneUiWaveMediaSeekBar : View {
     // Cached GPU shaders + reusable Matrix (0 per-frame JNI shader alloc/dispose during 120 Hz drag/playback)
     LinearGradient cachedLineGrad;
     RadialGradient cachedThumbGlowGrad;
-    LinearGradient[] cachedWaveGrads;
     readonly Matrix shaderMatrix = new();
     int cachedShaderColorSig;
     bool shadersDirty = true;
@@ -128,6 +127,7 @@ public sealed class OneUiWaveMediaSeekBar : View {
         remainPaint.StrokeCap = Paint.Cap.Round;
 
         wavePaint.SetStyle(Paint.Style.Fill);
+        wavePaint.Color = Color.White;
 
         thumbGlowPaint.SetStyle(Paint.Style.Fill);
         thumbFillPaint.SetStyle(Paint.Style.Fill);
@@ -319,8 +319,7 @@ public sealed class OneUiWaveMediaSeekBar : View {
 
     void EnsureCachedShaders() {
         int sig = ComputeShaderColorSignature();
-        if (!shadersDirty && sig == cachedShaderColorSig && cachedLineGrad != null && cachedThumbGlowGrad != null &&
-            cachedWaveGrads != null && cachedWaveGrads.Length == layers.Count) {
+        if (!shadersDirty && sig == cachedShaderColorSig && cachedLineGrad != null && cachedThumbGlowGrad != null) {
             return;
         }
         DisposeCachedShaders();
@@ -332,17 +331,6 @@ public sealed class OneUiWaveMediaSeekBar : View {
                 [layers[0].StartColor.ToArgb(), layers[0].EndColor.ToArgb()],
                 [0f, 1f],
                 Shader.TileMode.Clamp);
-            cachedWaveGrads = new LinearGradient[layers.Count];
-            for (int i = 0; i < layers.Count; i++) {
-                WaveLayerSpec spec = layers[i];
-                Color startC = Color.Argb(spec.Alpha, spec.StartColor.R, spec.StartColor.G, spec.StartColor.B);
-                Color endC = Color.Argb((byte)(spec.Alpha * 0.78f), spec.EndColor.R, spec.EndColor.G, spec.EndColor.B);
-                cachedWaveGrads[i] = new LinearGradient(
-                    0f, 0f, 1f, 0f,
-                    [startC.ToArgb(), endC.ToArgb()],
-                    [0f, 1f],
-                    Shader.TileMode.Clamp);
-            }
         }
         cachedThumbGlowGrad = new RadialGradient(
             0f, 0f, 1f,
@@ -359,12 +347,6 @@ public sealed class OneUiWaveMediaSeekBar : View {
         cachedLineGrad = null;
         try { cachedThumbGlowGrad?.Dispose(); } catch { }
         cachedThumbGlowGrad = null;
-        if (cachedWaveGrads != null) {
-            for (int i = 0; i < cachedWaveGrads.Length; i++) {
-                try { cachedWaveGrads[i]?.Dispose(); } catch { }
-            }
-            cachedWaveGrads = null;
-        }
         shadersDirty = true;
     }
 
@@ -383,68 +365,72 @@ public sealed class OneUiWaveMediaSeekBar : View {
 
     void DrawMultiWaveRibbons(Canvas canvas, float trackLeft, float thumbX, float centerY, float dp) {
         float activeLen = thumbX - trackLeft;
-        int samples = Math.Clamp((int)(activeLen / (3f * dp)), 24, upperY.Length - 1);
+        int samples = Math.Clamp((int)(activeLen / (8f * dp)), 18, MaxStripSamples);
         float maxAmp = 8.8f * dp * motionActivity;
         float halfBase = 2.4f * dp;
         float fadeEdge = Math.Min(activeLen * 0.35f, 18f * dp);
+        float invFade = 1f / Math.Max(1f, fadeEdge);
+        float invSamples = 1f / samples;
+        int floatCount = (samples + 1) * 4;
+
+        wavePaint.SetShader(null);
+        wavePaint.Color = Color.White;
 
         for (int layerIdx = 0; layerIdx < layers.Count; layerIdx++) {
             WaveLayerSpec spec = layers[layerIdx];
             float omega = (2f * MathF.PI * 3f * spec.Frequency) / Math.Max(60f * dp, activeLen);
             float phase = accumPhaseSec * -9.0f * spec.Speed + spec.PhaseOffset;
+            float a0 = spec.Alpha;
+            float a1 = spec.Alpha * 0.78f;
+            float r0 = spec.StartColor.R;
+            float g0 = spec.StartColor.G;
+            float b0 = spec.StartColor.B;
+            float dr = spec.EndColor.R - r0;
+            float dg = spec.EndColor.G - g0;
+            float db = spec.EndColor.B - b0;
+            float da = a1 - a0;
 
+            int vIdx = 0;
+            int cIdx = 0;
             for (int s = 0; s <= samples; s++) {
-                float u = s / (float)samples;
-                float x = trackLeft + u * activeLen;
-                float dLeft = x - trackLeft;
-                float dRight = thumbX - x;
+                float u = s * invSamples;
+                float dLeft = u * activeLen;
+                float x = trackLeft + dLeft;
+                float dRight = activeLen - dLeft;
 
                 // Envelope tapers smoothly from left end cap & thumb so ribbons blossom in the middle
-                float envLeft = Math.Min(1f, dLeft / Math.Max(1f, fadeEdge));
-                float envRight = Math.Min(1f, dRight / Math.Max(1f, fadeEdge));
-                float env = MathF.Sin(envLeft * MathF.PI * 0.5f) * MathF.Sin(envRight * MathF.PI * 0.5f);
+                float envLeft = Math.Min(1f, dLeft * invFade);
+                float envRight = Math.Min(1f, dRight * invFade);
+                float env = MathF.Sin(envLeft * (MathF.PI * 0.5f)) * MathF.Sin(envRight * (MathF.PI * 0.5f));
 
                 float theta = dLeft * omega + phase;
                 float wave1 = 0.5f + 0.5f * MathF.Sin(theta);
                 float wave2 = 0.5f + 0.5f * MathF.Cos(theta * 0.87f + 0.9f);
                 float amp = maxAmp * spec.HeightScale * env;
 
-                upperY[s] = centerY - halfBase - amp * wave1;
-                lowerY[s] = centerY + halfBase + amp * wave2;
+                stripVerts[vIdx++] = x;
+                stripVerts[vIdx++] = centerY - halfBase - amp * wave1;
+                stripVerts[vIdx++] = x;
+                stripVerts[vIdx++] = centerY + halfBase + amp * wave2;
+
+                int ca = (int)(a0 + da * u);
+                int cr = (int)(r0 + dr * u);
+                int cg = (int)(g0 + dg * u);
+                int cb = (int)(b0 + db * u);
+                int argb = (ca << 24) | (cr << 16) | (cg << 8) | cb;
+                stripColors[cIdx++] = argb;
+                stripColors[cIdx++] = argb;
             }
 
-            wavePath.Reset();
-            wavePath.MoveTo(trackLeft, upperY[0]);
-            for (int s = 1; s <= samples; s++) {
-                float uPrev = (s - 1) / (float)samples;
-                float uCur = s / (float)samples;
-                float xPrev = trackLeft + uPrev * activeLen;
-                float xCur = trackLeft + uCur * activeLen;
-                float xMid = (xPrev + xCur) * 0.5f;
-                wavePath.QuadTo(xPrev, upperY[s - 1], xMid, (upperY[s - 1] + upperY[s]) * 0.5f);
-            }
-            wavePath.LineTo(thumbX, upperY[samples]);
-            wavePath.LineTo(thumbX, lowerY[samples]);
-
-            for (int s = samples - 1; s >= 0; s--) {
-                float uNext = (s + 1) / (float)samples;
-                float uCur = s / (float)samples;
-                float xNext = trackLeft + uNext * activeLen;
-                float xCur = trackLeft + uCur * activeLen;
-                float xMid = (xNext + xCur) * 0.5f;
-                wavePath.QuadTo(xNext, lowerY[s + 1], xMid, (lowerY[s + 1] + lowerY[s]) * 0.5f);
-            }
-            wavePath.Close();
-
-            if (cachedWaveGrads != null && layerIdx < cachedWaveGrads.Length && cachedWaveGrads[layerIdx] != null) {
-                shaderMatrix.Reset();
-                shaderMatrix.SetScale(Math.Max(1f, activeLen), 1f);
-                shaderMatrix.PostTranslate(trackLeft, centerY);
-                cachedWaveGrads[layerIdx].SetLocalMatrix(shaderMatrix);
-                wavePaint.SetShader(cachedWaveGrads[layerIdx]);
-                canvas.DrawPath(wavePath, wavePaint);
-                wavePaint.SetShader(null);
-            }
+            // Direct GPU TriangleStrip mesh avoids Skia concave-path CPU/GPU tessellation at 120 Hz
+            canvas.DrawVertices(
+                Canvas.VertexMode.TriangleStrip,
+                floatCount,
+                stripVerts, 0,
+                null, 0,
+                stripColors, 0,
+                null, 0, 0,
+                wavePaint);
         }
     }
 

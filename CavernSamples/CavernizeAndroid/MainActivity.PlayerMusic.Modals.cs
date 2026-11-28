@@ -429,13 +429,33 @@ public partial class MainActivity {
         RefreshBottomActionBarVisuals();
     }
 
+    CancellationTokenSource onlineEnrichCts;
+
     void StartBackgroundOnlineEnrichment(MediaArtworkMetadata meta) {
         if (meta == null) return;
+        bool needCover = !meta.HasEmbeddedArtwork;
+        bool needLyrics = !meta.HasVideo && LyricsService.GetSyncTier(meta.Lyrics) < 2;
+        CancellationTokenSource prevCts = Interlocked.Exchange(ref onlineEnrichCts, null);
+        try { prevCts?.Cancel(); prevCts?.Dispose(); } catch { }
+        if (!needCover && !needLyrics) {
+            return;
+        }
         int myGen = ++onlineEnrichGeneration;
-        Task.Run(async () => {
+        CancellationTokenSource myCts = new();
+        onlineEnrichCts = myCts;
+        CancellationToken ct = myCts.Token;
+        _ = Task.Run(async () => {
             try {
-                OnlineEnrichResult res = await OnlineMetadataService.AutoEnrichIfMissingAsync(this, meta).ConfigureAwait(false);
-                if (res == null) return;
+                try { Android.OS.Process.SetThreadPriority(Android.OS.ThreadPriority.Background); } catch { }
+                await Task.Delay(1500, ct).ConfigureAwait(false);
+                if (uiDestroyed || myGen != onlineEnrichGeneration || currentMediaMeta != meta) {
+                    return;
+                }
+                OnlineEnrichResult res = await OnlineMetadataService.AutoEnrichIfMissingAsync(this, meta, ct).ConfigureAwait(false);
+                if (res == null || ct.IsCancellationRequested) {
+                    res?.ArtworkBitmap?.Dispose();
+                    return;
+                }
 
                 RunOnUiThread(() => {
                     if (uiDestroyed || myGen != onlineEnrichGeneration || currentMediaMeta != meta) {
@@ -469,6 +489,10 @@ public partial class MainActivity {
                             meta.ArtworkBitmap);
                     }
                 });
+            } catch (System.OperationCanceledException) {
+                // Superseded by newer track load
+            } catch (ObjectDisposedException) {
+                // CTS disposed during rapid track switch
             } catch (Exception ex) {
                 AppLogger.Warn($"Online auto-enrich: {ex.Message}");
             }

@@ -679,10 +679,14 @@ public sealed partial class AndroidAudioOutput {
     }
 
     /// <summary>
-    /// Live legacy <see cref="AudioTrack.UnderrunCount"/> (API &gt;= 24) with fallback to cached diagnostics.
+    /// Live legacy <see cref="AudioTrack.UnderrunCount"/> (API &gt;= 24); returns 0 when native Path A/B is active
+    /// so native AAudio/UAC2 XRuns are never double-counted as AudioTrack underruns.
     /// </summary>
     public int LastAudioTrackUnderrunCount {
         get {
+            if (activeBackend != ActiveProAudioBackendKind.LegacyAudioTrack) {
+                return 0;
+            }
             AudioTrack track = audioTrack;
             if (track != null && OperatingSystem.IsAndroidVersionAtLeast(24)) {
                 try {

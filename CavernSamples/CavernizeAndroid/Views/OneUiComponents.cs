@@ -344,7 +344,8 @@ public static class OneUiModalDialog {
 
         card.AddView(header);
 
-        ScrollView scroll = new(ctx) { VerticalScrollBarEnabled = true };
+        int maxBodyH = (int)((ctx.Resources?.DisplayMetrics?.HeightPixels ?? 1600) * 0.62f);
+        ScrollView scroll = new MaxHeightScrollView(ctx, maxBodyH) { VerticalScrollBarEnabled = true };
         LinearLayout bodyWrap = new(ctx) { Orientation = Orientation.Vertical };
 
         if (!string.IsNullOrEmpty(message)) {
@@ -366,17 +367,8 @@ public static class OneUiModalDialog {
         }
 
         scroll.AddView(bodyWrap);
-        int maxBodyH = (int)((ctx.Resources?.DisplayMetrics?.HeightPixels ?? 1600) * 0.62f);
         card.AddView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.WrapContent) {
             BottomMargin = dp(14)
-        });
-        // Cap max height cleanly after layout
-        scroll.Post(() => {
-            if (scroll.Height > maxBodyH) {
-                scroll.LayoutParameters = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, maxBodyH) {
-                    BottomMargin = dp(14)
-                };
-            }
         });
 
         bool hasNeg = !string.IsNullOrEmpty(negativeText);
@@ -488,5 +480,18 @@ public static class OneUiModalDialog {
         OneUiTheme.AttachRecoil(b);
         b.Click += (_, _) => onClick?.Invoke();
         return b;
+    }
+
+    sealed class MaxHeightScrollView(Context context, int maxHeightPx) : ScrollView(context) {
+        readonly int maxHeightPx = Math.Max(1, maxHeightPx);
+
+        protected override void OnMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+            MeasureSpecMode hMode = MeasureSpec.GetMode(heightMeasureSpec);
+            int hSize = MeasureSpec.GetSize(heightMeasureSpec);
+            if (hMode == MeasureSpecMode.Unspecified || hSize > maxHeightPx) {
+                heightMeasureSpec = MeasureSpec.MakeMeasureSpec(maxHeightPx, MeasureSpecMode.AtMost);
+            }
+            base.OnMeasure(widthMeasureSpec, heightMeasureSpec);
+        }
     }
 }

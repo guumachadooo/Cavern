@@ -167,6 +167,7 @@ public sealed partial class AndroidAudioOutput : IDisposable {
     volatile bool trackRebuildRequested;
     volatile bool nativeFallbackLatched;
     volatile bool nativeRetryRequested;
+    volatile bool nativePauseRequested;
     long routeDebounceUntilMs;
 
     AudioTrack audioTrack;
@@ -403,6 +404,7 @@ public sealed partial class AndroidAudioOutput : IDisposable {
             routeFsm.TryBeginStartup(out _);
             nativeFallbackLatched = false;
             nativeRetryRequested = true;
+            nativePauseRequested = false;
             nativeStallTicks = 0;
             Diagnostics = Diagnostics with { UnderrunCount = 0 };
             running = true;
@@ -426,6 +428,7 @@ public sealed partial class AndroidAudioOutput : IDisposable {
                 return;
             }
             if (activeBackend != ActiveProAudioBackendKind.LegacyAudioTrack) {
+                nativePauseRequested = true;
                 wasPathB = StopNativeBackendLocked();
                 mgr = usbManager;
             } else {
@@ -514,6 +517,7 @@ public sealed partial class AndroidAudioOutput : IDisposable {
                 continue;
             }
             idleSinceMs = 0;
+            nativePauseRequested = false;
 
             bool curVirt = engine.HeadphoneVirtualizer;
             if (curVirt != lastHeadphoneVirtualizer) {
@@ -703,8 +707,8 @@ public sealed partial class AndroidAudioOutput : IDisposable {
             }
             int written = NativeProAudioBridge.WritePlayback(spscPlaybackBuffer, framesToWrite);
             if (written < 0) {
-                // Intentional stop or track rebuild already in progress -> never emit bogus disconnect warning/double-rebuild
-                if (trackRebuildRequested || !running) {
+                // Intentional stop, pause, or track rebuild already in progress -> never emit bogus disconnect warning/double-rebuild
+                if (trackRebuildRequested || !running || nativePauseRequested || (!engine.IsPlaying && !engine.IsLiveMonitoringOrCalibrating)) {
                     return;
                 }
                 // Explicit native backend disconnect/stop (< 0) -> trigger recovery

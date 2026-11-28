@@ -336,14 +336,20 @@ public partial class MainActivity {
                 }
             }
 
+            SetBackgroundShellHiddenForNowPlaying(false);
             if (navFrostedHost != null) {
                 navFrostedHost.IsSuspendedForTransition = true;
             }
+            if (miniPlayerBarHost != null) {
+                miniPlayerBarHost.IsSuspendedForTransition = true;
+            }
             if (outView != null) {
-                OneUiMotionBlur.EnableHardwareLayer(outView);
+                OneUiMotionBlur.ClearHardwareLayer(outView);
+                outView.Alpha = 1f;
             }
             if (inView != null) {
-                OneUiMotionBlur.EnableHardwareLayer(inView);
+                OneUiMotionBlur.ClearHardwareLayer(inView);
+                inView.Alpha = 1f;
             }
 
             const long FixedStripDurationMs = 240L;
@@ -357,19 +363,19 @@ public partial class MainActivity {
                 float progress = Math.Clamp((float)(e.Animation?.AnimatedValue ?? 1f), 0f, 1f);
                 float arch = 4f * progress * (1f - progress);
 
+                // Keep Alpha=1 and LayerType.None on 1440x2797 full-screen tab containers:
+                // avoids 18 MB dmabuf FBO allocation & implicit HWUI saveLayer() GPU stall at 120 Hz.
                 if (outView != null) {
                     outView.TranslationX = outStart + (outEnd - outStart) * progress;
                     float outSc = 1f - 0.014f * arch;
                     outView.ScaleX = outSc;
                     outView.ScaleY = outSc;
-                    outView.Alpha = 1f - 0.14f * progress;
                 }
                 if (inView != null) {
                     inView.TranslationX = inStart * (1f - progress);
                     float inSc = 1f - 0.012f * (1f - progress);
                     inView.ScaleX = inSc;
                     inView.ScaleY = inSc;
-                    inView.Alpha = 0.94f + 0.06f * progress;
                 }
             };
             void FinalizeStrip() {
@@ -397,6 +403,10 @@ public partial class MainActivity {
                     navFrostedHost.IsSuspendedForTransition = false;
                     navFrostedHost.ScheduleDeferredBlur(140);
                 }
+                if (miniPlayerBarHost != null) {
+                    miniPlayerBarHost.IsSuspendedForTransition = false;
+                    miniPlayerBarHost.ScheduleDeferredBlur(140);
+                }
             }
             anim.AnimationEnd += (_, _) => FinalizeStrip();
             anim.AnimationCancel += (_, _) => {
@@ -418,10 +428,14 @@ public partial class MainActivity {
                 if (navFrostedHost != null) {
                     navFrostedHost.IsSuspendedForTransition = false;
                 }
+                if (miniPlayerBarHost != null) {
+                    miniPlayerBarHost.IsSuspendedForTransition = false;
+                }
             };
             tabStripAnimator = anim;
             anim.Start();
         } else if (tabContainers[idx] is View svCur) {
+            SetBackgroundShellHiddenForNowPlaying(false);
             svCur.Animate()?.Cancel();
             OneUiMotionBlur.ClearMotionBlur(svCur);
             OneUiMotionBlur.ClearHardwareLayer(svCur);
@@ -1026,20 +1040,17 @@ public partial class MainActivity {
 
                     float dragFrac = Math.Clamp(MathF.Abs(offsetX) / Math.Max(1f, viewportW), 0f, 1f);
                     float dragScale = 1f - 0.014f * dragFrac;
-                    float dragAlpha = 1f - 0.08f * dragFrac;
                     if (activeView != null) {
-                        OneUiMotionBlur.EnableHardwareLayer(activeView);
                         activeView.TranslationX = offsetX;
                         activeView.ScaleX = dragScale;
                         activeView.ScaleY = dragScale;
-                        activeView.Alpha = dragAlpha;
+                        activeView.Alpha = 1f;
                     }
                     if (desiredNeighbor >= 0) {
                         View neighbor = getContainerAt(desiredNeighbor);
                         if (neighbor != null) {
-                            OneUiMotionBlur.EnableHardwareLayer(neighbor);
                             neighbor.Visibility = ViewStates.Visible;
-                            neighbor.Alpha = 0.92f + 0.08f * dragFrac;
+                            neighbor.Alpha = 1f;
                             neighbor.ScaleX = 0.988f + 0.012f * dragFrac;
                             neighbor.ScaleY = neighbor.ScaleX;
                             neighbor.TranslationX = offsetX + (desiredNeighbor - curTab) * viewportW;
@@ -1078,18 +1089,15 @@ public partial class MainActivity {
                             float cur = (float)(e.Animation?.AnimatedValue ?? 0f);
                             float frac = Math.Clamp(MathF.Abs(cur) / Math.Max(1f, viewportW), 0f, 1f);
                             float snapSc = 1f - 0.012f * frac;
-                            float snapAl = 1f - 0.06f * frac;
                             if (activeView != null) {
                                 activeView.TranslationX = cur;
                                 activeView.ScaleX = snapSc;
                                 activeView.ScaleY = snapSc;
-                                activeView.Alpha = snapAl;
                             }
                             if (neighbor != null) {
                                 neighbor.TranslationX = cur + (neighborIdx - curTab) * viewportW;
                                 neighbor.ScaleX = snapSc;
                                 neighbor.ScaleY = snapSc;
-                                neighbor.Alpha = snapAl;
                             }
                         };
                         void CleanSnap() {

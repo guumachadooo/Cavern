@@ -470,6 +470,11 @@ public partial class MainActivity {
         if (uiDestroyed || activeTrack == null || neuralOrchestrator == null || neuralTrackCache == null || playerEngine == null) {
             return;
         }
+        if (neuralTrackCache is NeuralTrackCacheService diskCache &&
+            (!Directory.Exists(diskCache.CacheDirectoryPath) ||
+             !Directory.EnumerateFiles(diskCache.CacheDirectoryPath, "*.ntc").Any())) {
+            return;
+        }
         string sourceKey = activeTrack.OriginalSourcePath ?? currentMediaMeta?.SourceMediaPath ?? LoadedFile?.Path ?? activeTrack.Path ?? "";
         if (string.IsNullOrEmpty(sourceKey)) {
             return;

@@ -44,7 +44,7 @@ public partial class MainActivity {
         BitmapShader cachedBitmapShader;
         Color accentTint = OneUiTheme.Primary;
         bool isPlayingState;
-        float elevationDp = 10f;
+        float elevationDp = 5f;
 
         public int PreferredSizeDp { get; set; } = 286;
         public float CornerDp { get; set; } = 16f;
@@ -90,7 +90,7 @@ public partial class MainActivity {
             }
             isPlayingState = playing;
             float targetScale = playing ? 1.0f : 0.89f;
-            float targetElev = OneUiTheme.Dp(Context, playing ? 18f : 7f);
+            float targetElev = OneUiTheme.Dp(Context, playing ? 6f : 3f);
             Animate()
                 .ScaleX(targetScale)
                 .ScaleY(targetScale)

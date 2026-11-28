@@ -1429,14 +1429,20 @@ public partial class MainActivity : ILiveBridgeAppHost {
                 audioDeviceProfileManager.PreferredMicSource = micSrc;
             }
             usbProAudioManager?.UpdateMicSource(micSrc);
+            if (playerEngine != null) {
+                playerEngine.HeadphoneVirtualizer = store.HeadphoneVirtualizer;
+                playerEngine.ApplyLoudnessConfig(store.BuildLoudnessConfig());
+                playerEngine.ApplyTransauralXtcConfig(store.BuildTransauralXtcConfig());
+                ApplyArbitratedExternalizationAndBrirBypass();
+            }
             if (audioOutput != null) {
                 audioOutput.LowLatencyMode = store.LowLatencyAudio;
                 audioOutput.UsbDacNativeSampleRate = store.UsbDacNativeSampleRate;
                 audioOutput.ApplyProAudioConfig(store.BuildProAudioConfig());
             }
         }
-        RefreshAllUiState();
-        RefreshLogSummaryLabel();
+        // Coalesce full UI refresh onto next frame instead of blocking UI thread synchronously for 39 ms
+        NotifyUiDomainChanged(UiStateDomain.All, immediate: false);
         return true;
     });
 

@@ -42,6 +42,8 @@ public partial class MainActivity {
             return;
         }
         AppLogger.Info($"Loading URI: {uri}");
+        // Stop active RT playback BEFORE background decode/metadata allocations so STW GC never hits live RT audio
+        StopPlayback();
         currentMediaUri = uri;
         SetConvertStatus(S["CopyingMedia"], -1);
         SetWorkspaceHeaderText(S["CopyingMedia"]);
@@ -68,12 +70,11 @@ public partial class MainActivity {
                     string oldFallback = activeFallbackSessionDir;
                     activeFallbackSessionDir = newFallbackSessionDir;
                     OpenContent(file, extractedMeta);
-                    if (!string.IsNullOrEmpty(oldFallback) &&
+                    string dirToClean = (!string.IsNullOrEmpty(oldFallback) &&
                         !string.Equals(oldFallback, newFallbackSessionDir, StringComparison.Ordinal) &&
-                        !IsSessionProtectedByQueue(oldFallback)) {
-                        TrueHDDecoderService.CleanupWorkDirectory(oldFallback);
-                    }
-                    TrueHDDecoderService.CleanupOrphanedCache(this, CollectActiveProtectedFiles(resolved));
+                        !IsSessionProtectedByQueue(oldFallback)) ? oldFallback : null;
+                    List<string> protectedSnap = CollectActiveProtectedFiles(resolved).ToList();
+                    OffloadBackgroundCleanup(oldDir1: dirToClean, orphanProtected: protectedSnap);
                     SetConvertStatus(S["Ready"], 0);
                 });
             } catch (Exception ex) {
@@ -405,6 +406,8 @@ public partial class MainActivity {
             return Task.FromResult((false, S["OpRunning"]));
         }
         TaskCompletionSource<(bool ok, string message)> tcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        // Stop active RT playback BEFORE background decode/metadata allocations so STW GC never hits live RT audio
+        StopPlayback();
         currentMediaUri = null;
         SetConvertStatus(S["CopyingMedia"], -1);
         SetWorkspaceHeaderText(Path.GetFileName(path));
@@ -415,7 +418,7 @@ public partial class MainActivity {
                 RunOnUiThread(() => {
                     try {
                         if (uiDestroyed) {
-                            file?.Dispose();
+                            OffloadBackgroundCleanup(oldFile: file, oldDir1: newFallbackSessionDir);
                             tcs.TrySetResult((false, "MainActivity destroyed before file open completed."));
                             return;
                         }
@@ -428,7 +431,7 @@ public partial class MainActivity {
                         if (!string.IsNullOrEmpty(oldFallback) &&
                             !string.Equals(oldFallback, newFallbackSessionDir, StringComparison.Ordinal) &&
                             !IsSessionProtectedByQueue(oldFallback)) {
-                            TrueHDDecoderService.CleanupWorkDirectory(oldFallback);
+                            OffloadBackgroundCleanup(oldDir1: oldFallback);
                         }
                         SetConvertStatus(S["Ready"], 0);
                         if (switchToTab.HasValue) {
@@ -653,21 +656,18 @@ public partial class MainActivity {
                         immediate: true);
                     ShowToast(string.Format(S["FormatSwitchedToast"], preferredFormatVariantKey));
 
-                    // Clean up previous file/session resources AFTER engine has atomically switched
-                    if (oldDecoded != null && oldDecoded != newDecodedTrueHD && !IsSessionProtectedByQueue(oldTrueHDSession)) {
-                        try { oldDecoded.Dispose(); } catch { }
-                    }
-                    if (oldFile != null && oldFile != newFile && renderQueue.Jobs.FirstOrDefault(x => x.IsUsingFile(oldFile)) == null) {
-                        try { oldFile.Dispose(); } catch { }
-                    }
-                    if (!string.IsNullOrEmpty(oldTrueHDSession) && !string.Equals(oldTrueHDSession, newTrueHDSession, StringComparison.Ordinal) &&
-                        !IsSessionProtectedByQueue(oldTrueHDSession)) {
-                        TrueHDDecoderService.CleanupWorkDirectory(oldTrueHDSession);
-                    }
-                    if (!string.IsNullOrEmpty(oldFallback) && !string.Equals(oldFallback, newFallbackDir, StringComparison.Ordinal) &&
-                        !IsSessionProtectedByQueue(oldFallback)) {
-                        TrueHDDecoderService.CleanupWorkDirectory(oldFallback);
-                    }
+                    // Clean up previous file/session resources off-UI AFTER engine has atomically switched
+                    ExternalDecodedTrack disposeDecoded = (oldDecoded != null && oldDecoded != newDecodedTrueHD && !IsSessionProtectedByQueue(oldTrueHDSession))
+                        ? oldDecoded
+                        : null;
+                    AudioFile disposeFile = (oldFile != null && oldFile != newFile && renderQueue.Jobs.FirstOrDefault(x => x.IsUsingFile(oldFile)) == null)
+                        ? oldFile
+                        : null;
+                    string cleanTrueHdDir = (!string.IsNullOrEmpty(oldTrueHDSession) && !string.Equals(oldTrueHDSession, newTrueHDSession, StringComparison.Ordinal) &&
+                        !IsSessionProtectedByQueue(oldTrueHDSession)) ? oldTrueHDSession : null;
+                    string cleanFallbackDir = (!string.IsNullOrEmpty(oldFallback) && !string.Equals(oldFallback, newFallbackDir, StringComparison.Ordinal) &&
+                        !IsSessionProtectedByQueue(oldFallback)) ? oldFallback : null;
+                    OffloadBackgroundCleanup(oldFile: disposeFile, oldDecoded: disposeDecoded, oldDir1: cleanTrueHdDir, oldDir2: cleanFallbackDir);
                 });
             } catch (Exception ex) {
                 newDecodedTrueHD?.Dispose();
@@ -716,13 +716,14 @@ public partial class MainActivity {
             SelectedTrack = null;
         }
 
-        // D7: deterministically dispose superseded container/file handles so repeated track switches never leak FDs
-        if (prevDecoded != null && prevDecoded != decodedTrueHDTrack && !IsSessionProtectedByQueue(prevTrueHDSession)) {
-            try { prevDecoded.Dispose(); } catch { }
-        }
-        if (prevFile != null && prevFile != file && renderQueue.Jobs.FirstOrDefault(x => x.IsUsingFile(prevFile)) == null) {
-            try { prevFile.Dispose(); } catch { }
-        }
+        // D7: deterministically dispose superseded container/file handles off-UI so repeated track switches never leak FDs or freeze UI
+        ExternalDecodedTrack supersededDecoded = (prevDecoded != null && prevDecoded != decodedTrueHDTrack && !IsSessionProtectedByQueue(prevTrueHDSession))
+            ? prevDecoded
+            : null;
+        AudioFile supersededFile = (prevFile != null && prevFile != file && renderQueue.Jobs.FirstOrDefault(x => x.IsUsingFile(prevFile)) == null)
+            ? prevFile
+            : null;
+        OffloadBackgroundCleanup(oldFile: supersededFile, oldDecoded: supersededDecoded);
 
         if (prevMeta != null && prevMeta != currentMediaMeta &&
             prevMeta.ArtworkBitmap != null && prevMeta.ArtworkBitmap != currentMediaMeta?.ArtworkBitmap) {
@@ -818,6 +819,41 @@ public partial class MainActivity {
         return list;
     }
 
+    void OffloadBackgroundCleanup(
+        AudioFile oldFile = null,
+        ExternalDecodedTrack oldDecoded = null,
+        string oldDir1 = null,
+        string oldDir2 = null,
+        IReadOnlyList<string> orphanProtected = null) {
+        if (oldFile == null && oldDecoded == null &&
+            string.IsNullOrEmpty(oldDir1) && string.IsNullOrEmpty(oldDir2) && orphanProtected == null) {
+            return;
+        }
+        Context appCtx = ApplicationContext;
+        _ = Task.Run(() => {
+            try {
+                try { Android.OS.Process.SetThreadPriority(Android.OS.ThreadPriority.Background); } catch { }
+                if (oldDecoded != null) {
+                    try { oldDecoded.Dispose(); } catch { }
+                }
+                if (oldFile != null) {
+                    try { oldFile.Dispose(); } catch { }
+                }
+                if (!string.IsNullOrEmpty(oldDir1)) {
+                    TrueHDDecoderService.CleanupWorkDirectory(oldDir1);
+                }
+                if (!string.IsNullOrEmpty(oldDir2)) {
+                    TrueHDDecoderService.CleanupWorkDirectory(oldDir2);
+                }
+                if (orphanProtected != null && appCtx != null) {
+                    TrueHDDecoderService.CleanupOrphanedCache(appCtx, orphanProtected);
+                }
+            } catch {
+                // Best-effort off-UI cleanup
+            }
+        });
+    }
+
     void ClearDecodedTrueHDState() {
         truehdPrepareGeneration++;
         truehdPrepareCts?.Cancel();
@@ -830,31 +866,27 @@ public partial class MainActivity {
         string oldSession = activeTrueHDSessionDir;
         activeTrueHDSessionDir = null;
 
-        if (oldDecoded != null && !protectedQueuePaths.Contains(oldDecoded.RawBitstreamPath ?? "") &&
-            !IsSessionProtectedByQueue(oldSession)) {
-            try {
-                oldDecoded.Dispose();
-            } catch {
-                // Ignore
-            }
-        }
-        if (!string.IsNullOrEmpty(oldSession) && !IsSessionProtectedByQueue(oldSession)) {
-            TrueHDDecoderService.CleanupWorkDirectory(oldSession);
-        }
+        ExternalDecodedTrack disposeDecoded = (oldDecoded != null && !protectedQueuePaths.Contains(oldDecoded.RawBitstreamPath ?? "") &&
+            !IsSessionProtectedByQueue(oldSession)) ? oldDecoded : null;
+        string cleanSession = (!string.IsNullOrEmpty(oldSession) && !IsSessionProtectedByQueue(oldSession)) ? oldSession : null;
+        OffloadBackgroundCleanup(oldDecoded: disposeDecoded, oldDir1: cleanSession);
     }
 
     public void Reset() {
         StopPlayback();
         ClearDecodedTrueHDState();
         environment.Reset();
+        AudioFile disposeFile = null;
         if (LoadedFile != null && renderQueue.Jobs.FirstOrDefault(x => x.IsUsingFile(LoadedFile)) == null) {
-            LoadedFile.Dispose();
+            disposeFile = LoadedFile;
             LoadedFile = null;
         }
+        string cleanFallback = null;
         if (!string.IsNullOrEmpty(activeFallbackSessionDir) && !IsSessionProtectedByQueue(activeFallbackSessionDir)) {
-            TrueHDDecoderService.CleanupWorkDirectory(activeFallbackSessionDir);
+            cleanFallback = activeFallbackSessionDir;
             activeFallbackSessionDir = null;
         }
+        OffloadBackgroundCleanup(oldFile: disposeFile, oldDir1: cleanFallback);
         MediaArtworkMetadata oldMeta = currentMediaMeta;
         currentMediaMeta = null;
         currentMediaUri = null;

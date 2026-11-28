@@ -6451,16 +6451,19 @@ def _py_stage7_ui_ai_org_motion_stability_contracts() -> None:
     for tok in ("TryLoadBestForSourceTrack", "bool forceReextract = false", "AiCacheReextractCurrentBtn", "OpenAiSettingsBtn", "JumpToSettingsCategory(2)"):
         assert tok in wf_src, f"Q2/Q4 failed: missing {tok} in MainActivity.NeuralWorkflows.cs"
 
-    # Q3: OneUiMotionBlur helper intact + W51.4 GPU hardware-layer transitions + clear on end/cancel + 1:1 album framing + NowPlaying overlay stack
+    # Q3: OneUiMotionBlur helper intact + W61.5 zero-FBO full-screen transitions + clear on end/cancel + 1:1 album framing + NowPlaying overlay stack
     theme_src = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Theme" / "OneUiTheme.cs").read_text(encoding="utf-8")
     for tok in ("class OneUiMotionBlur", "ComputeHorizontalBlurRadiusPx", "ComputeBlendedBlurRadiiPx", "ComputeTransitionOpticalDepth", "CreateBlurEffect(clampedX, clampedY", "SetRenderEffect(null)", "EnableHardwareLayer"):
         assert tok in theme_src, f"Q3 failed: missing {tok} in OneUiTheme.cs"
     nav_src = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.Navigation.cs").read_text(encoding="utf-8")
-    for tok in ("OneUiMotionBlur.EnableHardwareLayer", "OneUiMotionBlur.ClearHardwareLayer", "OneUiMotionBlur.ClearMotionBlur"):
-        assert tok in nav_src, f"Q3/W51.4 failed: missing {tok} in MainActivity.Navigation.cs"
-    np_src = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.PlayerMusic.NowPlaying.cs").read_text(encoding="utf-8") + "\n" + (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.NowPlayingSheet.cs").read_text(encoding="utf-8")
-    for tok in ("OneUiMotionBlur.EnableHardwareLayer", "OneUiMotionBlur.ClearMotionBlur", "HideSoftInputFromWindow"):
-        assert tok in np_src, f"Q3/W51.4 failed: missing {tok} in NowPlaying.cs"
+    for tok in ("OneUiMotionBlur.ClearHardwareLayer", "OneUiMotionBlur.ClearMotionBlur"):
+        assert tok in nav_src, f"Q3/W61.5 failed: missing {tok} in MainActivity.Navigation.cs"
+    assert "OneUiMotionBlur.EnableHardwareLayer(" not in nav_src, "W61.5 regression: full-screen tab containers must NEVER call EnableHardwareLayer (18 MB dmabuf FBO stall)"
+    np_sheet_src = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.NowPlayingSheet.cs").read_text(encoding="utf-8")
+    np_src = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.PlayerMusic.NowPlaying.cs").read_text(encoding="utf-8") + "\n" + np_sheet_src
+    for tok in ("OneUiMotionBlur.ClearHardwareLayer", "OneUiMotionBlur.ClearMotionBlur", "HideSoftInputFromWindow"):
+        assert tok in np_src, f"Q3/W61.5 failed: missing {tok} in NowPlaying.cs"
+    assert "OneUiMotionBlur.EnableHardwareLayer(" not in np_sheet_src, "W61.5 regression: full-screen nowPlayingSheetHost must NEVER call EnableHardwareLayer"
     lib_views = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.PlayerMusic.LibraryViews.cs").read_text(encoding="utf-8")
     pm_core = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.PlayerMusic.Core.cs").read_text(encoding="utf-8")
     assert "FillWidthSquare = true" in lib_views, "Q3 failed: album tile FillWidthSquare = true missing in LibraryViews.cs"
@@ -7217,6 +7220,85 @@ def _py_stage21_qa_v3_chaos_headroom_scarlett_contracts() -> None:
     assert sc_mod.run_self_test() == 0, "W60.2 scarlett_loopback_delta self-test failed"
 
 
+def _py_stage22_w61_5_zero_fbo_120hz_offui_modal_xrun_contracts() -> None:
+    """W61.5 (v2.9.108): Verify zero-FBO 120Hz transitions, TriangleStrip WaveSeekBar, pre-decode stop/off-UI cleanup, MaxHeightScrollView, and XRun/Pause guards."""
+    # 1. XRun double-count fix (LastAudioTrackUnderrunCount returns 0 on native Path A/B)
+    ao_tt = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Audio" / "AndroidAudioOutput.TransportAndTelemetry.cs").read_text(encoding="utf-8")
+    m_xrun = re.search(r"public\s+int\s+LastAudioTrackUnderrunCount\s*\{[\s\S]*?\n    \}", ao_tt)
+    assert m_xrun and "if (activeBackend != ActiveProAudioBackendKind.LegacyAudioTrack)" in m_xrun.group(0), (
+        "W61.5: LastAudioTrackUnderrunCount must return 0 immediately when native Path A/B is active"
+    )
+
+    # 2. Pause() vs PumpNativeFullDuplexIteration WritePlayback=-1 race guard
+    ao_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Audio" / "AndroidAudioOutput.cs").read_text(encoding="utf-8")
+    assert "volatile bool nativePauseRequested;" in ao_cs, "W61.5: AndroidAudioOutput must declare volatile bool nativePauseRequested"
+    assert "nativePauseRequested = true;" in ao_cs and "nativePauseRequested = false;" in ao_cs, (
+        "W61.5: AndroidAudioOutput must toggle nativePauseRequested on Pause()/Start()/resume"
+    )
+    assert "trackRebuildRequested || !running || nativePauseRequested || (!engine.IsPlaying && !engine.IsLiveMonitoringOrCalibrating)" in ao_cs, (
+        "W61.5: PumpNativeFullDuplexIteration must guard written < 0 against intentional pause"
+    )
+
+    # 3. Deterministic Pass-#1 MaxHeightScrollView in OneUiModalDialog
+    comp_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Views" / "OneUiComponents.cs").read_text(encoding="utf-8")
+    assert "sealed class MaxHeightScrollView" in comp_cs and "new MaxHeightScrollView(ctx, maxBodyH)" in comp_cs, (
+        "W61.5: OneUiModalDialog must clamp ScrollView height in OnMeasure via MaxHeightScrollView"
+    )
+    assert "scroll.Post(() =>" not in comp_cs, "W61.5: deferred scroll.Post height cap must be removed"
+
+    # 4. Direct GPU TriangleStrip DrawVertices in OneUiWaveMediaSeekBar
+    wave_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Views" / "OneUiWaveMediaSeekBar.cs").read_text(encoding="utf-8")
+    assert "Canvas.VertexMode.TriangleStrip" in wave_cs and "canvas.DrawVertices(" in wave_cs, (
+        "W61.5: OneUiWaveMediaSeekBar must render ribbons via Canvas.DrawVertices(TriangleStrip)"
+    )
+    assert "QuadTo(" not in wave_cs and "wavePath" not in wave_cs, (
+        "W61.5: OneUiWaveMediaSeekBar must not construct concave Bezier wavePath at 120 Hz"
+    )
+
+    # 5. Zero-FBO 120 Hz Navigation + Opaque NowPlayingSheet + Occluded Backdrop Hide + Lower Artwork Elevation
+    nav_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.Navigation.cs").read_text(encoding="utf-8")
+    assert "OneUiMotionBlur.EnableHardwareLayer(" not in nav_cs, "W61.5: Navigation must not promote full-screen tabs to Hardware layers"
+    assert "miniPlayerBarHost.IsSuspendedForTransition = true;" in nav_cs, "W61.5: Navigation must suspend miniPlayerBarHost frosted blur during tab switch"
+    np_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.NowPlayingSheet.cs").read_text(encoding="utf-8")
+    assert "OneUiMotionBlur.EnableHardwareLayer(" not in np_cs, "W61.5: NowPlayingSheet must not promote 1440x3120 host to Hardware layer"
+    assert "Color.Argb(255, ColBg.R, ColBg.G, ColBg.B)" in np_cs, "W61.5: nowPlayingSheetHost must use opaque alpha=255 background"
+    assert "SetBackgroundShellHiddenForNowPlaying(true);" in np_cs and "SetBackgroundShellHiddenForNowPlaying(false);" in np_cs, (
+        "W61.5: NowPlayingSheet must hide occluded backdropView/rootLayoutHost while open and restore on close/drag"
+    )
+    audit_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.SelfAudit.cs").read_text(encoding="utf-8")
+    assert audit_cs.count("SetBackgroundShellHiddenForNowPlaying(false);") >= 2, (
+        "W61.5: SelfAudit force-close paths must restore background shell visibility"
+    )
+    core_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.PlayerMusic.Core.cs").read_text(encoding="utf-8")
+    assert "playing ? 6f : 3f" in core_cs and "playing ? 18f : 7f" not in core_cs, (
+        "W61.5: RoundedArtworkView must use <=6dp elevation to avoid 68px shadow-map GPU stall"
+    )
+
+    # 6. Pre-decode StopPlayback, Off-UI Disk Cleanup, Empty-Cache Short-Circuit, Debounced Online Enrich, & Coalesced Settings Refresh
+    ml_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.MediaLoader.cs").read_text(encoding="utf-8")
+    assert "void OffloadBackgroundCleanup(" in ml_cs, "W61.5: MediaLoader must offload disk cleanup & superseded disposals via OffloadBackgroundCleanup"
+    m_open_local = re.search(r"OpenLocalPathWithFallbackTaskAsync\([\s\S]*?_ = Task\.Run\(", ml_cs)
+    assert m_open_local and "StopPlayback();" in m_open_local.group(0), (
+        "W61.5: OpenLocalPathWithFallbackTaskAsync must call StopPlayback() before Task.Run decode allocations"
+    )
+    m_load_uri = re.search(r"void LoadUriAsync\([\s\S]*?Task\.Run\(", ml_cs)
+    assert m_load_uri and "StopPlayback();" in m_load_uri.group(0), (
+        "W61.5: LoadUriAsync must call StopPlayback() before Task.Run decode allocations"
+    )
+    nw_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.NeuralWorkflows.cs").read_text(encoding="utf-8")
+    assert "Directory.EnumerateFiles(diskCache.CacheDirectoryPath, \"*.ntc\").Any()" in nw_cs, (
+        "W61.5: TryAutoBindCachedNeuralStemsAsync must short-circuit before Task.Run when neural_tracks cache is empty"
+    )
+    pm_mod = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.PlayerMusic.Modals.cs").read_text(encoding="utf-8")
+    assert "onlineEnrichCts" in pm_mod and "Task.Delay(1500, ct)" in pm_mod, (
+        "W61.5: StartBackgroundOnlineEnrichment must cancel superseded CTS and debounce 1500ms"
+    )
+    lb_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.LiveBridge.cs").read_text(encoding="utf-8")
+    assert "NotifyUiDomainChanged(UiStateDomain.All, immediate: false);" in lb_cs, (
+        "W61.5: ApplySettingsChangedAsync must coalesce UI domain refresh instead of blocking UI thread 39 ms"
+    )
+
+
 PYTHON_CHECKS = [
     ("PY_StudioExportLifecycle_StreamingExportSink_FlacVsLgsr", _py_studio_export_lifecycle_check),
     ("PY_SpatialChoreo_SpatialGovernor_CntcAndMoodDigest", _py_spatial_choreo_cntc_and_mood_check),
@@ -7241,6 +7323,7 @@ PYTHON_CHECKS = [
     ("PY_T19_V29102_Bugs_And_Epoch5_Contracts", _py_stage19_v29102_bugs_and_epoch5_contracts),
     ("PY_T20_TrackB_LiveQaRemediation_Contracts", _py_stage20_trackb_live_qa_remediation_contracts),
     ("PY_T21_W59_W60_QaV3_Chaos_Headroom_Scarlett_Contracts", _py_stage21_qa_v3_chaos_headroom_scarlett_contracts),
+    ("PY_T22_W61_5_ZeroFbo120Hz_OffUiCleanup_ModalCap_XRunPause_Contracts", _py_stage22_w61_5_zero_fbo_120hz_offui_modal_xrun_contracts),
 ]
 
 

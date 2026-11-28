@@ -317,6 +317,7 @@ public partial class MainActivity {
                     float dx = e.RawX - downRawX;
                     if (!draggingDown && dy > slop && MathF.Abs(dy) > MathF.Abs(dx) * 1.15f) {
                         draggingDown = true;
+                        owner.SetBackgroundShellHiddenForNowPlaying(false);
                         v.Parent?.RequestDisallowInterceptTouchEvent(true);
                     }
                     if (draggingDown) {
@@ -342,13 +343,27 @@ public partial class MainActivity {
                             .Alpha(1f)
                             .SetDuration(OneUiTheme.SecQsDetailOpenMs)
                             .SetInterpolator(new Android.Views.Animations.PathInterpolator(0.22f, 1f, 0.36f, 1f))
+                            .WithEndAction(new Java.Lang.Runnable(() => {
+                                if (!owner.uiDestroyed && owner.isNowPlayingSheetOpen) {
+                                    owner.SetBackgroundShellHiddenForNowPlaying(true);
+                                }
+                            }))
                             .Start();
                     }
                     return true;
                 }
                 case MotionEventActions.Cancel:
                     draggingDown = false;
-                    sheetRoot.Animate().TranslationY(0f).Alpha(1f).SetDuration(180).Start();
+                    sheetRoot.Animate()
+                        .TranslationY(0f)
+                        .Alpha(1f)
+                        .SetDuration(180)
+                        .WithEndAction(new Java.Lang.Runnable(() => {
+                            if (!owner.uiDestroyed && owner.isNowPlayingSheetOpen) {
+                                owner.SetBackgroundShellHiddenForNowPlaying(true);
+                            }
+                        }))
+                        .Start();
                     return true;
             }
             return false;
@@ -365,7 +380,7 @@ public partial class MainActivity {
             Clickable = true,
             Focusable = true
         };
-        nowPlayingSheetHost.SetBackgroundColor(Color.Argb(248, ColBg.R, ColBg.G, ColBg.B));
+        nowPlayingSheetHost.SetBackgroundColor(Color.Argb(255, ColBg.R, ColBg.G, ColBg.B));
 
         // Top One UI 9 swipe-down grabber handle (physics dismiss gesture)
         FrameLayout grabberHost = new(this);
@@ -481,6 +496,16 @@ public partial class MainActivity {
         return nowPlayingSheetHost;
     }
 
+    void SetBackgroundShellHiddenForNowPlaying(bool hidden) {
+        ViewStates vis = hidden ? ViewStates.Invisible : ViewStates.Visible;
+        if (backdropView != null && backdropView.Visibility != vis) {
+            backdropView.Visibility = vis;
+        }
+        if (rootLayoutHost != null && rootLayoutHost.Visibility != vis) {
+            rootLayoutHost.Visibility = vis;
+        }
+    }
+
     void OpenNowPlayingSheet(int subViewIndex = 0) {
         if (uiDestroyed || nowPlayingSheetHost == null) {
             return;
@@ -507,7 +532,7 @@ public partial class MainActivity {
         if (!wasOpen) {
             int myGen = ++nowPlayingSheetAnimGen;
             nowPlayingSheetHost.Animate()?.Cancel();
-            OneUiMotionBlur.EnableHardwareLayer(nowPlayingSheetHost);
+            OneUiMotionBlur.ClearHardwareLayer(nowPlayingSheetHost);
             nowPlayingSheetHost.Visibility = ViewStates.Visible;
             nowPlayingSheetHost.Alpha = 0f;
             nowPlayingSheetHost.TranslationY = Dp(48);
@@ -520,6 +545,10 @@ public partial class MainActivity {
                     if (uiDestroyed || myGen != nowPlayingSheetAnimGen) return;
                     OneUiMotionBlur.ClearMotionBlur(nowPlayingSheetHost);
                     OneUiMotionBlur.ClearHardwareLayer(nowPlayingSheetHost);
+                    if (isNowPlayingSheetOpen) {
+                        // Hide fully occluded 1440x3120 radial-gradient backdrop & main shell while opaque sheet covers screen
+                        SetBackgroundShellHiddenForNowPlaying(true);
+                    }
                     if (activeNowPlayingSubView != 2) {
                         UpdatePlayTabSpacingForViewport(force: true);
                     }
@@ -534,6 +563,7 @@ public partial class MainActivity {
         if (uiDestroyed || nowPlayingSheetHost == null) {
             return;
         }
+        SetBackgroundShellHiddenForNowPlaying(false);
         if (!isNowPlayingSheetOpen) {
             isLibrarySectionOpen = true;
             return;
@@ -543,7 +573,7 @@ public partial class MainActivity {
         musicVideoStage?.PauseVideoDecoderOnly();
 
         int myGen = ++nowPlayingSheetAnimGen;
-        OneUiMotionBlur.EnableHardwareLayer(nowPlayingSheetHost);
+        OneUiMotionBlur.ClearHardwareLayer(nowPlayingSheetHost);
         nowPlayingSheetHost.Animate()?.Cancel();
         nowPlayingSheetHost.Animate()
             .Alpha(0f)
@@ -553,7 +583,7 @@ public partial class MainActivity {
             .WithEndAction(new Java.Lang.Runnable(() => {
                 if (uiDestroyed || myGen != nowPlayingSheetAnimGen) return;
                 OneUiMotionBlur.ClearMotionBlur(nowPlayingSheetHost);
-                    OneUiMotionBlur.ClearHardwareLayer(nowPlayingSheetHost);
+                OneUiMotionBlur.ClearHardwareLayer(nowPlayingSheetHost);
                 nowPlayingSheetHost.Visibility = ViewStates.Gone;
                 nowPlayingSheetHost.TranslationY = 0f;
                 nowPlayingSheetHost.Alpha = 1f;
