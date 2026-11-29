@@ -7616,7 +7616,11 @@ def _py_stage9_w51_vocal_cache_ux_loudness_volume_contracts() -> None:
     # W51.6: Next-track loudness pre-scan & sample-0 priming
     tag_src = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Services" / "AudioTagReader.cs").read_text(encoding="utf-8")
     assert "TryParseLoudnessTagToLufs" in tag_src and "TrackIntegratedLufs" in tag_src, "W51.6 missing tag loudness parser"
-    qa_src = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Services" / "AudioQualityAnalyzer.cs").read_text(encoding="utf-8")
+    qa_src = (
+        (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Services" / "AudioQualityAnalyzer.cs").read_text(encoding="utf-8")
+        + "\n"
+        + (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Services" / "AudioQualityAnalyzer.Loudness.cs").read_text(encoding="utf-8")
+    )
     assert "PreScanTrackIntegratedLufsAsync" in qa_src and "track_loudness_lufs_v1.json" in qa_src, "W51.6 missing loudness pre-scanner/cache"
     assert "ScheduleNextTrackLoudnessPreScan" in loader_v42_src and "PrimeTrackLoudnessLufs" in loader_v42_src, "W51.6 missing next-track pre-scan wiring"
 
@@ -8482,9 +8486,13 @@ def _py_stage27_w63_vocal_stability_loudness_cache_backdrop_morph_contracts() ->
     bs_cs = (REPO_ROOT / "CavernSamples" / "Reusable" / "Cavernize.Logic" / "Spatial" / "Adapters" / "Bs1770LoudnessPostProcessingStage.cs").read_text(encoding="utf-8")
     for tok in ("MaxBoostDb = 18f;", "AnalyzedSeconds", "hasReliablePrimedRefinement", "1.8f"):
         assert tok in bs_cs, f"W63.2 missing {tok} in Bs1770LoudnessPostProcessingStage.cs"
-    aq_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Services" / "AudioQualityAnalyzer.cs").read_text(encoding="utf-8")
+    aq_cs = (
+        (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Services" / "AudioQualityAnalyzer.cs").read_text(encoding="utf-8")
+        + "\n"
+        + (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Services" / "AudioQualityAnalyzer.Loudness.cs").read_text(encoding="utf-8")
+    )
     for tok in ("track_loudness_lufs_v2.json", "LegacyLoudnessCacheFileName", "SupportsFfmpegDolbyDrcScale(", "-drc_scale", "[0.18, 0.48, 0.74]", "InvSqrt2"):
-        assert tok in aq_cs, f"W63.2 missing {tok} in AudioQualityAnalyzer.cs"
+        assert tok in aq_cs, f"W63.2 missing {tok} in AudioQualityAnalyzer*.cs"
     ml_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.MediaLoader.cs").read_text(encoding="utf-8")
     assert "AnalyzedSeconds < 18.0" in ml_cs, "W63.2 missing >=18s live cache-write guard in MainActivity.MediaLoader.cs"
 
