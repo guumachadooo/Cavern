@@ -24,6 +24,7 @@ public sealed class Bs1770LoudnessPostProcessingStage : IPostProcessingStage {
     float activeDialnormLufs = float.NaN;
     float primedTrackLufs = float.NaN;
     bool hasPrimedTrackLoudness;
+    long analyzedFrames;
 
     /// <inheritdoc/>
     public string StageId => "bs1770-loudness-meter";
@@ -99,6 +100,7 @@ public sealed class Bs1770LoudnessPostProcessingStage : IPostProcessingStage {
     public void Configure(int sampleRate, int channels) {
         this.sampleRate = sampleRate >= 8000 ? sampleRate : Listener.DefaultSampleRate;
         meter.Configure(this.sampleRate, channels);
+        analyzedFrames = 0;
         if (hasPrimedTrackLoudness && mode != LoudnessNormalizationMode.Off) {
             PrimeInitialTrackLoudnessLufs(primedTrackLufs);
         } else {
@@ -125,6 +127,7 @@ public sealed class Bs1770LoudnessPostProcessingStage : IPostProcessingStage {
 
         // 1. Always analyze raw pre-normalization loudness & True Peak via ITU-R BS.1770-5
         meter.AnalyzeInterleaved(buffer, offset, frameCount, channels);
+        analyzedFrames += frameCount;
         LoudnessAnalysisSnapshot snap = meter.Snapshot;
 
         float dialnorm = context != null ? context.Metadata.DialnormLufs : float.NaN;
@@ -137,11 +140,11 @@ public sealed class Bs1770LoudnessPostProcessingStage : IPostProcessingStage {
             appliedGainDb = 0f;
         } else {
             bool fastDownwardGuard = false;
-            float targetGainDb = ComputeTargetGainDb(snap, dialnorm, hasValidDialnorm);
+            float targetGainDb = ComputeTargetGainDb(snap, dialnorm, hasValidDialnorm, sr);
 
-            // W51.6 Cold-start downward-only safety guard:
+            // W51.6 / W62.6 Cold-start downward-only safety guard:
             // When an unprimed, untagged loud track (e.g. -7 LUFS FLAC under -18 LUFS target) starts before the
-            // 400 ms BS.1770 momentary window fills, attenuate downward immediately (~12 ms attack) — NEVER boost cold!
+            // 400 ms BS.1770 momentary window fills, attenuate downward immediately on sample 0 — NEVER boost cold!
             if (float.IsNaN(targetGainDb) && !hasPrimedTrackLoudness && !hasValidDialnorm && float.IsNaN(snap.IntegratedLufs)) {
                 float targetLufs = ResolveTargetLufs(mode);
                 if (!float.IsNaN(targetLufs)) {
@@ -163,6 +166,11 @@ public sealed class Bs1770LoudnessPostProcessingStage : IPostProcessingStage {
 
             if (!float.IsNaN(targetGainDb)) {
                 float targetLinear = MathF.Pow(10f, targetGainDb * 0.05f);
+                // W62.6: On the very first cold unprimed loud block before Momentary fills, snap downward immediately
+                // so uncached loud FLAC tracks never emit a 12 ms loud burst on track switch (never boosts).
+                if (fastDownwardGuard && float.IsNaN(snap.MomentaryLufs) && targetLinear < smoothedGainLinear) {
+                    smoothedGainLinear = targetLinear;
+                }
                 // Fast ~12 ms downward-only protection on cold start; gentle 400 ms slew during steady playback
                 bool isCuttingCold = fastDownwardGuard || (float.IsNaN(snap.IntegratedLufs) && !hasPrimedTrackLoudness && targetLinear < smoothedGainLinear);
                 float tauSec = isCuttingCold ? 0.012f : 0.40f;
@@ -206,6 +214,7 @@ public sealed class Bs1770LoudnessPostProcessingStage : IPostProcessingStage {
     /// <inheritdoc/>
     public void Reset() {
         meter.Reset();
+        analyzedFrames = 0;
         primedTrackLufs = float.NaN;
         hasPrimedTrackLoudness = false;
         smoothedGainLinear = 1f;
@@ -234,7 +243,7 @@ public sealed class Bs1770LoudnessPostProcessingStage : IPostProcessingStage {
         _ => float.NaN
     };
 
-    float ComputeTargetGainDb(in LoudnessAnalysisSnapshot snap, float dialnorm, bool hasValidDialnorm) {
+    float ComputeTargetGainDb(in LoudnessAnalysisSnapshot snap, float dialnorm, bool hasValidDialnorm, int sr) {
         // ATSC A/52 Dolby Dialnorm mode:
         // On Dolby bitstreams, -31 dBFS is the zero-attenuation reference (e.g., dialnorm -27 => -4 dB, -31 => 0 dB).
         if (mode == LoudnessNormalizationMode.DolbyDialnorm && hasValidDialnorm) {
@@ -246,14 +255,34 @@ public sealed class Bs1770LoudnessPostProcessingStage : IPostProcessingStage {
             return 0f;
         }
 
-        // Static bitstream Dialnorm anchor preserves 100% macro-dynamics when requested
+        bool hasReliableIntegrated = !float.IsNaN(snap.IntegratedLufs) &&
+            snap.IntegratedLufs > -38f &&
+            analyzedFrames >= (long)Math.Max(8000, sr) * 3 / 2; // >= 1.5 s gated integration avoids quiet-intro pumping
+
+        // W62.6: In target-LUFS modes (-23 / -18 / -14), Dolby Atmos bitstreams frequently declare nominal dialnorm
+        // (e.g., -18 or default -31) while binaural HRTF rendering outputs 4-7 dB quieter than stereo FLAC.
+        // Anchor to real measured/primed LUFS whenever it diverges > 1.5 dB from nominal dialnorm so Atmos == FLAC!
         if (respectDolbyDialnorm && hasValidDialnorm) {
+            if (hasReliableIntegrated && MathF.Abs(snap.IntegratedLufs - dialnorm) > 1.5f) {
+                return Math.Clamp(targetLufs - snap.IntegratedLufs, MaxCutDb, MaxBoostDb);
+            }
+            if (hasPrimedTrackLoudness && float.IsFinite(primedTrackLufs) && MathF.Abs(primedTrackLufs - dialnorm) > 1.5f) {
+                return Math.Clamp(targetLufs - primedTrackLufs, MaxCutDb, MaxBoostDb);
+            }
             return Math.Clamp(targetLufs - dialnorm, MaxCutDb, MaxBoostDb);
         }
 
         // Static pre-scanned / ReplayGain / R128 track loudness anchor:
         // Keeps the ENTIRE track dynamic range intact (zero intro-to-chorus pumping!) just like Dialnorm/ReplayGain.
+        // If actual rendered binaural output diverges > 1.5 dB from an offline downmix pre-scan, smoothly refine.
         if (hasPrimedTrackLoudness && float.IsFinite(primedTrackLufs)) {
+            if (hasReliableIntegrated && MathF.Abs(snap.IntegratedLufs - primedTrackLufs) > 1.5f) {
+                float refinedGain = Math.Clamp(targetLufs - snap.IntegratedLufs, MaxCutDb, MaxBoostDb);
+                float primedGain = Math.Clamp(targetLufs - primedTrackLufs, MaxCutDb, MaxBoostDb);
+                // Allow immediate downward protection; cap upward refinement to +6 dB until 8 s have integrated
+                float maxUp = analyzedFrames >= (long)Math.Max(8000, sr) * 8 ? MaxBoostDb : primedGain + 6f;
+                return Math.Clamp(refinedGain, MaxCutDb, MathF.Min(MaxBoostDb, maxUp));
+            }
             return Math.Clamp(targetLufs - primedTrackLufs, MaxCutDb, MaxBoostDb);
         }
 

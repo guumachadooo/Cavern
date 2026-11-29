@@ -5982,6 +5982,208 @@ RunTest("T70_W62_5_HotSwap_C0ContinuousLiveEdgeCrossfade", () => {
     }
 });
 
+// ---------- Test 71: W62.6 HotSwap 32ms True Forward-Continuation Mini-Fade ----------
+RunTest("T71_W62_6_HotSwap_32msForwardCrossfade_SmoothNoHardCut", () => {
+    string wavTone = Path.Combine(Path.GetTempPath(), $"cavern_w62_6_tone_{Guid.NewGuid():N}.wav");
+    string wavSilent = Path.Combine(Path.GetTempPath(), $"cavern_w62_6_sil_{Guid.NewGuid():N}.wav");
+    try {
+        const int sr = 48000;
+        const int frames = sr * 2;
+        byte[] BuildWav(bool tone) {
+            byte[] wav = new byte[44 + frames * 4];
+            Encoding.ASCII.GetBytes("RIFF").CopyTo(wav, 0);
+            BinaryPrimitives.WriteInt32LittleEndian(wav.AsSpan(4, 4), wav.Length - 8);
+            Encoding.ASCII.GetBytes("WAVEfmt ").CopyTo(wav, 8);
+            BinaryPrimitives.WriteInt32LittleEndian(wav.AsSpan(16, 4), 16);
+            BinaryPrimitives.WriteInt16LittleEndian(wav.AsSpan(20, 2), 1);
+            BinaryPrimitives.WriteInt16LittleEndian(wav.AsSpan(22, 2), 2);
+            BinaryPrimitives.WriteInt32LittleEndian(wav.AsSpan(24, 4), sr);
+            BinaryPrimitives.WriteInt32LittleEndian(wav.AsSpan(28, 4), sr * 4);
+            BinaryPrimitives.WriteInt16LittleEndian(wav.AsSpan(32, 2), 4);
+            BinaryPrimitives.WriteInt16LittleEndian(wav.AsSpan(34, 2), 16);
+            Encoding.ASCII.GetBytes("data").CopyTo(wav, 36);
+            BinaryPrimitives.WriteInt32LittleEndian(wav.AsSpan(40, 4), frames * 4);
+            if (tone) {
+                for (int i = 0; i < frames; i++) {
+                    short s = (short)(Math.Sin(2.0 * Math.PI * 440.0 * i / sr) * 16000.0);
+                    BinaryPrimitives.WriteInt16LittleEndian(wav.AsSpan(44 + i * 4, 2), s);
+                    BinaryPrimitives.WriteInt16LittleEndian(wav.AsSpan(44 + i * 4 + 2, 2), s);
+                }
+            }
+            return wav;
+        }
+        File.WriteAllBytes(wavTone, BuildWav(true));
+        File.WriteAllBytes(wavSilent, BuildWav(false));
+
+        using AudioFile afTone = new(wavTone);
+        using AudioFile afSilent = new(wavSilent);
+        using RealtimePlayerEngine engine = new();
+        engine.Load(afTone.Tracks[0], new UpmixingSettings(false), new RenderingSettings());
+        engine.IsPlaying = true;
+        float[] blk = new float[512];
+        for (int b = 0; b < 8; b++) {
+            Assert(engine.RenderNextInterleavedBlock(blk, 256) == 256, "Pre-swap render failed");
+        }
+        float lastL = blk[510];
+        float lastR = blk[511];
+
+        engine.HotSwapTrackSeamless(
+            afSilent.Tracks[0], engine.CurrentSeconds, new UpmixingSettings(false), new RenderingSettings(),
+            useLiveCursor: true);
+
+        float[] post = new float[2048 * 2];
+        for (int b = 0; b < 8; b++) {
+            Assert(engine.RenderNextInterleavedBlock(blk, 256) == 256, "Post-swap render failed");
+            Array.Copy(blk, 0, post, b * 512, 512);
+        }
+        // 1. Sample-0 C0 continuity preserved
+        Assert(MathF.Abs(post[0] - lastL) < 1e-4f && MathF.Abs(post[1] - lastR) < 1e-4f,
+            $"Sample-0 C0 continuity failed: |dL|={MathF.Abs(post[0] - lastL):E3}");
+        // 2. True 32ms forward continuation sustained across mid-fade [256..768] (5.3..16 ms)
+        double midSq = 0;
+        for (int f = 256; f < 768; f++) midSq += post[f * 2] * post[f * 2];
+        float midRms = MathF.Sqrt((float)(midSq / 512.0));
+        Assert(midRms > 0.10f, $"32ms forward crossfade decayed too early (hard cut): midRms={midRms:0.0000}");
+        // 3. Cleanly faded to silence after 32ms (frames 1536..2048)
+        double endSq = 0;
+        for (int f = 1536; f < 2048; f++) endSq += post[f * 2] * post[f * 2];
+        float endRms = MathF.Sqrt((float)(endSq / 512.0));
+        Assert(endRms < 0.01f, $"32ms forward crossfade did not complete by 1536 frames: endRms={endRms:0.0000}");
+    } finally {
+        try { if (File.Exists(wavTone)) File.Delete(wavTone); } catch { }
+        try { if (File.Exists(wavSilent)) File.Delete(wavSilent); } catch { }
+    }
+});
+
+// ---------- Test 72: W62.6 BS.1770 Atmos/FLAC Loudness Parity, Atomic Reset & Dialnorm Divergence ----------
+RunTest("T72_W62_6_Bs1770_AtmosFlacLoudnessParity_ResetAndDialnormDivergence", () => {
+    const int sr = 48000;
+
+    // 1. Cold-start unprimed loud FLAC snaps downward immediately on sample 0 (zero 12 ms burst!)
+    Bs1770LoudnessPostProcessingStage coldStage = new();
+    coldStage.Configure(sr, 2);
+    coldStage.ApplyParameters(LoudnessNormalizationMode.AtmosMusicMinus18, respectDialnorm: true);
+    float[] loudBlk = new float[256 * 2];
+    for (int i = 0; i < 256; i++) {
+        float s = 0.85f * MathF.Sin(2f * MathF.PI * 1000f * i / sr);
+        loudBlk[i * 2] = s;
+        loudBlk[i * 2 + 1] = s;
+    }
+    coldStage.ProcessInterleaved(loudBlk, 0, 256, 2, null);
+    double first64Sq = 0;
+    for (int i = 0; i < 64; i++) first64Sq += loudBlk[i * 2] * loudBlk[i * 2];
+    double first64Db = 20.0 * Math.Log10(Math.Max(1e-9, Math.Sqrt(first64Sq / 64.0) / (0.85 / Math.Sqrt(2.0))));
+    Assert(first64Db < -6.0, $"Cold-start sample-0 downward snap failed on loud FLAC (got {first64Db:F2} dB)");
+
+    // 2. Target-LUFS mode overrides inaccurate Dolby Dialnorm (-18 nominal when real Atmos HRTF output is -24 LUFS)
+    Bs1770LoudnessPostProcessingStage atmosStage = new();
+    atmosStage.Configure(sr, 2);
+    atmosStage.ApplyParameters(LoudnessNormalizationMode.AtmosMusicMinus18, respectDialnorm: true);
+    SpatialSceneFrame atmosFrame = new();
+    SpatialProgramMetadata atmosMeta = SpatialProgramMetadata.CreateDefault();
+    atmosMeta.DialnormLufs = -18f;
+    float[] quietAtmos = new float[1024 * 2];
+    // 0.060 amplitude stereo 1 kHz sine => ~ -24.5 LUFS (6.5 dB quieter than nominal -18 dialnorm)
+    for (int b = 0; b < 150; b++) { // 3.20 seconds at 48 kHz
+        for (int i = 0; i < 1024; i++) {
+            float s = 0.060f * MathF.Sin(2f * MathF.PI * 1000f * (b * 1024 + i) / sr);
+            quietAtmos[i * 2] = s;
+            quietAtmos[i * 2 + 1] = s;
+        }
+        atmosFrame.BeginBlock(sr, 1024, b * 1024L, 0, new Vector3(4, 3, 4), 0, true, ListenerPose6DoF.Identity, atmosMeta, Array.Empty<SpatialSourceDescriptor>(), quietAtmos, 0, 2);
+        atmosStage.ProcessInterleaved(quietAtmos, 0, 1024, 2, atmosFrame);
+    }
+    Assert(atmosStage.AppliedGainDb > 5.5f,
+        $"Target-LUFS mode failed to compensate quiet Atmos HRTF output vs nominal -18 dialnorm (applied={atmosStage.AppliedGainDb:F2} dB)");
+
+    // 3. Dedicated DolbyDialnorm mode STILL strictly obeys ATSC A/52 (-31 - dialnorm)
+    Bs1770LoudnessPostProcessingStage dialnormMode = new();
+    dialnormMode.Configure(sr, 2);
+    dialnormMode.ApplyParameters(LoudnessNormalizationMode.DolbyDialnorm, respectDialnorm: true);
+    atmosMeta.DialnormLufs = -27f; // ATSC A/52 => -4.0 dB
+    for (int b = 0; b < 100; b++) {
+        for (int i = 0; i < 1024; i++) {
+            float s = 0.25f * MathF.Sin(2f * MathF.PI * 1000f * (b * 1024 + i) / sr);
+            quietAtmos[i * 2] = s;
+            quietAtmos[i * 2 + 1] = s;
+        }
+        atmosFrame.BeginBlock(sr, 1024, b * 1024L, 0, new Vector3(4, 3, 4), 0, true, ListenerPose6DoF.Identity, atmosMeta, Array.Empty<SpatialSourceDescriptor>(), quietAtmos, 0, 2);
+        dialnormMode.ProcessInterleaved(quietAtmos, 0, 1024, 2, atmosFrame);
+    }
+    Assert(MathF.Abs(dialnormMode.AppliedGainDb - (-4.0f)) <= 0.35f,
+        $"DolbyDialnorm mode broke ATSC A/52 (-31 - (-27) = -4 dB), got {dialnormMode.AppliedGainDb:F2} dB");
+});
+
+// ---------- Test 73: W62.6 LGSR Zero-Latency-Jump COLA Standby -> Active Handoff ----------
+RunTest("T73_W62_6_Lgsr_ZeroLatencyJumpStandbyToActiveHandoff", () => {
+    const int sr = 48000;
+    Cavern.Restoration.LgsrSpectralFusionEngine engine = new(sr, 2);
+    engine.Reset();
+    engine.IsEnabled = true;
+    engine.FusionStrength = 0.85f;
+    bool[] isLfe = [false, false];
+    float[] panRight = [-1f, 1f];
+
+    float SignalAt(int n) =>
+        0.30f * MathF.Sin(2f * MathF.PI * 440f * n / sr) +
+        0.18f * MathF.Sin(2f * MathF.PI * 2100f * n / sr) +
+        0.10f * MathF.Sin(2f * MathF.PI * 6500f * n / sr);
+
+    // 1. Run standby delay for 1152 samples (4.5 hops -> lands mid-hop at inFill = 128!)
+    int sampleCursor = 0;
+    int[] standbyChunks = [256, 256, 256, 256, 128];
+    foreach (int chunk in standbyChunks) {
+        float[] l = new float[chunk];
+        float[] r = new float[chunk];
+        for (int i = 0; i < chunk; i++) {
+            float s = SignalAt(sampleCursor + i);
+            l[i] = s;
+            r[i] = s;
+        }
+        engine.ProcessStandbyDelayInPlace([l, r], isLfe, 2, chunk);
+        if (sampleCursor >= 512) {
+            for (int i = 0; i < chunk; i++) {
+                float expected = SignalAt(sampleCursor + i - 512);
+                Assert(MathF.Abs(l[i] - expected) < 1e-6f, $"Standby delay mismatch at n={sampleCursor + i}");
+            }
+        }
+        sampleCursor += chunk;
+    }
+    Assert(engine.IsStandbyPrimed, "Standby delay must report IsStandbyPrimed after >=2 hops");
+
+    // 2. Promote mid-hop from standby -> active WOLA without resetting buffers!
+    engine.TransitionFromStandbyToActive();
+
+    // 3. Verify bit-exact continuity (<1e-4) across the handoff AND first 2 active WOLA hops!
+    float maxHandoffErr = 0f;
+    for (int b = 0; b < 6; b++) {
+        const int blk = 128;
+        float[] l = new float[blk];
+        float[] r = new float[blk];
+        float[] refL = new float[blk];
+        float[] refR = new float[blk];
+        for (int i = 0; i < blk; i++) {
+            float s = SignalAt(sampleCursor + i);
+            l[i] = s;
+            r[i] = s;
+            refL[i] = s;
+            refR[i] = s;
+        }
+        engine.ProcessPreHrtfBusInPlace([l, r], isLfe, panRight, 2, blk, refL, refR, 0.95f);
+        // First 512 samples post-transition (blocks 0..3) are unity-gain COLA handoff -> must match x(t-512) to <1e-4!
+        if (b < 4) {
+            for (int i = 0; i < blk; i++) {
+                float expected = SignalAt(sampleCursor + i - 512);
+                float err = MathF.Abs(l[i] - expected);
+                if (err > maxHandoffErr) maxHandoffErr = err;
+            }
+        }
+        sampleCursor += blk;
+    }
+    Assert(maxHandoffErr < 1e-4f,
+        $"W62.6 COLA Standby->Active LGSR handoff had discontinuity err={maxHandoffErr:E3} (expected <1e-4)");
+});
+
 if (!string.IsNullOrEmpty(testFilter) && passed == 0) {
     Console.WriteLine($"NO_CS_TESTS_MATCHED filter='{testFilter}'");
     return 0;
@@ -8028,6 +8230,43 @@ def _py_stage25_w62_5_sync_lgsr_startup_variant_contracts() -> None:
         assert tok in ao_cs, f"W62.5 missing {tok} in AndroidAudioOutput.cs"
 
 
+def _py_stage26_w62_6_forward_xfade_loudness_twincache_library_contracts() -> None:
+    # Fix #1: 32ms true forward-tail HotSwap crossfade
+    stream_cs = (REPO_ROOT / "CavernSamples" / "Reusable" / "Cavernize.Logic" / "Rendering" / "RealtimePlayerEngine.Streaming.cs").read_text(encoding="utf-8")
+    for tok in ("ArmForwardCrossfadeLocked(", "bs1770PostStage.Reset();", "float primedTrackLufs = float.NaN", "preboundLosslessTwin = null", "armLgsrStandbyDelay = false"):
+        assert tok in stream_cs, f"W62.6 missing {tok} in RealtimePlayerEngine.Streaming.cs"
+
+    # Fix #2: Atomic pre-swap loudness priming & sibling variant pre-scan
+    loader_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.MediaLoader.cs").read_text(encoding="utf-8")
+    for tok in ("primedTrackLufs: targetPrimedLufs", "preboundLosslessTwin: preboundTwin", "armLgsrStandbyDelay: armStandby", "siblingVariantPaths"):
+        assert tok in loader_cs, f"W62.6 missing {tok} in MainActivity.MediaLoader.cs"
+
+    # Fix #3: Persistent 2-entry session FLAC twin cache + COLA standby + SOH ArrayPool FLAC decode
+    nw_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.NeuralWorkflows.cs").read_text(encoding="utf-8")
+    for tok in ("sessionLosslessTwinCache", "RetainSessionLosslessTwin(", "TryGetSessionLosslessTwin(", "SetAwaitingTwinDiscovery("):
+        assert tok in nw_cs, f"W62.6 missing {tok} in MainActivity.NeuralWorkflows.cs"
+    twin_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Services" / "LosslessTwinDiscoveryService.cs").read_text(encoding="utf-8")
+    for tok in ("const int blockFrames = 16384;", "ArrayPool<float>.Shared.Rent(blockFrames)", "ArrayPool<float>.Shared.Return("):
+        assert tok in twin_cs, f"W62.6 missing SOH ArrayPool token '{tok}' in LosslessTwinDiscoveryService.cs"
+
+    # Fix #4, #5, #6: Library 120Hz fluidity (zero .WithLayer() on category slide, resumable tab cache, idle prewarm)
+    # & zero ConstantState.NewDrawable(Resources) density double-scaling
+    lib_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.PlayerMusic.Library.cs").read_text(encoding="utf-8")
+    assert "pendingLibraryCategorySlideDelayMs" in lib_cs and "libraryIdlePrewarmRunnable" in lib_cs, (
+        "W62.6 missing post-slide pump delay / idle prewarm cancellation in MainActivity.PlayerMusic.Library.cs"
+    )
+    slide_idx = lib_cs.find("libraryListHost.Animate()")
+    assert slide_idx > 0 and ".WithLayer()" not in lib_cs[slide_idx:slide_idx + 420], (
+        "W62.6 regression: .WithLayer() must not be present on libraryListHost.Animate() (causes HWUI FBO thrash)"
+    )
+    views_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.PlayerMusic.LibraryViews.cs").read_text(encoding="utf-8")
+    assert "NewDrawable(Resources)" not in views_cs.replace("// W62.6: NEVER use Drawable.ConstantState.NewDrawable(Resources)", "").replace("so NewDrawable(Resources)", ""), (
+        "W62.6 regression: ConstantState.NewDrawable(Resources) causes 3.75x pill corner/stroke double-scaling!"
+    )
+    for tok in ("public int RenderedCount;", "ScheduleLibraryIdlePrewarm(", "CreateRootLibraryTabCacheEntry("):
+        assert tok in views_cs, f"W62.6 missing {tok} in MainActivity.PlayerMusic.LibraryViews.cs"
+
+
 PYTHON_CHECKS = [
     ("PY_StudioExportLifecycle_StreamingExportSink_FlacVsLgsr", _py_studio_export_lifecycle_check),
     ("PY_SpatialChoreo_SpatialGovernor_CntcAndMoodDigest", _py_spatial_choreo_cntc_and_mood_check),
@@ -8056,6 +8295,7 @@ PYTHON_CHECKS = [
     ("PY_T23_W61_6_ZeroGcEac3_LgsrChunked_120HzUiGpu_Contracts", _py_stage23_w61_6_zero_gc_eac3_lgsr_120hz_contracts),
     ("PY_T24_W62_FlacAtmosSync_LgsrGlitch_LibraryStartup_Contracts", _py_stage24_w62_sync_lgsr_library_contracts),
     ("PY_T25_W62_5_SyncAlias_LgsrStartup_CrossfadeC0_VariantGuard_Contracts", _py_stage25_w62_5_sync_lgsr_startup_variant_contracts),
+    ("PY_T26_W62_6_ForwardXfade_Loudness_TwinCache_Library_Contracts", _py_stage26_w62_6_forward_xfade_loudness_twincache_library_contracts),
 ]
 
 

@@ -178,13 +178,15 @@ public partial class MainActivity {
                lower.Contains("atmos", StringComparison.Ordinal);
     }
 
-    void StartLosslessTwinDiscoveryAsync(CavernizeTrack activeTrack, bool forceRescan = false, int startupDelayMs = 0) {
-        if (uiDestroyed || activeTrack == null || playerEngine == null) {
-            return;
+    const int MaxSessionLosslessTwins = 2;
+    readonly object sessionLosslessTwinLock = new();
+    readonly List<(string AtmosPath, int ConfigHash, Cavernize.Logic.Spatial.UniversalLosslessTwinProvider Twin)> sessionLosslessTwinCache = [];
+
+    static int ComputeLgsrConfigHash(Cavernize.Logic.Spatial.LgsrConfig lgsrCfg) {
+        if (lgsrCfg == null) {
+            return 0;
         }
-        string activePath = currentMediaMeta?.SourceMediaPath ?? LoadedFile?.Path ?? activeTrack.Path ?? "";
-        Cavernize.Logic.Spatial.LgsrConfig lgsrCfg = store.BuildLgsrConfig();
-        int cfgHash = HashCode.Combine(
+        return HashCode.Combine(
             lgsrCfg.Enabled,
             lgsrCfg.AutoDiscoverTwin,
             lgsrCfg.BypassOnAlreadyLossless,
@@ -193,6 +195,105 @@ public partial class MainActivity {
             lgsrCfg.DynamicEnvelopeLock,
             lgsrCfg.ClippingGuardEnabled,
             HashCode.Combine(lgsrCfg.UseBitstreamCouplingSpxGuide, lgsrCfg.EnableTier3ResidualCleanup));
+    }
+
+    void RetainSessionLosslessTwin(string atmosPath, int cfgHash, Cavernize.Logic.Spatial.UniversalLosslessTwinProvider twin) {
+        if (twin == null || !twin.HasSyncedLosslessTwin || string.IsNullOrWhiteSpace(atmosPath)) {
+            return;
+        }
+        Cavernize.Logic.Spatial.UniversalLosslessTwinProvider evictedToDispose = null;
+        lock (sessionLosslessTwinLock) {
+            for (int i = sessionLosslessTwinCache.Count - 1; i >= 0; i--) {
+                var entry = sessionLosslessTwinCache[i];
+                if (ReferenceEquals(entry.Twin, twin)) {
+                    sessionLosslessTwinCache.RemoveAt(i);
+                } else if (string.Equals(entry.AtmosPath, atmosPath, StringComparison.OrdinalIgnoreCase)) {
+                    sessionLosslessTwinCache.RemoveAt(i);
+                    if (!ReferenceEquals(entry.Twin, activeLosslessTwin)) {
+                        evictedToDispose = entry.Twin;
+                    }
+                }
+            }
+            sessionLosslessTwinCache.Add((atmosPath, cfgHash, twin));
+            while (sessionLosslessTwinCache.Count > MaxSessionLosslessTwins) {
+                var oldest = sessionLosslessTwinCache[0];
+                sessionLosslessTwinCache.RemoveAt(0);
+                if (!ReferenceEquals(oldest.Twin, activeLosslessTwin) && !ReferenceEquals(oldest.Twin, twin)) {
+                    try { oldest.Twin?.Dispose(); } catch { }
+                }
+            }
+        }
+        if (evictedToDispose != null) {
+            try { evictedToDispose.Dispose(); } catch { }
+        }
+    }
+
+    bool TryGetSessionLosslessTwin(string atmosPath, int cfgHash, out Cavernize.Logic.Spatial.UniversalLosslessTwinProvider twin) {
+        twin = null;
+        if (string.IsNullOrWhiteSpace(atmosPath)) {
+            return false;
+        }
+        lock (sessionLosslessTwinLock) {
+            for (int i = sessionLosslessTwinCache.Count - 1; i >= 0; i--) {
+                var entry = sessionLosslessTwinCache[i];
+                if (string.Equals(entry.AtmosPath, atmosPath, StringComparison.OrdinalIgnoreCase) &&
+                    entry.ConfigHash == cfgHash &&
+                    entry.Twin != null &&
+                    entry.Twin.HasSyncedLosslessTwin) {
+                    sessionLosslessTwinCache.RemoveAt(i);
+                    sessionLosslessTwinCache.Add(entry);
+                    twin = entry.Twin;
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    bool IsTwinRetainedInSessionCache(Cavernize.Logic.Spatial.UniversalLosslessTwinProvider twin) {
+        if (twin == null) {
+            return false;
+        }
+        lock (sessionLosslessTwinLock) {
+            for (int i = 0; i < sessionLosslessTwinCache.Count; i++) {
+                if (ReferenceEquals(sessionLosslessTwinCache[i].Twin, twin)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    void ClearSessionLosslessTwinCache(bool disposeActive = false) {
+        List<Cavernize.Logic.Spatial.UniversalLosslessTwinProvider> toDispose = [];
+        lock (sessionLosslessTwinLock) {
+            for (int i = 0; i < sessionLosslessTwinCache.Count; i++) {
+                var entry = sessionLosslessTwinCache[i];
+                if (entry.Twin != null && (disposeActive || !ReferenceEquals(entry.Twin, activeLosslessTwin))) {
+                    toDispose.Add(entry.Twin);
+                }
+            }
+            if (disposeActive) {
+                sessionLosslessTwinCache.Clear();
+            } else {
+                sessionLosslessTwinCache.RemoveAll(e => !ReferenceEquals(e.Twin, activeLosslessTwin));
+            }
+        }
+        if (disposeActive && activeLosslessTwin != null && !toDispose.Contains(activeLosslessTwin)) {
+            toDispose.Add(activeLosslessTwin);
+        }
+        foreach (var t in toDispose) {
+            try { t?.Dispose(); } catch { }
+        }
+    }
+
+    void StartLosslessTwinDiscoveryAsync(CavernizeTrack activeTrack, bool forceRescan = false, int startupDelayMs = 0) {
+        if (uiDestroyed || activeTrack == null || playerEngine == null) {
+            return;
+        }
+        string activePath = currentMediaMeta?.SourceMediaPath ?? LoadedFile?.Path ?? activeTrack.Path ?? "";
+        Cavernize.Logic.Spatial.LgsrConfig lgsrCfg = store.BuildLgsrConfig();
+        int cfgHash = ComputeLgsrConfigHash(lgsrCfg);
 
         if (!forceRescan &&
             lgsrCfg.Enabled &&
@@ -212,20 +313,48 @@ public partial class MainActivity {
         bool alreadyLossless = LosslessTwinDiscoveryService.IsTrackAlreadyLossless(activeTrack, activePath);
         playerEngine.LgsrStage.SetActiveTrackLosslessStatus(alreadyLossless);
 
-        // Detach stale lossless twin immediately while discovering the twin for the new track
-        // W62.5: Only acquire renderLock for BindLosslessReference(null) when a twin/LGSR was actually bound
-        lastLgsrSyncedPath = "";
+        // W62.6: Retain valid synced twin in bounded 2-entry session cache instead of disposing on Atmos -> FLAC
+        // so returning FLAC -> Atmos on the same song binds instantaneously (0s delay, 0 re-discovery, 0 noise).
         Cavernize.Logic.Spatial.UniversalLosslessTwinProvider previous = activeLosslessTwin;
+        string prevSyncedPath = lastLgsrSyncedPath;
+        int prevSyncedHash = lastLgsrSyncedConfigHash;
+        if (!forceRescan && previous != null && previous.HasSyncedLosslessTwin && !string.IsNullOrEmpty(prevSyncedPath)) {
+            RetainSessionLosslessTwin(prevSyncedPath, prevSyncedHash, previous);
+        }
+        lastLgsrSyncedPath = "";
         activeLosslessTwin = null;
+
+        bool needsTwin = lgsrCfg.Enabled && lgsrCfg.AutoDiscoverTwin && !(lgsrCfg.BypassOnAlreadyLossless && alreadyLossless);
+
+        // W62.6: Instant 0 ms session-cache hit when returning to a previously synced Atmos track
+        if (!forceRescan && needsTwin && TryGetSessionLosslessTwin(activePath, cfgHash, out var cachedTwin)) {
+            playerEngine.ApplyLgsrConfig(lgsrCfg);
+            activeLosslessTwin = cachedTwin;
+            lastLgsrSyncedPath = activePath;
+            lastLgsrSyncedConfigHash = cfgHash;
+            playerEngine.BindLosslessReference(cachedTwin);
+            SyncNeuralReferenceOffsetForActiveTrack(activeTrack);
+            RefreshLgsrUi();
+            if (previous != null && !ReferenceEquals(previous, cachedTwin) && !IsTwinRetainedInSessionCache(previous)) {
+                previous.Dispose();
+            }
+            AppLogger.Info($"W62.6 LGSR instant session-cache hit: '{Path.GetFileName(activePath)}' -> '{cachedTwin.Metadata?.FileName}' (0 ms)");
+            return;
+        }
+
         if (previous != null || playerEngine.LgsrStage.IsActivelyRestoring) {
             playerEngine.BindLosslessReference(null);
         }
-        previous?.Dispose();
+        if (previous != null && !IsTwinRetainedInSessionCache(previous)) {
+            previous.Dispose();
+        }
 
         playerEngine.ApplyLgsrConfig(lgsrCfg);
+        // W62.6: Arm zero-FFT 512-sample COLA standby delay before discovery starts so mid-playback attach has 0 glitch
+        playerEngine.LgsrStage.SetAwaitingTwinDiscovery(needsTwin);
         RefreshLgsrUi();
 
-        if (!lgsrCfg.Enabled || !lgsrCfg.AutoDiscoverTwin || (lgsrCfg.BypassOnAlreadyLossless && alreadyLossless)) {
+        if (!needsTwin) {
             return;
         }
 
@@ -268,6 +397,7 @@ public partial class MainActivity {
                     lastLgsrSyncedPath = twin != null ? activePath : "";
                     lastLgsrSyncedConfigHash = cfgHash;
                     if (twin != null && twin.HasSyncedLosslessTwin) {
+                        RetainSessionLosslessTwin(activePath, cfgHash, twin);
                         string canon = ResolveCanonicalSongKey(title, activePath);
                         CacheCrossVariantAlignment(
                             canon,
@@ -275,6 +405,8 @@ public partial class MainActivity {
                             twin.SyncResult.DriftPpm,
                             twin.SampleRate >= 8000 ? twin.SampleRate : 48000,
                             twin.SyncResult.Confidence);
+                    } else {
+                        playerEngine.LgsrStage.SetAwaitingTwinDiscovery(false);
                     }
                     playerEngine.BindLosslessReference(twin);
                     SyncNeuralReferenceOffsetForActiveTrack(activeTrack);
@@ -286,6 +418,11 @@ public partial class MainActivity {
                 // Superseded while previous CTS was tearing down
             } catch (Exception ex) {
                 AppLogger.Warn($"W09 StartLosslessTwinDiscoveryAsync: {ex.Message}");
+                RunOnUiThread(() => {
+                    if (!uiDestroyed && gen == losslessTwinGeneration) {
+                        playerEngine?.LgsrStage?.SetAwaitingTwinDiscovery(false);
+                    }
+                });
             } finally {
                 try {
                     myTwinCts.Dispose();

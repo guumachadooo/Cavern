@@ -471,6 +471,7 @@ public partial class MainActivity : Activity, ICavernizeApp {
             MediaLibraryService.InvalidateThumbCache();
         }
         if (level >= TrimMemory.RunningLow) {
+            ClearSessionLosslessTwinCache(disposeActive: false);
             GC.Collect(1, GCCollectionMode.Optimized);
         }
         if ((int)level >= 10) {
@@ -608,7 +609,8 @@ public partial class MainActivity : Activity, ICavernizeApp {
         losslessTwinCts = null;
         try { neuralPrepCts?.Cancel(); } catch { }
         neuralPrepCts = null;
-        activeLosslessTwin?.Dispose();
+        CancelLibraryRenderPump();
+        ClearSessionLosslessTwinCache(disposeActive: true);
         activeLosslessTwin = null;
         tabIndicatorPill?.Animate()?.Cancel();
         formatPillAnimator?.Cancel();

@@ -600,6 +600,42 @@ public partial class MainActivity {
                     }
                 }
 
+                // W62.6: Retain current synced FLAC twin & resolve target session twin + target LUFS BEFORE HotSwapTrackSeamless
+                Cavernize.Logic.Spatial.LgsrConfig lgsrCfgSnap = store.BuildLgsrConfig();
+                int lgsrCfgHash = ComputeLgsrConfigHash(lgsrCfgSnap);
+                if (activeTwinSnap != null && activeTwinSnap.HasSyncedLosslessTwin && !string.IsNullOrEmpty(prevPathSnap)) {
+                    RetainSessionLosslessTwin(prevPathSnap, lastLgsrSyncedConfigHash, activeTwinSnap);
+                }
+                bool targetAlreadyLossless = LosslessTwinDiscoveryService.IsTrackAlreadyLossless(readyTrack, targetResolvedPath);
+                bool targetNeedsTwin = lgsrCfgSnap.Enabled && lgsrCfgSnap.AutoDiscoverTwin && !(lgsrCfgSnap.BypassOnAlreadyLossless && targetAlreadyLossless);
+                Cavernize.Logic.Spatial.UniversalLosslessTwinProvider preboundTwin = null;
+                if (targetNeedsTwin) {
+                    TryGetSessionLosslessTwin(targetResolvedPath, lgsrCfgHash, out preboundTwin);
+                }
+                bool armStandby = targetNeedsTwin && preboundTwin == null;
+
+                float targetPrimedLufs = float.NaN;
+                if (meta?.TrackIntegratedLufs is float tagLufs && float.IsFinite(tagLufs)) {
+                    targetPrimedLufs = tagLufs;
+                    if (!string.IsNullOrEmpty(targetResolvedPath)) {
+                        AudioQualityAnalyzer.RecordMeasuredTrackIntegratedLufs(ApplicationContext, targetResolvedPath, tagLufs);
+                    }
+                } else if (!string.IsNullOrEmpty(targetResolvedPath) &&
+                    AudioQualityAnalyzer.TryGetCachedTrackIntegratedLufs(ApplicationContext, targetResolvedPath, out float cachedTargetLufs)) {
+                    targetPrimedLufs = cachedTargetLufs;
+                } else if (store.LoudnessNormModeIndex > 0 && !string.IsNullOrEmpty(targetResolvedPath) && File.Exists(targetResolvedPath)) {
+                    try {
+                        float? scanned = AudioQualityAnalyzer.PreScanTrackIntegratedLufsAsync(
+                            ApplicationContext, targetResolvedPath, ffLocSnap, startupDelayMs: 0, CancellationToken.None)
+                            .GetAwaiter().GetResult();
+                        if (scanned.HasValue && float.IsFinite(scanned.Value)) {
+                            targetPrimedLufs = scanned.Value;
+                        }
+                    } catch {
+                        // Best-effort loudness pre-scan before swap
+                    }
+                }
+
                 double liveSec = (wasPlaying && playerEngine.IsPlaying)
                     ? playerEngine.CurrentSeconds
                     : (wasPlaying ? baseSec + (SystemClock.ElapsedRealtime() - startElapsedMs) / 1000.0 : baseSec);
@@ -620,8 +656,12 @@ public partial class MainActivity {
                             timelineOffsetSamples: timelineOffsetSamples,
                             timelineDriftPpm: timelineDriftPpm,
                             timelineOffsetSampleRate: timelineOffsetSr,
-                            invertTimelineMapping: invertTimelineMapping);
-                        PrimeEngineLoudnessForPath(targetResolvedPath, meta);
+                            invertTimelineMapping: invertTimelineMapping,
+                            primedTrackLufs: targetPrimedLufs,
+                            preboundLosslessTwin: preboundTwin,
+                            updateLosslessReference: true,
+                            armLgsrStandbyDelay: armStandby);
+                        lastLoudnessMeasuredPath = targetResolvedPath ?? "";
                         swapped = true;
                     } catch (Exception swapEx) {
                         AppLogger.Warn($"HotSwapTrackSeamless fallback: {swapEx.Message}");
@@ -713,7 +753,16 @@ public partial class MainActivity {
                     if (!(playerEngine?.NeuralStage?.HasPlayableSeparatedStems ?? false)) {
                         TryAutoBindCachedNeuralStemsAsync(readyTrack, startupDelayMs: wasPlaying ? 1500 : 0);
                     }
-                    StartLosslessTwinDiscoveryAsync(readyTrack, startupDelayMs: wasPlaying ? 4500 : 1200);
+                    if (preboundTwin != null) {
+                        activeLosslessTwin = preboundTwin;
+                        lastLgsrSyncedPath = targetResolvedPath;
+                        lastLgsrSyncedConfigHash = lgsrCfgHash;
+                        playerEngine.LgsrStage.SetActiveTrackLosslessStatus(false);
+                        RefreshLgsrUi();
+                    } else {
+                        StartLosslessTwinDiscoveryAsync(readyTrack, startupDelayMs: wasPlaying ? 4500 : 1200);
+                    }
+                    ScheduleNextTrackLoudnessPreScan(targetResolvedPath);
                     NotifyUiDomainChanged(
                         UiStateDomain.Room3D | UiStateDomain.StudioExport | UiStateDomain.Neural | UiStateDomain.Playback,
                         immediate: true);
@@ -1146,12 +1195,40 @@ public partial class MainActivity {
         if (activeLibraryQueue != null && activeLibraryQueueIndex >= 0 && activeLibraryQueueIndex + 1 < activeLibraryQueue.Count) {
             nextQueuePath = activeLibraryQueue[activeLibraryQueueIndex + 1]?.FilePath;
         }
+        // W62.6: Also collect sibling format variants of the current song (e.g., FLAC twin when Atmos plays)
+        // so switching Atmos <-> FLAC always has exact cached LUFS ready before sample 0.
+        List<string> siblingVariantPaths = [];
+        try {
+            MediaLibrarySnapshot snap = librarySnapshot ?? MediaLibraryService.CachedSnapshot;
+            if (snap != null && !string.IsNullOrEmpty(currentTrackPath)) {
+                List<LibraryTrackItem> variants = MediaLibraryService.FindVariantsForTrack(
+                    snap, currentTrackPath, currentMediaMeta?.Title, currentMediaMeta?.Artist, currentMediaMeta?.Album);
+                for (int i = 0; i < variants.Count; i++) {
+                    string vp = variants[i]?.FilePath;
+                    if (!string.IsNullOrEmpty(vp) &&
+                        !string.Equals(vp, currentTrackPath, StringComparison.OrdinalIgnoreCase) &&
+                        File.Exists(vp)) {
+                        siblingVariantPaths.Add(vp);
+                    }
+                }
+            }
+        } catch {
+            // Best-effort sibling variant lookup
+        }
         string ffmpegLoc = ffmpeg?.Found == true ? ffmpeg.Location : null;
         Context appCtx = ApplicationContext;
 
         _ = Task.Run(async () => {
             try {
-                // 1. Pre-scan next track in album/queue first (eliminates loud next-track transition spikes!)
+                // 1. Pre-scan sibling format variants of the active song first (instant 0 dB FLAC<->Atmos switches!)
+                for (int i = 0; i < siblingVariantPaths.Count; i++) {
+                    string sibPath = siblingVariantPaths[i];
+                    if (!AudioQualityAnalyzer.TryGetCachedTrackIntegratedLufs(appCtx, sibPath, out _)) {
+                        await AudioQualityAnalyzer.PreScanTrackIntegratedLufsAsync(
+                            appCtx, sibPath, ffmpegLoc, startupDelayMs: i == 0 ? 3000 : 500, ct).ConfigureAwait(false);
+                    }
+                }
+                // 2. Pre-scan next track in album/queue (eliminates loud next-track transition spikes!)
                 if (!string.IsNullOrEmpty(nextQueuePath) && File.Exists(nextQueuePath)) {
                     float? nextLufs = await AudioQualityAnalyzer.PreScanTrackIntegratedLufsAsync(
                         appCtx, nextQueuePath, ffmpegLoc, startupDelayMs: 4500, ct).ConfigureAwait(false);
@@ -1159,7 +1236,7 @@ public partial class MainActivity {
                         AppLogger.Info($"W51.6 Pre-scanned next album track loudness: {nextLufs.Value:F1} LUFS ({Path.GetFileName(nextQueuePath)})");
                     }
                 }
-                // 2. Also pre-scan current track if uncached so future replays & cross-variant switches start at 0 dB error
+                // 3. Also pre-scan current track if uncached so future replays & cross-variant switches start at 0 dB error
                 if (!string.IsNullOrEmpty(currentTrackPath) && File.Exists(currentTrackPath) &&
                     !AudioQualityAnalyzer.TryGetCachedTrackIntegratedLufs(appCtx, currentTrackPath, out _)) {
                     await AudioQualityAnalyzer.PreScanTrackIntegratedLufsAsync(

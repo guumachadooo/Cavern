@@ -114,6 +114,8 @@ namespace Cavern.Restoration {
         int consecutiveFlacClipL;
         int consecutiveFlacClipR;
         int hopsSinceReset;
+        int engageHops;
+        int standbyHops;
         int startupBlendPos;
 
         int configuredChannels;
@@ -174,6 +176,11 @@ namespace Cavern.Restoration {
             get { return latestTelemetry; }
         }
 
+        /// <summary>True once <see cref="ProcessStandbyDelayInPlace"/> has primed the full 512-sample COLA delay line for a zero-latency-jump handoff.</summary>
+        public bool IsStandbyPrimed {
+            get { return standbyHops >= 2; }
+        }
+
         /// <summary>Creates a zero-GC Tier 1 Pre-HRTF LGSR spectral fusion engine.</summary>
         public LgsrSpectralFusionEngine(int sampleRate = 48000, int initialChannels = 16) {
             this.sampleRate = sampleRate >= 8000 ? sampleRate : 48000;
@@ -210,6 +217,8 @@ namespace Cavern.Restoration {
         public void Reset() {
             inFill = 0;
             hopsSinceReset = 0;
+            engageHops = 0;
+            standbyHops = 0;
             startupBlendPos = 0;
             for (int c = 0; c < MaxBusChannels; c++) {
                 Array.Clear(prevIn[c], 0, HopSize);
@@ -217,6 +226,78 @@ namespace Cavern.Restoration {
                 Array.Clear(olaTail[c], 0, HopSize);
                 Array.Clear(readyOut[c], 0, HopSize);
             }
+            ResetSpectralAndRefState();
+        }
+
+        /// <summary>
+        /// Zero-FFT bit-exact 512-sample standby delay matching <see cref="LatencySamples"/> while background
+        /// FLAC twin discovery runs, so attaching the twin via <see cref="TransitionFromStandbyToActive"/>
+        /// produces zero latency jump, zero comb-filter slapback, and &lt;1e-5 sample continuity error.
+        /// </summary>
+        public void ProcessStandbyDelayInPlace(
+            float[][] busChannels,
+            bool[] isLfe,
+            int channelCount,
+            int sampleCount) {
+            if (busChannels == null || channelCount <= 0 || sampleCount <= 0) {
+                return;
+            }
+            int chCount = Math.Min(channelCount, MaxBusChannels);
+            configuredChannels = chCount;
+
+            for (int s = 0; s < sampleCount; s++) {
+                int pos = inFill;
+                for (int c = 0; c < chCount; c++) {
+                    if (isLfe != null && c < isLfe.Length && isLfe[c]) {
+                        continue;
+                    }
+                    float x = busChannels[c][s];
+                    currIn[c][pos] = x;
+                    busChannels[c][s] = readyOut[c][pos];
+                }
+                inFill++;
+                if (inFill == HopSize) {
+                    for (int c = 0; c < chCount; c++) {
+                        if (isLfe != null && c < isLfe.Length && isLfe[c]) {
+                            continue;
+                        }
+                        Array.Copy(prevIn[c], readyOut[c], HopSize);
+                        Array.Copy(currIn[c], prevIn[c], HopSize);
+                    }
+                    inFill = 0;
+                    if (standbyHops < 2) {
+                        standbyHops++;
+                    }
+                }
+            }
+        }
+
+        /// <summary>
+        /// Promotes a COLA-primed standby delay line directly into active WOLA spectral fusion without
+        /// clearing <c>prevIn</c>/<c>currIn</c>/<c>readyOut</c>. Seeds <c>olaTail[c][i] = prevIn[c][i] * w[Hop+i]^2</c>
+        /// so the first active IFFT satisfies <c>tail + prevIn * w[i]^2 == 1.0 * prevIn</c> with zero discontinuity.
+        /// </summary>
+        public void TransitionFromStandbyToActive() {
+            if (standbyHops < 2) {
+                Reset();
+                return;
+            }
+            for (int c = 0; c < MaxBusChannels; c++) {
+                float[] prev = prevIn[c];
+                float[] tail = olaTail[c];
+                for (int i = 0; i < HopSize; i++) {
+                    float w2 = window[HopSize + i];
+                    tail[i] = prev[i] * (w2 * w2);
+                }
+            }
+            ResetSpectralAndRefState();
+            hopsSinceReset = 2;
+            startupBlendPos = StartupBlendSamples;
+            engageHops = -2; // Hold exact unity gain for 2 hops while prevRef/currRef fill, then bloom smoothly over 85 ms
+            standbyHops = 0;
+        }
+
+        void ResetSpectralAndRefState() {
             Array.Clear(prevRefL, 0, HopSize);
             Array.Clear(currRefL, 0, HopSize);
             Array.Clear(prevRefR, 0, HopSize);
@@ -447,13 +528,22 @@ namespace Cavern.Restoration {
             float hfPreEnergy = 0f;
             float hfPostEnergy = 0f;
 
-            // Smooth post-Reset engage ramp (prevents spectral step pops on mid-stream bind/re-enable)
+            // Smooth post-Reset / post-Standby engage ramp (prevents spectral step pops on mid-stream bind/re-enable)
             if (hopsSinceReset < EngageRampHops) {
                 hopsSinceReset++;
             }
-            float engageRamp = hopsSinceReset >= EngageRampHops
-                ? 1f
-                : 0.5f * (1f - MathF.Cos(MathF.PI * (hopsSinceReset / (float)EngageRampHops)));
+            float engageRamp;
+            if (engageHops < 0) {
+                engageRamp = 0f;
+                engageHops++;
+            } else {
+                if (engageHops < EngageRampHops) {
+                    engageHops++;
+                }
+                engageRamp = engageHops >= EngageRampHops
+                    ? 1f
+                    : 0.5f * (1f - MathF.Cos(MathF.PI * (engageHops / (float)EngageRampHops)));
+            }
 
             // Scale-adaptive regularization floor prevents silent HF bins from amplifying quantization noise into crackles
             int envBinCount = Math.Max(1, envHighBin - envLowBin + 1);

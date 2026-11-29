@@ -31,6 +31,8 @@ public sealed class LgsrStageProcessor : ISpatialStageProcessor, IPreHrtfBusProc
     bool activeTrackAlreadyLossless;
     bool? explicitLosslessOverride;
     bool lastBlockActivePreHrtf;
+    bool awaitingTwinDiscovery;
+    bool lastBlockStandbyDelay;
 
     // Pre-allocated zero-GC scratch arrays for Pre-HRTF Virtual Speaker Bus, rate-matched ref reads & Direct 2.0 stereo fallback
     readonly bool[] lfeScratch = new bool[LgsrSpectralFusionEngine.MaxBusChannels];
@@ -79,8 +81,27 @@ public sealed class LgsrStageProcessor : ISpatialStageProcessor, IPreHrtfBusProc
         }
     }
 
-    /// <summary>Exact WOLA latency in samples (<c>512</c>) when LGSR is armed and actively restoring, else <c>0</c>.</summary>
-    public int ActiveLatencySamples => IsActivelyRestoring ? LgsrSpectralFusionEngine.LatencySamples : 0;
+    /// <summary>
+    /// True while a lossy Atmos stream is awaiting background FLAC twin discovery and holds a bit-exact
+    /// 512-sample zero-FFT COLA standby delay so mid-playback twin attachment has zero latency jump or glitch.
+    /// </summary>
+    public bool IsStandbyDelayActive {
+        get {
+            lock (stateLock) {
+                return IsEnabled
+                    && config.Enabled
+                    && config.AutoDiscoverTwin
+                    && !(config.BypassOnAlreadyLossless && activeTrackAlreadyLossless)
+                    && awaitingTwinDiscovery
+                    && (losslessReference == null ||
+                        !losslessReference.HasSyncedLosslessTwin ||
+                        losslessReference.SyncConfidence < config.MinSyncConfidence);
+            }
+        }
+    }
+
+    /// <summary>Exact WOLA latency in samples (<c>512</c>) when LGSR is armed or in COLA standby delay, else <c>0</c>.</summary>
+    public int ActiveLatencySamples => (IsActivelyRestoring || IsStandbyDelayActive) ? LgsrSpectralFusionEngine.LatencySamples : 0;
 
     /// <summary>
     /// Exact WOLA latency in samples (<c>512</c>) actually applied on the most recently processed Pre-HRTF or
@@ -114,12 +135,38 @@ public sealed class LgsrStageProcessor : ISpatialStageProcessor, IPreHrtfBusProc
         }
     }
 
+    /// <summary>Arms or disarms the zero-FFT 512-sample COLA standby delay while background twin discovery runs.</summary>
+    public void SetAwaitingTwinDiscovery(bool awaiting) {
+        lock (stateLock) {
+            awaitingTwinDiscovery = awaiting;
+            if (!awaiting && !lastBlockActivePreHrtf) {
+                lastBlockStandbyDelay = false;
+            }
+        }
+    }
+
     /// <summary>Binds the Slot 1 <see cref="ILosslessReferenceProvider"/> (typically <see cref="UniversalLosslessTwinProvider"/>).</summary>
     public void BindLosslessReference(ILosslessReferenceProvider provider) {
         lock (stateLock) {
+            bool canPromoteStandby = provider != null
+                && provider.HasSyncedLosslessTwin
+                && provider.SyncConfidence >= config.MinSyncConfidence
+                && lastBlockStandbyDelay
+                && fusionEngine.IsStandbyPrimed;
             losslessReference = provider;
-            fusionEngine.Reset();
-            lastBlockActivePreHrtf = false;
+            if (canPromoteStandby) {
+                fusionEngine.TransitionFromStandbyToActive();
+                awaitingTwinDiscovery = false;
+                lastBlockStandbyDelay = false;
+                lastBlockActivePreHrtf = true;
+            } else {
+                fusionEngine.Reset();
+                if (provider != null) {
+                    awaitingTwinDiscovery = false;
+                }
+                lastBlockStandbyDelay = false;
+                lastBlockActivePreHrtf = false;
+            }
         }
     }
 
@@ -129,6 +176,8 @@ public sealed class LgsrStageProcessor : ISpatialStageProcessor, IPreHrtfBusProc
             explicitLosslessOverride = isAlreadyLossless;
             activeTrackAlreadyLossless = isAlreadyLossless;
             if (isAlreadyLossless) {
+                awaitingTwinDiscovery = false;
+                lastBlockStandbyDelay = false;
                 lastBlockActivePreHrtf = false;
             }
         }
@@ -213,15 +262,28 @@ public sealed class LgsrStageProcessor : ISpatialStageProcessor, IPreHrtfBusProc
         lock (stateLock) {
             if (!IsEnabled || !config.Enabled || (config.BypassOnAlreadyLossless && activeTrackAlreadyLossless)) {
                 lastBlockActivePreHrtf = false;
+                lastBlockStandbyDelay = false;
                 return;
             }
+            int busSr = sampleRate >= 8000 ? sampleRate : this.sampleRate;
+            int count = Math.Min(channelCount, LgsrSpectralFusionEngine.MaxBusChannels);
             ILosslessReferenceProvider provider = losslessReference;
             if (provider == null || !provider.HasSyncedLosslessTwin || provider.SyncConfidence < config.MinSyncConfidence) {
+                if (awaitingTwinDiscovery && config.AutoDiscoverTwin) {
+                    EnsureFusionSampleRateLocked(busSr);
+                    for (int c = 0; c < count; c++) {
+                        lfeScratch[c] = channelLayout[c].isLfe;
+                    }
+                    fusionEngine.ProcessStandbyDelayInPlace(virtualChannels, lfeScratch, count, blockSize);
+                    lastBlockStandbyDelay = true;
+                    lastBlockActivePreHrtf = false;
+                    return;
+                }
                 lastBlockActivePreHrtf = false;
+                lastBlockStandbyDelay = false;
                 return;
             }
 
-            int busSr = sampleRate >= 8000 ? sampleRate : this.sampleRate;
             EnsureFusionSampleRateLocked(busSr);
             EnsureScratchCapacity(blockSize);
 
@@ -231,10 +293,10 @@ public sealed class LgsrStageProcessor : ISpatialStageProcessor, IPreHrtfBusProc
 
             if (!TryReadRateMatchedReferenceLocked(provider, cursor, blockSize, busSr)) {
                 lastBlockActivePreHrtf = false;
+                lastBlockStandbyDelay = false;
                 return;
             }
 
-            int count = Math.Min(channelCount, LgsrSpectralFusionEngine.MaxBusChannels);
             for (int c = 0; c < count; c++) {
                 VirtualChannel vc = channelLayout[c];
                 lfeScratch[c] = vc.isLfe;
@@ -252,6 +314,7 @@ public sealed class LgsrStageProcessor : ISpatialStageProcessor, IPreHrtfBusProc
                 refLeftScratch,
                 refRightScratch,
                 provider.SyncConfidence);
+            lastBlockStandbyDelay = false;
             lastBlockActivePreHrtf = true;
         }
     }
@@ -272,15 +335,39 @@ public sealed class LgsrStageProcessor : ISpatialStageProcessor, IPreHrtfBusProc
         lock (stateLock) {
             if (!IsEnabled || !config.Enabled || (config.BypassOnAlreadyLossless && activeTrackAlreadyLossless)) {
                 lastBlockActivePreHrtf = false;
+                lastBlockStandbyDelay = false;
                 return;
             }
+            int busSr = outputSampleRate >= 8000 ? outputSampleRate : sampleRate;
             ILosslessReferenceProvider provider = losslessReference;
             if (provider == null || !provider.HasSyncedLosslessTwin || provider.SyncConfidence < config.MinSyncConfidence) {
+                if (awaitingTwinDiscovery && config.AutoDiscoverTwin) {
+                    EnsureFusionSampleRateLocked(busSr);
+                    EnsureScratchCapacity(frameCount);
+                    float[] stL = stereoBusScratch[0];
+                    float[] stR = stereoBusScratch[1];
+                    for (int i = 0; i < frameCount; i++) {
+                        int idx = offset + i * 2;
+                        stL[i] = interleavedStereo[idx];
+                        stR[i] = interleavedStereo[idx + 1];
+                    }
+                    lfeScratch[0] = false;
+                    lfeScratch[1] = false;
+                    fusionEngine.ProcessStandbyDelayInPlace(stereoBusScratch, lfeScratch, 2, frameCount);
+                    for (int i = 0; i < frameCount; i++) {
+                        int idx = offset + i * 2;
+                        interleavedStereo[idx] = stL[i];
+                        interleavedStereo[idx + 1] = stR[i];
+                    }
+                    lastBlockStandbyDelay = true;
+                    lastBlockActivePreHrtf = false;
+                    return;
+                }
                 lastBlockActivePreHrtf = false;
+                lastBlockStandbyDelay = false;
                 return;
             }
 
-            int busSr = outputSampleRate >= 8000 ? outputSampleRate : sampleRate;
             EnsureFusionSampleRateLocked(busSr);
             EnsureScratchCapacity(frameCount);
 
@@ -292,6 +379,7 @@ public sealed class LgsrStageProcessor : ISpatialStageProcessor, IPreHrtfBusProc
 
             if (!TryReadRateMatchedReferenceLocked(provider, startProviderPos, frameCount, busSr)) {
                 lastBlockActivePreHrtf = false;
+                lastBlockStandbyDelay = false;
                 return;
             }
 
@@ -322,6 +410,7 @@ public sealed class LgsrStageProcessor : ISpatialStageProcessor, IPreHrtfBusProc
                 interleavedStereo[idx] = chL[i];
                 interleavedStereo[idx + 1] = chR[i];
             }
+            lastBlockStandbyDelay = false;
             lastBlockActivePreHrtf = true;
         }
     }
@@ -382,6 +471,7 @@ public sealed class LgsrStageProcessor : ISpatialStageProcessor, IPreHrtfBusProc
             activeBlockTrackSamplePos = 0L;
             preHrtfSampleCursorExact = 0.0;
             lastBlockActivePreHrtf = false;
+            lastBlockStandbyDelay = false;
         }
     }
 

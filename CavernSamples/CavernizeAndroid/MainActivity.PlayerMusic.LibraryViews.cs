@@ -29,18 +29,15 @@ public partial class MainActivity {
         public AudioTierCategory? PrefCategory;
         public string PrefFormatKey = "";
         public int ItemCount;
+        public int RenderedCount;
+        public int TotalShowCount;
+        public int Step = 1;
+        public Action<int> AppendAction;
+        public Action OnCompleteAction;
         public bool IsComplete;
     }
 
     readonly CachedLibraryTabView[] cachedLibraryTabViews = new CachedLibraryTabView[4];
-    Drawable.ConstantState libTrackRowBgState;
-    Drawable.ConstantState libTrackRowPlayingBgState;
-    Drawable.ConstantState libGroupCardBgState;
-    Drawable.ConstantState libBadgeSpatialBgState;
-    Drawable.ConstantState libBadgeNormalBgState;
-    Drawable.ConstantState libPillPrimaryBgState;
-    Drawable.ConstantState libPillDangerBgState;
-    Drawable.ConstantState libPillNormalBgState;
 
     void ClearLibraryTabViewCache() {
         for (int i = 0; i < cachedLibraryTabViews.Length; i++) {
@@ -48,52 +45,38 @@ public partial class MainActivity {
         }
     }
 
-    Drawable CloneCachedDrawable(ref Drawable.ConstantState slot, Func<Drawable> factory) {
-        if (slot == null) {
-            Drawable proto = factory();
-            slot = proto.GetConstantState();
-            return proto;
-        }
-        return slot.NewDrawable(Resources) ?? factory();
-    }
-
+    // W62.6: NEVER use Drawable.ConstantState.NewDrawable(Resources) on programmatically created GradientDrawables:
+    // Android GradientState defaults to 160 dpi while storing already-Dp()-scaled pixels, so NewDrawable(Resources)
+    // re-multiplies corner radius (18dp -> ~68dp giant pill!) and stroke width (1dp -> ~4dp!) on every 2nd+ view.
     Drawable GetCachedTrackRowDrawable(bool isPlaying) => isPlaying
-        ? CloneCachedDrawable(ref libTrackRowPlayingBgState,
-            () => OneUiTheme.CreateRoundedDrawable(this, OneUiTheme.WithAlpha(ColAccent, 64), 16f, ColAccent, 1.1f))
-        : CloneCachedDrawable(ref libTrackRowBgState,
-            () => OneUiTheme.CreateRoundedDrawable(this, OneUiTheme.SurfaceSubTile, 16f, OneUiTheme.GlassRimMid, 1f));
+        ? OneUiTheme.CreateRoundedDrawable(this, OneUiTheme.WithAlpha(ColAccent, 64), 16f, ColAccent, 1f)
+        : OneUiTheme.CreateRoundedDrawable(this, OneUiTheme.SurfaceSubTile, 16f, OneUiTheme.GlassRimMid, 1f);
 
-    Drawable GetCachedGroupCardDrawable() => CloneCachedDrawable(
-        ref libGroupCardBgState,
-        () => OneUiTheme.CreateRoundedDrawable(this, OneUiTheme.SurfaceCard, 18f, OneUiTheme.GlassRimTop, 1f));
+    Drawable GetCachedGroupCardDrawable() =>
+        OneUiTheme.CreateRoundedDrawable(this, OneUiTheme.SurfaceCard, 18f, OneUiTheme.GlassRimTop, 1f);
 
     Drawable GetCachedBadgeDrawable(bool anySpatial) => anySpatial
-        ? CloneCachedDrawable(ref libBadgeSpatialBgState,
-            () => OneUiTheme.CreateRoundedDrawable(this, OneUiTheme.WithAlpha(OneUiTheme.Primary, 52), 6f))
-        : CloneCachedDrawable(ref libBadgeNormalBgState,
-            () => OneUiTheme.CreateRoundedDrawable(this, Color.Argb(40, 255, 255, 255), 6f));
+        ? OneUiTheme.CreateRoundedDrawable(this, OneUiTheme.WithAlpha(OneUiTheme.Primary, 52), 6f)
+        : OneUiTheme.CreateRoundedDrawable(this, Color.Argb(40, 255, 255, 255), 6f);
 
     Drawable GetCachedPillDrawable(bool primary, bool subtleDanger) {
         if (primary) {
-            return CloneCachedDrawable(ref libPillPrimaryBgState,
-                () => OneUiTheme.CreateRippleRoundedDrawable(this, ColAccent, OneUiTheme.PillCornerDp));
+            return OneUiTheme.CreateRippleRoundedDrawable(this, ColAccent, OneUiTheme.PillCornerDp);
         }
         if (subtleDanger) {
-            return CloneCachedDrawable(ref libPillDangerBgState,
-                () => OneUiTheme.CreateRoundedDrawable(
-                    this,
-                    OneUiTheme.WithAlpha(OneUiTheme.FunctionalRedFill, 42),
-                    OneUiTheme.PillCornerDp,
-                    OneUiTheme.WithAlpha(OneUiTheme.FunctionalRed, 130),
-                    0.9f));
-        }
-        return CloneCachedDrawable(ref libPillNormalBgState,
-            () => OneUiTheme.CreateRoundedDrawable(
+            return OneUiTheme.CreateRoundedDrawable(
                 this,
-                OneUiTheme.SurfaceSubTile,
+                OneUiTheme.WithAlpha(OneUiTheme.FunctionalRedFill, 42),
                 OneUiTheme.PillCornerDp,
-                Color.Argb(40, 255, 255, 255),
-                0.9f));
+                OneUiTheme.WithAlpha(OneUiTheme.FunctionalRed, 130),
+                0.9f);
+        }
+        return OneUiTheme.CreateRoundedDrawable(
+            this,
+            OneUiTheme.SurfaceSubTile,
+            OneUiTheme.PillCornerDp,
+            Color.Argb(40, 255, 255, 255),
+            0.9f);
     }
 
     void PlayLibraryQueueShuffled(IReadOnlyList<LibraryTrackItem> queue) {
@@ -172,9 +155,12 @@ public partial class MainActivity {
         int step,
         int incrementalBatchItems,
         Action<int> appendItem,
-        Action onDone) {
+        Action onDone,
+        int initialDelayMs = 0,
+        Action<int> onBatchProgress = null) {
         int cursor = startIndex;
         if (cursor >= endIndex) {
+            onBatchProgress?.Invoke(endIndex);
             onDone?.Invoke();
             return;
         }
@@ -187,6 +173,7 @@ public partial class MainActivity {
                 appendItem(idx);
             }
             cursor = batchEnd;
+            onBatchProgress?.Invoke(cursor);
             if (cursor < endIndex) {
                 libraryListHost.PostOnAnimation(activeLibraryPumpRunnable);
             } else {
@@ -194,7 +181,11 @@ public partial class MainActivity {
                 onDone?.Invoke();
             }
         });
-        libraryListHost.PostOnAnimation(activeLibraryPumpRunnable);
+        if (initialDelayMs > 0) {
+            libraryListHost.PostDelayed(activeLibraryPumpRunnable, initialDelayMs);
+        } else {
+            libraryListHost.PostOnAnimation(activeLibraryPumpRunnable);
+        }
     }
 
     string FormatRootTabStatusText(LibraryCategory cat, int count, string cacheTag) => cat switch {
@@ -300,15 +291,20 @@ public partial class MainActivity {
             }
         }
 
+        int slideDelayMs = pendingLibraryCategorySlideDelayMs;
+        pendingLibraryCategorySlideDelayMs = 0;
+
         int tabIdx = Math.Clamp((int)libraryCategory, 0, cachedLibraryTabViews.Length - 1);
         string loadedPath = LoadedFile?.Path ?? "";
         string prefFmt = preferredFormatVariantKey ?? "";
         bool prefsMatchIndex = cachedBuiltPrefCategory == preferredAudioCategory &&
             string.Equals(cachedBuiltPrefFormatKey, prefFmt, StringComparison.OrdinalIgnoreCase);
 
+        const int InitialBatchItems = 8;
+        const int IncrementalBatchItems = 6;
+
         CachedLibraryTabView cachedTab = cachedLibraryTabViews[tabIdx];
-        if (cachedTab != null &&
-            cachedTab.IsComplete &&
+        bool cacheMetadataMatches = cachedTab != null &&
             cachedTab.Container != null &&
             cachedTab.Snap == librarySnapshot &&
             cachedTab.Revision == libraryFilterRevision &&
@@ -316,24 +312,88 @@ public partial class MainActivity {
             cachedTab.PrefCategory == preferredAudioCategory &&
             string.Equals(cachedTab.PrefFormatKey, prefFmt, StringComparison.OrdinalIgnoreCase) &&
             string.Equals(cachedTab.Query, q, StringComparison.Ordinal) &&
-            (libraryCategory != LibraryCategory.Tracks || string.Equals(cachedTab.LoadedPath, loadedPath, StringComparison.OrdinalIgnoreCase))) {
+            (libraryCategory != LibraryCategory.Tracks || string.Equals(cachedTab.LoadedPath, loadedPath, StringComparison.OrdinalIgnoreCase));
+
+        if (cacheMetadataMatches) {
             libraryStatusText.Text = FormatRootTabStatusText(libraryCategory, cachedTab.ItemCount, cacheTag);
             if (cachedTab.Container.Parent is ViewGroup oldParent) {
                 oldParent.RemoveView(cachedTab.Container);
             }
             libraryListHost.AddView(cachedTab.Container, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.WrapContent));
+            if (cachedTab.IsComplete) {
+                ScheduleLibraryIdlePrewarm(myRenderGen);
+                return;
+            }
+            // W62.6: Resume partially built tab cleanly from RenderedCount instead of discarding & rebuilding from 0
+            if (cachedTab.AppendAction != null) {
+                int minInitial = Math.Min(cachedTab.TotalShowCount, InitialBatchItems);
+                while (cachedTab.RenderedCount < minInitial) {
+                    cachedTab.AppendAction(cachedTab.RenderedCount);
+                    cachedTab.RenderedCount = Math.Min(cachedTab.TotalShowCount, cachedTab.RenderedCount + cachedTab.Step);
+                }
+                ScheduleLibraryIncrementalRender(
+                    myRenderGen,
+                    cachedTab.RenderedCount,
+                    cachedTab.TotalShowCount,
+                    cachedTab.Step,
+                    IncrementalBatchItems,
+                    cachedTab.AppendAction,
+                    () => {
+                        cachedTab.OnCompleteAction?.Invoke();
+                        cachedTab.IsComplete = true;
+                        ScheduleLibraryIdlePrewarm(myRenderGen);
+                    },
+                    initialDelayMs: slideDelayMs,
+                    onBatchProgress: nextCursor => cachedTab.RenderedCount = nextCursor);
+                return;
+            }
+        }
+
+        CachedLibraryTabView tabCacheEntry = CreateRootLibraryTabCacheEntry(
+            libraryCategory, q, loadedPath, prefFmt, prefsMatchIndex, hasAnyActiveFilter, hasQuery);
+        cachedLibraryTabViews[tabIdx] = tabCacheEntry;
+        libraryStatusText.Text = FormatRootTabStatusText(libraryCategory, tabCacheEntry.ItemCount, cacheTag);
+        libraryListHost.AddView(tabCacheEntry.Container, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.WrapContent));
+
+        if (tabCacheEntry.IsComplete || tabCacheEntry.AppendAction == null) {
+            ScheduleLibraryIdlePrewarm(myRenderGen);
             return;
         }
 
-        EnsureLibraryQueryCache(q, libraryCategory);
+        int firstEnd = Math.Min(tabCacheEntry.TotalShowCount, InitialBatchItems);
+        for (int i = 0; i < firstEnd; i += tabCacheEntry.Step) {
+            tabCacheEntry.AppendAction(i);
+            tabCacheEntry.RenderedCount = Math.Min(tabCacheEntry.TotalShowCount, i + tabCacheEntry.Step);
+        }
+        ScheduleLibraryIncrementalRender(
+            myRenderGen,
+            tabCacheEntry.RenderedCount,
+            tabCacheEntry.TotalShowCount,
+            tabCacheEntry.Step,
+            IncrementalBatchItems,
+            tabCacheEntry.AppendAction,
+            () => {
+                tabCacheEntry.OnCompleteAction?.Invoke();
+                tabCacheEntry.IsComplete = true;
+                ScheduleLibraryIdlePrewarm(myRenderGen);
+            },
+            initialDelayMs: slideDelayMs,
+            onBatchProgress: nextCursor => tabCacheEntry.RenderedCount = nextCursor);
+    }
 
-        const int InitialBatchItems = 6;
-        const int IncrementalBatchItems = 6;
+    CachedLibraryTabView CreateRootLibraryTabCacheEntry(
+        LibraryCategory category,
+        string q,
+        string loadedPath,
+        string prefFmt,
+        bool prefsMatchIndex,
+        bool hasAnyActiveFilter,
+        bool hasQuery) {
+        EnsureLibraryQueryCache(q, category);
 
         LinearLayout tabContainer = new(this) { Orientation = Orientation.Vertical };
-        libraryListHost.AddView(tabContainer, new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.WrapContent));
         CachedLibraryTabView tabCacheEntry = new() {
             Container = tabContainer,
             Snap = librarySnapshot,
@@ -345,20 +405,20 @@ public partial class MainActivity {
             PrefFormatKey = prefFmt,
             IsComplete = false
         };
-        cachedLibraryTabViews[tabIdx] = tabCacheEntry;
 
-        if (libraryCategory == LibraryCategory.Albums) {
+        if (category == LibraryCategory.Albums) {
             List<(LibraryAlbumGroup Alb, List<LibraryMergedTrack> Merged)> filtered = cachedQueryAlbums;
             tabCacheEntry.ItemCount = filtered.Count;
-            libraryStatusText.Text = FormatRootTabStatusText(LibraryCategory.Albums, filtered.Count, cacheTag);
             if (filtered.Count == 0) {
                 RenderLibraryEmptyCard(hasAnyActiveFilter && librarySnapshot.Tracks.Count > 0, tabContainer);
                 tabCacheEntry.IsComplete = true;
-                return;
+                return tabCacheEntry;
             }
 
             int showCount = Math.Min(filtered.Count, libraryRenderLimit);
-            void AppendAlbumPair(int i) {
+            tabCacheEntry.TotalShowCount = showCount;
+            tabCacheEntry.Step = 2;
+            tabCacheEntry.AppendAction = i => {
                 LinearLayout gridRow = new(this) {
                     Orientation = Orientation.Horizontal,
                     BaselineAligned = false
@@ -372,24 +432,18 @@ public partial class MainActivity {
                 tabContainer.AddView(gridRow, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.WrapContent) {
                     BottomMargin = Dp(10)
                 });
-            }
+            };
+            tabCacheEntry.OnCompleteAction = () => AddLoadMoreIfNeeded(filtered.Count, showCount, tabContainer);
+            return tabCacheEntry;
+        }
 
-            int firstEnd = Math.Min(showCount, InitialBatchItems);
-            for (int i = 0; i < firstEnd; i += 2) {
-                AppendAlbumPair(i);
-            }
-            ScheduleLibraryIncrementalRender(myRenderGen, firstEnd, showCount, 2, IncrementalBatchItems, AppendAlbumPair, () => {
-                AddLoadMoreIfNeeded(filtered.Count, showCount, tabContainer);
-                tabCacheEntry.IsComplete = true;
-            });
-        } else if (libraryCategory == LibraryCategory.Tracks) {
+        if (category == LibraryCategory.Tracks) {
             List<LibraryMergedTrack> filtered = cachedQueryMergedTracks;
             tabCacheEntry.ItemCount = filtered.Count;
-            libraryStatusText.Text = FormatRootTabStatusText(LibraryCategory.Tracks, filtered.Count, cacheTag);
             if (filtered.Count == 0) {
                 RenderLibraryEmptyCard(hasAnyActiveFilter && librarySnapshot.Tracks.Count > 0, tabContainer);
                 tabCacheEntry.IsComplete = true;
-                return;
+                return tabCacheEntry;
             }
 
             int showCount = Math.Min(filtered.Count, libraryRenderLimit);
@@ -406,7 +460,9 @@ public partial class MainActivity {
                 }
             }
             int renderCount = Math.Min(showCount, queue.Count);
-            void AppendTrackRow(int i) {
+            tabCacheEntry.TotalShowCount = renderCount;
+            tabCacheEntry.Step = 1;
+            tabCacheEntry.AppendAction = i => {
                 LibraryMergedTrack m = filtered[i];
                 LibraryTrackItem chosen = queue[i];
                 tabContainer.AddView(
@@ -420,28 +476,24 @@ public partial class MainActivity {
                     new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.WrapContent) {
                         BottomMargin = Dp(6)
                     });
-            }
+            };
+            tabCacheEntry.OnCompleteAction = () => AddLoadMoreIfNeeded(filtered.Count, renderCount, tabContainer);
+            return tabCacheEntry;
+        }
 
-            int firstEnd = Math.Min(renderCount, InitialBatchItems);
-            for (int i = 0; i < firstEnd; i++) {
-                AppendTrackRow(i);
-            }
-            ScheduleLibraryIncrementalRender(myRenderGen, firstEnd, renderCount, 1, IncrementalBatchItems, AppendTrackRow, () => {
-                AddLoadMoreIfNeeded(filtered.Count, renderCount, tabContainer);
-                tabCacheEntry.IsComplete = true;
-            });
-        } else if (libraryCategory == LibraryCategory.Artists) {
+        if (category == LibraryCategory.Artists) {
             List<(LibraryArtistGroup Art, List<LibraryMergedTrack> Merged)> filtered = cachedQueryArtists;
             tabCacheEntry.ItemCount = filtered.Count;
-            libraryStatusText.Text = FormatRootTabStatusText(LibraryCategory.Artists, filtered.Count, cacheTag);
             if (filtered.Count == 0) {
                 RenderLibraryEmptyCard(hasAnyActiveFilter && librarySnapshot.Tracks.Count > 0, tabContainer);
                 tabCacheEntry.IsComplete = true;
-                return;
+                return tabCacheEntry;
             }
 
             int showCount = Math.Min(filtered.Count, libraryRenderLimit);
-            void AppendArtistRow(int i) {
+            tabCacheEntry.TotalShowCount = showCount;
+            tabCacheEntry.Step = 1;
+            tabCacheEntry.AppendAction = i => {
                 LibraryArtistGroup art = filtered[i].Art;
                 List<LibraryMergedTrack> merged = filtered[i].Merged;
                 List<LibraryTrackItem> artQueue;
@@ -477,68 +529,156 @@ public partial class MainActivity {
                 tabContainer.AddView(row, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.WrapContent) {
                     BottomMargin = Dp(6)
                 });
-            }
+            };
+            tabCacheEntry.OnCompleteAction = () => AddLoadMoreIfNeeded(filtered.Count, showCount, tabContainer);
+            return tabCacheEntry;
+        }
 
-            int firstEnd = Math.Min(showCount, InitialBatchItems);
-            for (int i = 0; i < firstEnd; i++) {
-                AppendArtistRow(i);
+        tabContainer.AddView(BuildFoldersToolbar());
+        List<(LibraryFolderGroup Fld, List<LibraryMergedTrack> Merged)> filteredFolders = cachedQueryFolders;
+        tabCacheEntry.ItemCount = filteredFolders.Count;
+        if (filteredFolders.Count == 0) {
+            RenderLibraryEmptyCard(hasAnyActiveFilter && librarySnapshot.Tracks.Count > 0, tabContainer);
+            tabCacheEntry.IsComplete = true;
+            return tabCacheEntry;
+        }
+
+        int showFolders = Math.Min(filteredFolders.Count, libraryRenderLimit);
+        tabCacheEntry.TotalShowCount = showFolders;
+        tabCacheEntry.Step = 1;
+        tabCacheEntry.AppendAction = i => {
+            LibraryFolderGroup fld = filteredFolders[i].Fld;
+            List<LibraryMergedTrack> merged = filteredFolders[i].Merged;
+            List<LibraryTrackItem> fldQueue;
+            if (cachedFolderQueues.TryGetValue(fld, out var preQueue) && preQueue != null && prefsMatchIndex) {
+                fldQueue = preQueue;
+            } else {
+                fldQueue = new List<LibraryTrackItem>(merged.Count);
+                for (int j = 0; j < merged.Count; j++) {
+                    LibraryTrackItem pref = PickPreferredVariant(merged[j]);
+                    if (pref != null) fldQueue.Add(pref);
+                }
             }
-            ScheduleLibraryIncrementalRender(myRenderGen, firstEnd, showCount, 1, IncrementalBatchItems, AppendArtistRow, () => {
-                AddLoadMoreIfNeeded(filtered.Count, showCount, tabContainer);
-                tabCacheEntry.IsComplete = true;
+            LibraryFolderGroup capturedFld = fld;
+            LinearLayout row = BuildGroupRow(
+                fld.FolderName,
+                $"{string.Format(S["LibSongsCount"], merged.Count)} • {fld.FolderPath}",
+                fldQueue.Count > 0 ? fldQueue[0] : null,
+                fldQueue,
+                () => {
+                    selectedLibraryFolder = capturedFld;
+                    libraryRenderLimit = 72;
+                    RenderLibraryView();
+                },
+                isFolder: true,
+                onHideFolder: () => HideFolderFromLibrary(capturedFld));
+            tabContainer.AddView(row, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.WrapContent) {
+                BottomMargin = Dp(6)
             });
-        } else {
-            tabContainer.AddView(BuildFoldersToolbar());
-            List<(LibraryFolderGroup Fld, List<LibraryMergedTrack> Merged)> filtered = cachedQueryFolders;
-            tabCacheEntry.ItemCount = filtered.Count;
-            libraryStatusText.Text = FormatRootTabStatusText(LibraryCategory.Folders, filtered.Count, cacheTag);
-            if (filtered.Count == 0) {
-                RenderLibraryEmptyCard(hasAnyActiveFilter && librarySnapshot.Tracks.Count > 0, tabContainer);
-                tabCacheEntry.IsComplete = true;
+        };
+        tabCacheEntry.OnCompleteAction = () => AddLoadMoreIfNeeded(filteredFolders.Count, showFolders, tabContainer);
+        return tabCacheEntry;
+    }
+
+    /// <summary>
+    /// W62.6: Gently pre-warms the remaining cold root Library tabs (Albums/Tracks/Artists/Folders) into
+    /// detached off-screen containers (3 items/frame) once the active tab finishes, eliminating cold-start
+    /// category-switching jank while cancelling immediately on any user interaction.
+    /// </summary>
+    void ScheduleLibraryIdlePrewarm(int myRenderGen) {
+        if (uiDestroyed || libraryListHost == null || librarySnapshot == null || IsLibraryBaseIndexStale()) {
+            return;
+        }
+        string q = (librarySearchQuery ?? "").Trim();
+        if (!string.IsNullOrEmpty(q) ||
+            selectedLibraryAlbum != null ||
+            !string.IsNullOrEmpty(selectedLibraryArtist) ||
+            selectedLibraryFolder != null) {
+            return;
+        }
+        if (libraryIdlePrewarmRunnable != null) {
+            libraryListHost.RemoveCallbacks(libraryIdlePrewarmRunnable);
+            libraryIdlePrewarmRunnable = null;
+        }
+
+        string loadedPath = LoadedFile?.Path ?? "";
+        string prefFmt = preferredFormatVariantKey ?? "";
+        bool prefsMatchIndex = cachedBuiltPrefCategory == preferredAudioCategory &&
+            string.Equals(cachedBuiltPrefFormatKey, prefFmt, StringComparison.OrdinalIgnoreCase);
+        bool hasAnyActiveFilter = store.LibraryFilterMode > 0
+            || store.LibraryMediaTypeFilter > 0
+            || store.LibraryFolderFilterMode > 0
+            || store.SmartCleanHiddenFolders.Count > 0
+            || store.LibraryHideNonMusic;
+
+        int targetIdx = -1;
+        for (int i = 0; i < cachedLibraryTabViews.Length; i++) {
+            CachedLibraryTabView e = cachedLibraryTabViews[i];
+            bool validAndDone = e != null &&
+                e.IsComplete &&
+                e.Container != null &&
+                e.Snap == librarySnapshot &&
+                e.Revision == libraryFilterRevision &&
+                e.Limit == libraryRenderLimit &&
+                e.PrefCategory == preferredAudioCategory &&
+                string.Equals(e.PrefFormatKey, prefFmt, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(e.Query, q, StringComparison.Ordinal) &&
+                ((LibraryCategory)i != LibraryCategory.Tracks || string.Equals(e.LoadedPath, loadedPath, StringComparison.OrdinalIgnoreCase));
+            if (!validAndDone) {
+                targetIdx = i;
+                break;
+            }
+        }
+        if (targetIdx < 0) {
+            return;
+        }
+
+        LibraryCategory targetCat = (LibraryCategory)targetIdx;
+        CachedLibraryTabView existing = cachedLibraryTabViews[targetIdx];
+        bool canResume = existing != null &&
+            existing.Container != null &&
+            existing.AppendAction != null &&
+            existing.Snap == librarySnapshot &&
+            existing.Revision == libraryFilterRevision &&
+            existing.Limit == libraryRenderLimit &&
+            existing.PrefCategory == preferredAudioCategory &&
+            string.Equals(existing.PrefFormatKey, prefFmt, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(existing.Query, q, StringComparison.Ordinal) &&
+            (targetCat != LibraryCategory.Tracks || string.Equals(existing.LoadedPath, loadedPath, StringComparison.OrdinalIgnoreCase));
+
+        CachedLibraryTabView entry = canResume ? existing : null;
+        const int PrewarmBatchItems = 3;
+
+        libraryIdlePrewarmRunnable = new Java.Lang.Runnable(() => {
+            if (uiDestroyed || myRenderGen != libraryRenderGeneration || libraryListHost == null || librarySnapshot == null) {
+                libraryIdlePrewarmRunnable = null;
                 return;
             }
-
-            int showCount = Math.Min(filtered.Count, libraryRenderLimit);
-            void AppendFolderRow(int i) {
-                LibraryFolderGroup fld = filtered[i].Fld;
-                List<LibraryMergedTrack> merged = filtered[i].Merged;
-                List<LibraryTrackItem> fldQueue;
-                if (cachedFolderQueues.TryGetValue(fld, out var preQueue) && preQueue != null && prefsMatchIndex) {
-                    fldQueue = preQueue;
-                } else {
-                    fldQueue = new List<LibraryTrackItem>(merged.Count);
-                    for (int j = 0; j < merged.Count; j++) {
-                        LibraryTrackItem pref = PickPreferredVariant(merged[j]);
-                        if (pref != null) fldQueue.Add(pref);
-                    }
-                }
-                LibraryFolderGroup capturedFld = fld;
-                LinearLayout row = BuildGroupRow(
-                    fld.FolderName,
-                    $"{string.Format(S["LibSongsCount"], merged.Count)} • {fld.FolderPath}",
-                    fldQueue.Count > 0 ? fldQueue[0] : null,
-                    fldQueue,
-                    () => {
-                        selectedLibraryFolder = capturedFld;
-                        libraryRenderLimit = 72;
-                        RenderLibraryView();
-                    },
-                    isFolder: true,
-                    onHideFolder: () => HideFolderFromLibrary(capturedFld));
-                tabContainer.AddView(row, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.WrapContent) {
-                    BottomMargin = Dp(6)
-                });
+            if (entry == null) {
+                entry = CreateRootLibraryTabCacheEntry(
+                    targetCat, q, loadedPath, prefFmt, prefsMatchIndex, hasAnyActiveFilter, hasQuery: false);
+                cachedLibraryTabViews[targetIdx] = entry;
             }
-
-            int firstEnd = Math.Min(showCount, InitialBatchItems);
-            for (int i = 0; i < firstEnd; i++) {
-                AppendFolderRow(i);
+            if (entry.IsComplete || entry.AppendAction == null) {
+                libraryIdlePrewarmRunnable = null;
+                ScheduleLibraryIdlePrewarm(myRenderGen);
+                return;
             }
-            ScheduleLibraryIncrementalRender(myRenderGen, firstEnd, showCount, 1, IncrementalBatchItems, AppendFolderRow, () => {
-                AddLoadMoreIfNeeded(filtered.Count, showCount, tabContainer);
-                tabCacheEntry.IsComplete = true;
-            });
-        }
+            int batchEnd = Math.Min(entry.TotalShowCount, entry.RenderedCount + PrewarmBatchItems * entry.Step);
+            for (int idx = entry.RenderedCount; idx < batchEnd; idx += entry.Step) {
+                entry.AppendAction(idx);
+                entry.RenderedCount = Math.Min(entry.TotalShowCount, idx + entry.Step);
+            }
+            if (entry.RenderedCount < entry.TotalShowCount) {
+                libraryListHost.PostOnAnimation(libraryIdlePrewarmRunnable);
+            } else {
+                entry.OnCompleteAction?.Invoke();
+                entry.IsComplete = true;
+                libraryIdlePrewarmRunnable = null;
+                ScheduleLibraryIdlePrewarm(myRenderGen);
+            }
+        });
+        libraryListHost.PostDelayed(libraryIdlePrewarmRunnable, 200);
     }
 
     void AddLoadMoreIfNeeded(int totalCount, int shown, LinearLayout targetHost = null) {

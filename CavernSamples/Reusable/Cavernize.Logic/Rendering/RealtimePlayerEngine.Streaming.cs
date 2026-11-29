@@ -77,7 +77,9 @@ public sealed partial class RealtimePlayerEngine {
             }
             isPreviewingRecordedPerformance = false;
             previewPerformanceTake = null;
+            bs1770PostStage.Reset();
             lgsrStage.Reset();
+            lgsrStage.SetAwaitingTwinDiscovery(false);
             lgsrStage.ClearExplicitLosslessStatus();
             lgsrStage.SetSourceTrackSampleRate(track.SampleRate);
 
@@ -133,7 +135,11 @@ public sealed partial class RealtimePlayerEngine {
         double timelineOffsetSamples = 0.0,
         double timelineDriftPpm = 0.0,
         int timelineOffsetSampleRate = 0,
-        bool invertTimelineMapping = false) {
+        bool invertTimelineMapping = false,
+        float primedTrackLufs = float.NaN,
+        ILosslessReferenceProvider preboundLosslessTwin = null,
+        bool updateLosslessReference = false,
+        bool armLgsrStandbyDelay = false) {
         ArgumentNullException.ThrowIfNull(track);
         if (!track.Supported) {
             throw new NotSupportedException("Track format is not supported by Cavern.");
@@ -147,7 +153,7 @@ public sealed partial class RealtimePlayerEngine {
             CavernizeTrack outgoingTrack = currentTrack;
             double outgoingSampleExact = currentTrackSampleExact;
             if (wasPlaying && hasRenderedAudio) {
-                ArmCrossfadeLocked();
+                ArmForwardCrossfadeLocked(ref outgoingSampleExact);
             }
 
             currentTrack = track;
@@ -190,6 +196,12 @@ public sealed partial class RealtimePlayerEngine {
             subBlockReadOffset = 0;
             lastSourceMaskHash = 0;
 
+            // W62.6: Clear stale BS.1770 state from outgoing track and prime incoming loudness atomically BEFORE sample 0
+            bs1770PostStage.Reset();
+            if (float.IsFinite(primedTrackLufs)) {
+                bs1770PostStage.PrimeInitialTrackLoudnessLufs(primedTrackLufs);
+            }
+
             if (!preserveNeuralStems) {
                 if (neuralStemStage.ActiveSpatialUpmixTrack != null &&
                     !MatchesSeparatedTrack(neuralStemStage.ActiveSpatialUpmixTrack, track)) {
@@ -214,9 +226,16 @@ public sealed partial class RealtimePlayerEngine {
             lgsrStage.Reset();
             lgsrStage.ClearExplicitLosslessStatus();
             lgsrStage.SetSourceTrackSampleRate(track.SampleRate);
+            if (updateLosslessReference) {
+                neuralStemStage.BindLosslessReference(preboundLosslessTwin);
+                lgsrStage.BindLosslessReference(preboundLosslessTwin);
+                sceneHub.BindLosslessReference(preboundLosslessTwin);
+            }
+            lgsrStage.SetAwaitingTwinDiscovery(armLgsrStandbyDelay && preboundLosslessTwin == null);
 
             neuralStemStage.SetSourceTrackSampleRate(track.SampleRate);
             ConfigureListener(resetToStart: false);
+            sceneHub.NeuralDiagnostics = neuralStemStage.BuildDiagnosticsSnapshot();
             sceneHub.LgsrDiagnostics = lgsrStage.BuildDiagnosticsSnapshot();
             IsPlaying = wasPlaying;
         }
@@ -552,12 +571,14 @@ public sealed partial class RealtimePlayerEngine {
                 // Attach Slot 2C LGSR & Slot 2B Multichannel Spatial Karaoke PRE-HRTF on the virtual speaker bus
                 // in Headphone Virtualizer mode (preserving LFE, 0.000° spatial phase, and 3D HRIR cues).
                 bool lgsrActive = lgsrStage.IsActivelyRestoring && !lgsrBypassed;
+                bool lgsrStandby = !lgsrActive && lgsrStage.IsStandbyDelayActive && !lgsrBypassed;
+                bool lgsrBusWired = lgsrActive || lgsrStandby;
                 bool directStemKaraokeActive = isRenderingLiveNeuralSources &&
                     hasDiscreteLiveVocalSource &&
                     neuralStemStage.Config.SpatialKaraokeEnabled;
                 bool karaokeActive = !directStemKaraokeActive && neuralStemStage.IsKaraokeActiveOrRamping;
-                if (HeadphoneVirtualizer && (lgsrActive || karaokeActive)) {
-                    compositePreHrtfBus.First = lgsrActive ? lgsrStage : null;
+                if (HeadphoneVirtualizer && (lgsrBusWired || karaokeActive)) {
+                    compositePreHrtfBus.First = lgsrBusWired ? lgsrStage : null;
                     compositePreHrtfBus.Second = karaokeActive ? neuralStemStage : null;
                     VirtualizerFilter.PreHrtfBusProcessor = compositePreHrtfBus;
                 } else {
@@ -597,7 +618,7 @@ public sealed partial class RealtimePlayerEngine {
                 }
 
                 // Direct 2.0 fallback for Slot 2C LGSR and Slot 2B Spatial Karaoke when Headphone Virtualizer is bypassed
-                if (!HeadphoneVirtualizer && lgsrActive) {
+                if (!HeadphoneVirtualizer && lgsrBusWired) {
                     lgsrStage.ProcessDirectStereoFallback(stereoOutput, outOffset, blockFrames, currentTrackSample, srActive);
                 }
                 if (!HeadphoneVirtualizer && karaokeActive) {
@@ -795,6 +816,136 @@ public sealed partial class RealtimePlayerEngine {
             fadeOutSnapshot[s * 2 + 1] = edgeR * env;
         }
         crossfadeHoldFrames = clampedHold;
+        crossfadeTotal = totalFrames;
+        crossfadeRemaining = totalFrames;
+    }
+
+    /// <summary>
+    /// W62.6: True 32 ms forward-continuation raised-cosine crossfade for FLAC &lt;-&gt; Atmos variant swaps.
+    /// Pre-renders 32 ms FORWARD from the outgoing listener + post-stages (preserving outgoing volume/spatialization)
+    /// while anchoring sample 0 to the exact last delivered output sample (C0 continuity, zero backward double-beat,
+    /// zero hard cut).
+    /// </summary>
+    void ArmForwardCrossfadeLocked(ref double outgoingSampleExact) {
+        if (!hasRenderedAudio || currentTrack == null || listener == null) {
+            ArmCrossfadeLocked();
+            return;
+        }
+        int sr = OutputSampleRate >= 8000 ? OutputSampleRate : Listener.DefaultSampleRate;
+        int totalFrames = Math.Clamp((int)Math.Round(sr * 0.032), 256, crossfadeFrames);
+
+        int lastIdx = lastOutputRingWrite - 1;
+        if (lastIdx < 0) {
+            lastIdx += crossfadeFrames;
+        }
+        float edgeL = lastOutputRing[lastIdx * 2];
+        float edgeR = lastOutputRing[lastIdx * 2 + 1];
+        fadeOutSnapshot[0] = edgeL;
+        fadeOutSnapshot[1] = edgeR;
+
+        int filled = 1;
+        int outTrackSr = currentTrack.SampleRate > 0 ? currentTrack.SampleRate : sr;
+        double tailTrackSampleExact = outgoingSampleExact;
+        if (subBlockAvailableFrames > 0) {
+            outgoingSampleExact = Math.Max(0.0, outgoingSampleExact - subBlockAvailableFrames * (outTrackSr / (double)Math.Max(1, sr)));
+            int take = Math.Min(subBlockAvailableFrames, totalFrames - filled);
+            for (int s = 0; s < take; s++) {
+                int srcIdx = (subBlockReadOffset + s) * 2;
+                int dstIdx = (filled + s) * 2;
+                fadeOutSnapshot[dstIdx] = Math.Clamp(subBlockStaging[srcIdx], -1f, 1f);
+                fadeOutSnapshot[dstIdx + 1] = Math.Clamp(subBlockStaging[srcIdx + 1], -1f, 1f);
+            }
+            filled += take;
+        }
+
+        try {
+            using ListenerContext.Scope listenerScope = listenerContext.EnterScope();
+            ApplyLiveParameters();
+            ApplySourceMutesAndProperties();
+
+            bool lgsrActive = lgsrStage.IsActivelyRestoring && !lgsrBypassed;
+            bool lgsrStandby = !lgsrActive && lgsrStage.IsStandbyDelayActive && !lgsrBypassed;
+            bool lgsrBusWired = lgsrActive || lgsrStandby;
+            bool directStemKaraokeActive = isRenderingLiveNeuralSources &&
+                hasDiscreteLiveVocalSource &&
+                neuralStemStage.Config.SpatialKaraokeEnabled;
+            bool karaokeActive = !directStemKaraokeActive && neuralStemStage.IsKaraokeActiveOrRamping;
+            if (HeadphoneVirtualizer && (lgsrBusWired || karaokeActive)) {
+                compositePreHrtfBus.First = lgsrBusWired ? lgsrStage : null;
+                compositePreHrtfBus.Second = karaokeActive ? neuralStemStage : null;
+                VirtualizerFilter.PreHrtfBusProcessor = compositePreHrtfBus;
+            } else {
+                VirtualizerFilter.PreHrtfBusProcessor = null;
+            }
+
+            IBinauralRenderer renderer = sceneHub.ActiveRenderer ?? virtualizerRenderer;
+            IReadOnlyList<ISpatialStageProcessor> stageProcessors = sceneHub.StageProcessors;
+            IReadOnlyList<IPostProcessingStage> postStages = sceneHub.PostProcessingStages;
+
+            while (filled < totalFrames) {
+                long tailSamplePos = (long)Math.Round(tailTrackSampleExact);
+                if (currentTrack.Length > 0 && tailSamplePos >= currentTrack.Length) {
+                    break;
+                }
+                activeSceneFrame.BeginBlock(
+                    listener.SampleRate,
+                    updateRate,
+                    tailSamplePos,
+                    Stopwatch.GetTimestamp(),
+                    listenerContext.EnvironmentSize,
+                    listenerContext.EnvironmentType,
+                    HeadphoneVirtualizer,
+                    sceneHub.ListenerPose,
+                    sceneHub.ProgramMetadata,
+                    sceneHub.Sources,
+                    forwardTailScratch,
+                    0,
+                    2);
+                for (int p = 0; p < stageProcessors.Count; p++) {
+                    if (stageProcessors[p].IsEnabled) {
+                        stageProcessors[p].Process(activeSceneFrame);
+                    }
+                }
+                int got = renderer.RenderFrame(activeSceneFrame, forwardTailScratch, 0, updateRate);
+                if (got <= 0) {
+                    break;
+                }
+                if (!HeadphoneVirtualizer && lgsrBusWired) {
+                    lgsrStage.ProcessDirectStereoFallback(forwardTailScratch, 0, got, tailSamplePos, sr);
+                }
+                if (!HeadphoneVirtualizer && karaokeActive) {
+                    neuralStemStage.ProcessStereoInterleavedKaraoke(forwardTailScratch, 0, got, tailSamplePos);
+                }
+                for (int p = 0; p < postStages.Count; p++) {
+                    if (postStages[p].IsEnabled) {
+                        postStages[p].ProcessInterleaved(forwardTailScratch, 0, got, 2, activeSceneFrame);
+                    }
+                }
+                int take = Math.Min(got, totalFrames - filled);
+                for (int s = 0; s < take; s++) {
+                    int dstIdx = (filled + s) * 2;
+                    fadeOutSnapshot[dstIdx] = Math.Clamp(forwardTailScratch[s * 2], -1f, 1f);
+                    fadeOutSnapshot[dstIdx + 1] = Math.Clamp(forwardTailScratch[s * 2 + 1], -1f, 1f);
+                }
+                filled += take;
+                tailTrackSampleExact += got * (outTrackSr / (double)Math.Max(1, sr));
+            }
+        } catch {
+            // Fall through to smooth decay tail if outgoing decoder is already at EOF
+        }
+
+        if (filled < totalFrames) {
+            float tailL = fadeOutSnapshot[(filled - 1) * 2];
+            float tailR = fadeOutSnapshot[(filled - 1) * 2 + 1];
+            float invTau = 1f / MathF.Max(24f, (totalFrames - filled) * 0.25f);
+            for (int s = filled; s < totalFrames; s++) {
+                float env = MathF.Exp(-(s - filled + 1) * invTau);
+                fadeOutSnapshot[s * 2] = tailL * env;
+                fadeOutSnapshot[s * 2 + 1] = tailR * env;
+            }
+        }
+
+        crossfadeHoldFrames = 0;
         crossfadeTotal = totalFrames;
         crossfadeRemaining = totalFrames;
     }

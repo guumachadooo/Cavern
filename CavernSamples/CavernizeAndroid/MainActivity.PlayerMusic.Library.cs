@@ -142,8 +142,10 @@ public partial class MainActivity {
                 selectedLibraryFolder = null;
                 libraryRenderLimit = 72;
                 UpdateLibraryCatStyles();
+                bool animateSlide = libraryListHost != null && prevCatIdx != nextCatIdx;
+                pendingLibraryCategorySlideDelayMs = animateSlide ? 185 : 0;
                 RenderLibraryView();
-                if (libraryListHost != null && prevCatIdx != nextCatIdx) {
+                if (animateSlide) {
                     int span = Math.Abs(nextCatIdx - prevCatIdx);
                     float dir = nextCatIdx > prevCatIdx ? 1f : -1f;
                     float distPx = Dp(Math.Min(72, 32 * span));
@@ -156,9 +158,8 @@ public partial class MainActivity {
                     libraryListHost.Animate()
                         .TranslationX(0f)
                         .Alpha(1f)
-                        .SetDuration(210)
+                        .SetDuration(175)
                         .SetInterpolator(new Android.Views.Animations.PathInterpolator(0.22f, 1f, 0.36f, 1f))
-                        .WithLayer()
                         .Start();
                 }
             };
@@ -258,11 +259,17 @@ public partial class MainActivity {
     Dictionary<LibraryArtistGroup, (List<LibraryTrackItem> Queue, int DistinctAlbumCount)> cachedArtistMeta = [];
     Dictionary<LibraryFolderGroup, List<LibraryTrackItem>> cachedFolderQueues = [];
     Java.Lang.Runnable activeLibraryPumpRunnable;
+    Java.Lang.Runnable libraryIdlePrewarmRunnable;
+    int pendingLibraryCategorySlideDelayMs;
 
     void CancelLibraryRenderPump() {
         if (activeLibraryPumpRunnable != null) {
             libraryListHost?.RemoveCallbacks(activeLibraryPumpRunnable);
             activeLibraryPumpRunnable = null;
+        }
+        if (libraryIdlePrewarmRunnable != null) {
+            libraryListHost?.RemoveCallbacks(libraryIdlePrewarmRunnable);
+            libraryIdlePrewarmRunnable = null;
         }
     }
 

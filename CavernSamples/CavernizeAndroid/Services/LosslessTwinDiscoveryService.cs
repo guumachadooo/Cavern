@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Globalization;
@@ -759,73 +760,94 @@ public static partial class LosslessTwinDiscoveryService {
             // Drain stderr asynchronously so FFmpeg never deadlocks on a full 64 KB pipe buffer
             Task<string> stderrTask = proc.StandardError.ReadToEndAsync();
 
-            const int blockFrames = 65536;
+            // W62.6: 16384 floats = 64 KB (<85 KB LOH threshold) rented from ArrayPool so 3s FLAC decode
+            // during live Atmos playback generates zero LOH allocations and zero blocking Gen2 GC audio glitches.
+            const int blockFrames = 16384;
             List<(float[] L, float[] R, int Count)> blocks = [];
-            float[] curL = new float[blockFrames];
-            float[] curR = new float[blockFrames];
+            float[] curL = ArrayPool<float>.Shared.Rent(blockFrames);
+            float[] curR = ArrayPool<float>.Shared.Rent(blockFrames);
             int curCount = 0;
             int totalFrames = 0;
 
-            byte[] buf = new byte[65536];
+            byte[] buf = ArrayPool<byte>.Shared.Rent(65536);
             int carry = 0;
             try {
-                while (totalFrames < MaxDecodedTwinFrames) {
-                    ct.ThrowIfCancellationRequested();
-                    int read = proc.StandardOutput.BaseStream.Read(buf, carry, buf.Length - carry);
-                    if (read <= 0) break;
+                try {
+                    while (totalFrames < MaxDecodedTwinFrames) {
+                        ct.ThrowIfCancellationRequested();
+                        int read = proc.StandardOutput.BaseStream.Read(buf, carry, 65536 - carry);
+                        if (read <= 0) break;
 
-                    int totalBytes = carry + read;
-                    int readyFrames = Math.Min(totalBytes / 8, MaxDecodedTwinFrames - totalFrames);
-                    for (int f = 0; f < readyFrames; f++) {
-                        int off = f * 8;
-                        curL[curCount] = SanitizeFloat(BinaryPrimitives.ReadSingleLittleEndian(buf.AsSpan(off, 4)));
-                        curR[curCount] = SanitizeFloat(BinaryPrimitives.ReadSingleLittleEndian(buf.AsSpan(off + 4, 4)));
-                        curCount++;
-                        totalFrames++;
-                        if (curCount == blockFrames) {
-                            blocks.Add((curL, curR, curCount));
-                            curL = new float[blockFrames];
-                            curR = new float[blockFrames];
-                            curCount = 0;
+                        int totalBytes = carry + read;
+                        int readyFrames = Math.Min(totalBytes / 8, MaxDecodedTwinFrames - totalFrames);
+                        for (int f = 0; f < readyFrames; f++) {
+                            int off = f * 8;
+                            curL[curCount] = SanitizeFloat(BinaryPrimitives.ReadSingleLittleEndian(buf.AsSpan(off, 4)));
+                            curR[curCount] = SanitizeFloat(BinaryPrimitives.ReadSingleLittleEndian(buf.AsSpan(off + 4, 4)));
+                            curCount++;
+                            totalFrames++;
+                            if (curCount == blockFrames) {
+                                blocks.Add((curL, curR, curCount));
+                                curL = ArrayPool<float>.Shared.Rent(blockFrames);
+                                curR = ArrayPool<float>.Shared.Rent(blockFrames);
+                                curCount = 0;
+                                if ((blocks.Count & 15) == 0) {
+                                    Thread.Yield();
+                                }
+                            }
+                        }
+
+                        int consumed = readyFrames * 8;
+                        carry = totalBytes - consumed;
+                        if (carry > 0) {
+                            Buffer.BlockCopy(buf, consumed, buf, 0, carry);
+                        }
+                        if (totalFrames >= MaxDecodedTwinFrames) {
+                            try { proc.Kill(entireProcessTree: true); } catch { }
+                            break;
                         }
                     }
-
-                    int consumed = readyFrames * 8;
-                    carry = totalBytes - consumed;
-                    if (carry > 0) {
-                        Buffer.BlockCopy(buf, consumed, buf, 0, carry);
-                    }
-                    if (totalFrames >= MaxDecodedTwinFrames) {
-                        try { proc.Kill(entireProcessTree: true); } catch { }
-                        break;
-                    }
+                } catch (OperationCanceledException) {
+                    try { proc.Kill(entireProcessTree: true); } catch { }
+                    throw;
+                } finally {
+                    try { proc.WaitForExit(2000); } catch { }
+                    try { stderrTask.Wait(400); } catch { }
                 }
-            } catch (OperationCanceledException) {
-                try { proc.Kill(entireProcessTree: true); } catch { }
-                throw;
+
+                if (curCount > 0) {
+                    blocks.Add((curL, curR, curCount));
+                    curL = null;
+                    curR = null;
+                }
+                if (totalFrames < SubSampleSyncEngine.GccFftSize) {
+                    return false;
+                }
+
+                left = new float[totalFrames];
+                right = new float[totalFrames];
+                int dst = 0;
+                for (int b = 0; b < blocks.Count; b++) {
+                    var (bL, bR, cnt) = blocks[b];
+                    Array.Copy(bL, 0, left, dst, cnt);
+                    Array.Copy(bR, 0, right, dst, cnt);
+                    dst += cnt;
+                    ArrayPool<float>.Shared.Return(bL);
+                    ArrayPool<float>.Shared.Return(bR);
+                    blocks[b] = default;
+                }
+                return true;
             } finally {
-                try { proc.WaitForExit(2000); } catch { }
-                try { stderrTask.Wait(400); } catch { }
+                ArrayPool<byte>.Shared.Return(buf);
+                if (curL != null) ArrayPool<float>.Shared.Return(curL);
+                if (curR != null) ArrayPool<float>.Shared.Return(curR);
+                for (int b = 0; b < blocks.Count; b++) {
+                    var (bL, bR, _) = blocks[b];
+                    if (bL != null) ArrayPool<float>.Shared.Return(bL);
+                    if (bR != null) ArrayPool<float>.Shared.Return(bR);
+                    blocks[b] = default;
+                }
             }
-
-            if (curCount > 0) {
-                blocks.Add((curL, curR, curCount));
-            }
-            if (totalFrames < SubSampleSyncEngine.GccFftSize) {
-                return false;
-            }
-
-            left = new float[totalFrames];
-            right = new float[totalFrames];
-            int dst = 0;
-            for (int b = 0; b < blocks.Count; b++) {
-                var (bL, bR, cnt) = blocks[b];
-                Array.Copy(bL, 0, left, dst, cnt);
-                Array.Copy(bR, 0, right, dst, cnt);
-                dst += cnt;
-                blocks[b] = default;
-            }
-            return true;
         } catch (OperationCanceledException) {
             throw;
         } catch {

@@ -80,6 +80,7 @@ public sealed partial class RealtimePlayerEngine : IDisposable {
     bool hasRenderedAudio;
     bool hasMeasuredLiveSourceRms;
     readonly float[] fadeOutSnapshot = new float[crossfadeFrames * 2];
+    readonly float[] forwardTailScratch = new float[updateRate * 2];
     int crossfadeRemaining;
     int crossfadeTotal;
     int crossfadeHoldFrames;
@@ -906,14 +907,18 @@ public sealed partial class RealtimePlayerEngine : IDisposable {
     public void BindLosslessReference(ILosslessReferenceProvider provider) {
         lock (renderLock) {
             bool wasActive = lgsrStage.IsActivelyRestoring && !lgsrBypassed;
+            bool wasStandby = lgsrStage.IsStandbyDelayActive && !lgsrBypassed;
             neuralStemStage.BindLosslessReference(provider);
             lgsrStage.BindLosslessReference(provider);
             sceneHub.BindLosslessReference(provider);
             bool nowActive = lgsrStage.IsActivelyRestoring && !lgsrBypassed;
             if (!wasActive && nowActive) {
-                // W62.5: LgsrSpectralFusionEngine self-primes dry->WOLA with zero silence/dropout; no playback stutter needed.
-                lgsrStage.Reset();
-            } else if (wasActive && !nowActive && IsPlaying && hasRenderedAudio) {
+                // W62.6: When promoting from COLA-primed standby delay, LgsrStageProcessor already executed
+                // TransitionFromStandbyToActive() with <1e-5 continuity error; only Reset on cold bind.
+                if (!wasStandby) {
+                    lgsrStage.Reset();
+                }
+            } else if ((wasActive || wasStandby) && !nowActive && IsPlaying && hasRenderedAudio) {
                 ArmCrossfadeLocked();
             }
             sceneHub.NeuralDiagnostics = neuralStemStage.BuildDiagnosticsSnapshot();
