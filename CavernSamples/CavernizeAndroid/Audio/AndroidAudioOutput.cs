@@ -203,6 +203,14 @@ public sealed partial class AndroidAudioOutput : IDisposable {
     int usbDetachEpoch;
     volatile bool legacyTrackFlushRequested;
     bool lastHeadphoneVirtualizer;
+    bool hasPublishedDiag;
+    AudioOutputDiagnostics lastPublishedDiag;
+    ProAudioDuplexDiagnostics lastPublishedProAudioDiag;
+    AudioDeviceRouteInfo cachedHeadphoneLabelRoute;
+    string cachedHeadphoneLabelText = string.Empty;
+    string cachedUsbLabelSource = string.Empty;
+    string cachedUsbMicLabelText = string.Empty;
+    string cachedUsbOutLabelText = string.Empty;
 
     // W48: Zero-GC fallback AudioRecord capture for Studio vocal recording when Path A/B duplex is inactive
     readonly short[] fallbackMicPcm16 = new short[1024];
@@ -604,7 +612,7 @@ public sealed partial class AndroidAudioOutput : IDisposable {
                     long nowMs = System.Environment.TickCount64;
                     if (nowMs - lastDiagPublishMs >= 350) {
                         lastDiagPublishMs = nowMs;
-                        PublishDiagnostics();
+                        PublishDiagnostics(forceEmit: false);
                     }
                 }
             } else {
@@ -747,7 +755,7 @@ public sealed partial class AndroidAudioOutput : IDisposable {
             }
             if (nowMs - lastDiagPublishMs >= 350) {
                 lastDiagPublishMs = nowMs;
-                PublishDiagnostics();
+                PublishDiagnostics(forceEmit: false);
             }
             if (bufferedFrames >= maxBuffered) {
                 Thread.Sleep(1);

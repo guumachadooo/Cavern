@@ -59,9 +59,9 @@ public sealed partial class RealtimePlayerEngine : IDisposable {
     // over Cavern's 256-sample spatial update rate without stalls or allocations.
     readonly float[] subBlockStaging = new float[updateRate * 2];
     int subBlockReadOffset;
-    int subBlockAvailableFrames;
+    volatile int subBlockAvailableFrames;
 
-    CavernizeTrack currentTrack;
+    volatile CavernizeTrack currentTrack;
     UpmixingSettings upmixingSettings = new(true);
     RenderingSettings renderingSettings = new();
     readonly ListenerContext listenerContext = new();
@@ -98,7 +98,7 @@ public sealed partial class RealtimePlayerEngine : IDisposable {
     Source[] liveNeuralSources = Array.Empty<Source>();
     NeuralStemRole[] liveNeuralSourceRoles = Array.Empty<NeuralStemRole>();
     bool hasDiscreteLiveVocalSource;
-    bool isRenderingLiveNeuralSources;
+    volatile bool isRenderingLiveNeuralSources;
     bool choreoPositionsApplied;
     NeuralSeparatedTrack cachedHybridTrack;
     float[][] cachedHybrid714Buses;
@@ -106,6 +106,7 @@ public sealed partial class RealtimePlayerEngine : IDisposable {
     int hybrid714BuildCount;
     long pipelineConfigGen;
     int lohCompactPending;
+    int seekReconfiguringCount;
     volatile bool isDisposed;
     ProgressiveNeuralStemUpdater progressiveNeuralUpdater;
     readonly CompositePreHrtfBusProcessor compositePreHrtfBus = new();
@@ -119,8 +120,8 @@ public sealed partial class RealtimePlayerEngine : IDisposable {
 
     // Zero-GC Studio recorded performance take preview state
     readonly float[] previewVocalScratch = new float[updateRate * framesPerChunk * 2];
-    PerformanceRecordingTake previewPerformanceTake;
-    bool isPreviewingRecordedPerformance;
+    volatile PerformanceRecordingTake previewPerformanceTake;
+    volatile bool isPreviewingRecordedPerformance;
 
     sealed class StatefulLr4Crossover {
         readonly double a1, a2, lpB0, lpB1, lpB2, hpB0, hpB1, hpB2;
@@ -337,9 +338,20 @@ public sealed partial class RealtimePlayerEngine : IDisposable {
     /// Applies updated Wave F physical transaural XTC speaker spatializer configuration safely in real time.
     /// </summary>
     public void ApplyTransauralXtcConfig(TransauralXtcConfig config) {
+        TransauralXtcConfig safe = (config ?? TransauralXtcConfig.Default).Sanitize();
+        TransauralXtcConfig cur = transauralXtcPostStage.Config;
+        if (cur != null &&
+            cur.Enabled == safe.Enabled &&
+            cur.Preset == safe.Preset &&
+            MathF.Abs(cur.Strength - safe.Strength) < 1e-4f &&
+            cur.AutoBypassOnHeadphones == safe.AutoBypassOnHeadphones &&
+            MathF.Abs(cur.CustomSpanMeters - safe.CustomSpanMeters) < 1e-4f &&
+            MathF.Abs(cur.CustomDistanceMeters - safe.CustomDistanceMeters) < 1e-4f) {
+            return;
+        }
         lock (renderLock) {
             transauralXtcPostStage.Configure(OutputSampleRate, 2);
-            transauralXtcPostStage.ApplyConfig(config);
+            transauralXtcPostStage.ApplyConfig(safe);
             SyncExternalizationLocked();
         }
     }
@@ -418,13 +430,7 @@ public sealed partial class RealtimePlayerEngine : IDisposable {
     /// True when the active <see cref="Listener"/> is rendering live separated neural PCM stems as 3D objects
     /// or Hybrid Neural+DirAC 7.1.4 virtual feeds.
     /// </summary>
-    public bool IsLiveNeuralStemPlaybackActive {
-        get {
-            lock (renderLock) {
-                return isRenderingLiveNeuralSources;
-            }
-        }
-    }
+    public bool IsLiveNeuralStemPlaybackActive => isRenderingLiveNeuralSources;
 
     /// <summary>
     /// Total number of full-track 7.1.4 Hybrid Neural+DirAC bus syntheses performed by this engine instance.
@@ -1215,6 +1221,14 @@ public sealed partial class RealtimePlayerEngine : IDisposable {
     /// </summary>
     public void ApplyExternalizationConfig(PhysicalExternalizationConfig config) {
         lock (renderLock) {
+            bool speakerOrXtcBypass = !transauralXtcPostStage.IsHeadphoneRoute || transauralXtcPostStage.IsActivelyProcessing;
+            bool bypassBrirAndIsm = sceneHub.IsMeasuredBrirActive || VirtualizerFilter.IsMeasuredBrirActive || speakerOrXtcBypass;
+            Vector3 envNow = EnvironmentSize;
+            if (externalizationConfig.Equals(config) &&
+                lastExternalizationBrirState == bypassBrirAndIsm &&
+                lastExternalizationEnvSize == envNow) {
+                return;
+            }
             bool structuralChange =
                 externalizationConfig.IsmRoomEnabled != config.IsmRoomEnabled ||
                 externalizationConfig.RoomPreset != config.RoomPreset ||
@@ -1278,7 +1292,13 @@ public sealed partial class RealtimePlayerEngine : IDisposable {
     /// </summary>
     public void ApplyLoudnessConfig(PsychoacousticLoudnessConfig config) {
         PsychoacousticLoudnessConfig safe = (config ?? PsychoacousticLoudnessConfig.Default).Sanitize();
+        if (loudnessConfig != null && loudnessConfig.Equals(safe)) {
+            return;
+        }
         lock (renderLock) {
+            if (loudnessConfig != null && loudnessConfig.Equals(safe)) {
+                return;
+            }
             loudnessConfig = safe;
             iso226PostStage.ApplyParameters(
                 safe.Iso226Enabled,
@@ -1410,18 +1430,16 @@ public sealed partial class RealtimePlayerEngine : IDisposable {
     /// </summary>
     public double HeardSeconds {
         get {
-            double totalSec;
-            double curSec;
-            double stagedSec;
-            lock (renderLock) {
-                if (currentTrack == null || currentTrack.SampleRate <= 0) {
-                    return 0.0;
-                }
-                totalSec = currentTrack.Length / (double)currentTrack.SampleRate;
-                curSec = currentTrackSample / (double)currentTrack.SampleRate;
-                int outSr = OutputSampleRate > 0 ? OutputSampleRate : Listener.DefaultSampleRate;
-                stagedSec = subBlockAvailableFrames > 0 ? subBlockAvailableFrames / (double)outSr : 0.0;
+            CavernizeTrack track = currentTrack;
+            if (track == null || track.SampleRate <= 0) {
+                return 0.0;
             }
+            int sr = track.SampleRate;
+            double totalSec = track.Length / (double)sr;
+            double curSec = Volatile.Read(ref currentTrackSample) / (double)sr;
+            int outSr = OutputSampleRate > 0 ? OutputSampleRate : Listener.DefaultSampleRate;
+            int stagedFrames = subBlockAvailableFrames;
+            double stagedSec = stagedFrames > 0 ? stagedFrames / (double)outSr : 0.0;
             double heard = curSec - stagedSec - OutputPipelineLatencySeconds;
             return totalSec > 0.0 ? Math.Clamp(heard, 0.0, totalSec) : Math.Max(0.0, heard);
         }
@@ -1433,20 +1451,16 @@ public sealed partial class RealtimePlayerEngine : IDisposable {
     public void RegisterOutputFlushCallback(Action flushCallback) => outputFlushCallback = flushCallback;
 
     /// <summary>Current track sample position (in native track sample rate units).</summary>
-    public long CurrentTrackSample {
-        get {
-            lock (renderLock) {
-                return currentTrackSample;
-            }
-        }
-    }
+    public long CurrentTrackSample => Volatile.Read(ref currentTrackSample);
 
     /// <summary>True when Studio recorded vocal performance take preview is actively mixed into playback.</summary>
     public bool IsPreviewingRecordedPerformance {
         get {
-            lock (renderLock) {
-                return isPreviewingRecordedPerformance && previewPerformanceTake != null && previewPerformanceTake.HasAudio;
+            if (!isPreviewingRecordedPerformance) {
+                return false;
             }
+            PerformanceRecordingTake take = previewPerformanceTake;
+            return take != null && take.HasAudio;
         }
     }
 

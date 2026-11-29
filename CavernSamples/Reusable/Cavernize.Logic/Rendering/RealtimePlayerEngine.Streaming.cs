@@ -249,26 +249,47 @@ public sealed partial class RealtimePlayerEngine {
     /// </summary>
     public void Seek(double seconds) {
         bool didSeek = false;
-        lock (renderLock) {
-            if (currentTrack == null) {
-                return;
+        bool rebuiltSources = false;
+        Interlocked.Increment(ref seekReconfiguringCount);
+        try {
+            lock (renderLock) {
+                CavernizeTrack track = currentTrack;
+                if (track == null) {
+                    return;
+                }
+                if (IsPlaying && hasRenderedAudio) {
+                    ArmCrossfadeLocked();
+                }
+                long targetSample = (long)Math.Round(seconds * track.SampleRate);
+                long sought = track.Seek(targetSample);
+                Volatile.Write(ref currentTrackSample, sought);
+                currentTrackSampleExact = sought;
+                subBlockAvailableFrames = 0;
+                subBlockReadOffset = 0;
+
+                // Fast-path direct WAV/PCM seek avoids rebuilding Listener + VirtualizerFilter (~15 ms savings)
+                bool canFastSeek = listener != null &&
+                    !isRenderingLiveNeuralSources &&
+                    track.Reader is RIFFWaveReader &&
+                    track.ActiveTelemetryProvider == null;
+                if (canFastSeek) {
+                    ResetSourceAccumulatorsLocked();
+                } else {
+                    ConfigureListener(resetToStart: false);
+                    rebuiltSources = true;
+                }
+                sceneHub.ResetStatefulStages();
+                OutputPipelineLatencySeconds = 0.0;
+                didSeek = true;
             }
-            if (IsPlaying && hasRenderedAudio) {
-                ArmCrossfadeLocked();
-            }
-            long targetSample = (long)Math.Round(seconds * currentTrack.SampleRate);
-            Volatile.Write(ref currentTrackSample, currentTrack.Seek(targetSample));
-            currentTrackSampleExact = currentTrackSample;
-            subBlockAvailableFrames = 0;
-            subBlockReadOffset = 0;
-            ConfigureListener(resetToStart: false);
-            sceneHub.ResetStatefulStages();
-            OutputPipelineLatencySeconds = 0.0;
-            didSeek = true;
+        } finally {
+            Interlocked.Decrement(ref seekReconfiguringCount);
         }
         if (didSeek) {
             outputFlushCallback?.Invoke();
-            SourcesRebuilt?.Invoke();
+            if (rebuiltSources) {
+                SourcesRebuilt?.Invoke();
+            }
         }
     }
 
@@ -281,6 +302,15 @@ public sealed partial class RealtimePlayerEngine {
     public int RenderNextInterleavedBlock(float[] stereoOutput, int maxStereoFrames) {
         if (stereoOutput == null || maxStereoFrames <= 0) {
             return 0;
+        }
+
+        // Never stall the RT audio thread behind an active Seek() listener rebuild: return a zero-wait
+        // silent block immediately (flushed cleanly by outputFlushCallback as soon as Seek() finishes).
+        if (Volatile.Read(ref seekReconfiguringCount) > 0) {
+            int safeFrames = Math.Min(maxStereoFrames, stereoOutput.Length / 2);
+            Array.Clear(stereoOutput, 0, safeFrames * 2);
+            Volatile.Write(ref lastRenderLockWaitMs, 0.0);
+            return safeFrames;
         }
 
         bool reachedEnd = false;

@@ -88,6 +88,32 @@ public static class OnnxQnnContextCacheManager {
     }
 
     /// <summary>
+    /// Returns the already-cached QNN hardware capability snapshot without performing any filesystem I/O.
+    /// </summary>
+    public static QnnHardwareCapabilitySnapshot TryGetCachedCapabilities() => cachedCapability;
+
+    /// <summary>
+    /// Returns the cached QNN capability snapshot or an instant zero-I/O SoC fallback while background probe warms.
+    /// </summary>
+    public static QnnHardwareCapabilitySnapshot GetCachedCapabilitiesOrDefault() {
+        QnnHardwareCapabilitySnapshot snap = cachedCapability;
+        if (snap != null) {
+            return snap;
+        }
+        string socMfg = OperatingSystem.IsAndroidVersionAtLeast(31) ? (Build.SocManufacturer ?? "") : "";
+        string socMod = OperatingSystem.IsAndroidVersionAtLeast(31) ? (Build.SocModel ?? "") : "";
+        string socLabel = string.IsNullOrWhiteSpace(socMod)
+            ? (Build.Hardware ?? "ARM64")
+            : $"{socMfg} {socMod}".Trim();
+        return new QnnHardwareCapabilitySnapshot {
+            IsQualcommSoc = OnnxRuntimeInstallerService.IsQualcommSnapdragonDevice(),
+            SocLabel = socLabel,
+            BuildFingerprint = Build.Fingerprint ?? "unknown",
+            Summary = $"{socLabel} · WebGPU/KleidiAI"
+        };
+    }
+
+    /// <summary>
     /// Probes W^X <c>NativeLibraryDir</c> and read-only <c>/vendor/lib64</c> Hexagon CDSP capabilities once per process.
     /// </summary>
     public static QnnHardwareCapabilitySnapshot ProbeDeviceQnnCapabilities(Context context) {

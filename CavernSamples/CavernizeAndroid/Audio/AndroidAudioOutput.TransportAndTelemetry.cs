@@ -594,7 +594,7 @@ public sealed partial class AndroidAudioOutput {
         engine.LiveMicBridge.UpdateHardwarePreAmpSnapshot(merged);
     }
 
-    void PublishDiagnostics(UsbProAudioDeviceSnapshot usbSnapOverride = null) {
+    void PublishDiagnostics(UsbProAudioDeviceSnapshot usbSnapOverride = null, bool forceEmit = true) {
         if (activeBackend != ActiveProAudioBackendKind.LegacyAudioTrack &&
             NativeProAudioBridge.TryGetStatus(out NativeProAudioStatus nativeStatus)) {
             int sr = nativeStatus.SampleRate >= 44100 ? nativeStatus.SampleRate : Math.Max(44100, activeSampleRate);
@@ -631,8 +631,13 @@ public sealed partial class AndroidAudioOutput {
 
             Diagnostics = diag;
             engine.SceneHub.AudioDiagnostics = diag;
-            DiagnosticsUpdated?.Invoke(diag);
-            PublishProAudioDiagnostics(nativeStatus, usbSnap);
+            bool diagChanged = forceEmit || !hasPublishedDiag || HasAudioDiagChanged(lastPublishedDiag, diag);
+            if (diagChanged) {
+                hasPublishedDiag = true;
+                lastPublishedDiag = diag;
+                DiagnosticsUpdated?.Invoke(diag);
+            }
+            PublishProAudioDiagnostics(nativeStatus, usbSnap, forceEmit: forceEmit);
             return;
         }
 
@@ -672,11 +677,26 @@ public sealed partial class AndroidAudioOutput {
 
             Diagnostics = diag;
             engine.SceneHub.AudioDiagnostics = diag;
-            DiagnosticsUpdated?.Invoke(diag);
+            bool diagChanged = forceEmit || !hasPublishedDiag || HasAudioDiagChanged(lastPublishedDiag, diag);
+            if (diagChanged) {
+                hasPublishedDiag = true;
+                lastPublishedDiag = diag;
+                DiagnosticsUpdated?.Invoke(diag);
+            }
         }
 
-        PublishProAudioDiagnostics(usbSnapOverride: usbSnapOverride);
+        PublishProAudioDiagnostics(usbSnapOverride: usbSnapOverride, forceEmit: forceEmit);
     }
+
+    static bool HasAudioDiagChanged(AudioOutputDiagnostics a, AudioOutputDiagnostics b) =>
+        a.SampleRate != b.SampleRate ||
+        a.IsFloat32 != b.IsFloat32 ||
+        a.IsLowLatency != b.IsLowLatency ||
+        a.IsUsbDacPreferred != b.IsUsbDacPreferred ||
+        a.FramesPerBurst != b.FramesPerBurst ||
+        a.UnderrunCount != b.UnderrunCount ||
+        !string.Equals(a.DeviceName, b.DeviceName, StringComparison.Ordinal) ||
+        MathF.Abs(a.EstimatedLatencyMs - b.EstimatedLatencyMs) >= 2.0f;
 
     /// <summary>
     /// Live legacy <see cref="AudioTrack.UnderrunCount"/> (API &gt;= 24); returns 0 when native Path A/B is active
@@ -702,7 +722,10 @@ public sealed partial class AndroidAudioOutput {
         }
     }
 
-    void PublishProAudioDiagnostics(NativeProAudioStatus? nativeStatus = null, UsbProAudioDeviceSnapshot usbSnapOverride = null) {
+    void PublishProAudioDiagnostics(
+        NativeProAudioStatus? nativeStatus = null,
+        UsbProAudioDeviceSnapshot usbSnapOverride = null,
+        bool forceEmit = true) {
         UsbProAudioDeviceSnapshot usbSnap = usbSnapOverride ?? usbManager?.CurrentSnapshot;
         bool hasNative = nativeStatus.HasValue;
         NativeProAudioStatus st = nativeStatus ?? default;
@@ -724,11 +747,16 @@ public sealed partial class AndroidAudioOutput {
 
         bool isFullDuplex = hasNative ? st.IsFullDuplex != 0 : engine.LiveMicBridge.IsActive;
         ProAudioMicSource micSource = proAudioConfig.MicSource;
+        string usbDisp = usbSnap?.DisplayName ?? string.Empty;
+        if (!string.Equals(cachedUsbLabelSource, usbDisp, StringComparison.Ordinal)) {
+            cachedUsbLabelSource = usbDisp;
+            cachedUsbMicLabelText = !string.IsNullOrEmpty(usbDisp) ? $"{usbDisp} (USB UAC2)" : "USB Interface Mic (UAC2)";
+            cachedUsbOutLabelText = !string.IsNullOrEmpty(usbDisp) ? $"{usbDisp} (USB UAC2)" : "USB DAC Headphones (UAC2)";
+        }
+
         string activeInputLabel;
         if (activeBackend == ActiveProAudioBackendKind.LibUsbUac2Direct && isFullDuplex) {
-            activeInputLabel = !string.IsNullOrEmpty(usbSnap?.DisplayName)
-                ? $"{usbSnap.DisplayName} (USB UAC2)"
-                : "USB Interface Mic (UAC2)";
+            activeInputLabel = cachedUsbMicLabelText;
         } else if (!string.IsNullOrEmpty(resolvedInputSourceName)) {
             activeInputLabel = resolvedInputSourceName;
         } else if (!string.IsNullOrEmpty(lastRouteInfo?.InputDisplayName)) {
@@ -741,45 +769,94 @@ public sealed partial class AndroidAudioOutput {
 
         string headphoneOutputLabel;
         if (activeBackend == ActiveProAudioBackendKind.LibUsbUac2Direct) {
-            headphoneOutputLabel = !string.IsNullOrEmpty(usbSnap?.DisplayName)
-                ? $"{usbSnap.DisplayName} (USB UAC2)"
-                : "USB DAC Headphones (UAC2)";
+            headphoneOutputLabel = cachedUsbOutLabelText;
         } else if (lastRouteInfo != null && lastRouteInfo.IsHeadphoneRoute) {
-            headphoneOutputLabel = $"{lastRouteInfo.DisplayName} ({lastRouteInfo.Transport})";
+            if (!ReferenceEquals(cachedHeadphoneLabelRoute, lastRouteInfo)) {
+                cachedHeadphoneLabelRoute = lastRouteInfo;
+                cachedHeadphoneLabelText = $"{lastRouteInfo.DisplayName} ({lastRouteInfo.Transport})";
+            }
+            headphoneOutputLabel = cachedHeadphoneLabelText;
         } else if (activeTransport == AudioDeviceTransport.BuiltinSpeaker) {
             headphoneOutputLabel = "Built-in Speaker";
         } else {
             headphoneOutputLabel = !string.IsNullOrEmpty(preferredDeviceName) ? preferredDeviceName : "Default Output";
         }
 
+        bool nativeLibLoaded = NativeProAudioBridge.IsAvailable;
+        bool usbDetected = usbSnap?.IsAttached ?? false;
+        bool usbPerm = usbSnap?.HasPermission ?? false;
+        bool isExclusive = hasNative && st.IsExclusive != 0;
+        string devName = !string.IsNullOrEmpty(usbDisp) ? usbDisp : preferredDeviceName;
+        int vendorId = usbSnap?.VendorId ?? 0;
+        int productId = usbSnap?.ProductId ?? 0;
+        ScarlettGeneration scarlettGen = usbSnap?.ScarlettGeneration ?? ScarlettGeneration.None;
+        int outSr = hasNative && st.SampleRate >= 44100 ? st.SampleRate : Math.Max(44100, activeSampleRate);
+        int bitDepth = hasNative && st.BitDepth > 0 ? st.BitDepth : (activeIsFloat32 ? 32 : 16);
+        int bufFrames = hasNative && st.BufferFrames > 0 ? st.BufferFrames : activeFramesPerWrite;
+        float driftPpm = hasNative ? st.AsyncDriftPpm : 0f;
+        int outXRuns = hasNative ? st.OutputXRuns : Diagnostics.UnderrunCount;
+        int inXRuns = hasNative ? st.InputXRuns : 0;
+        float micRms = isFullDuplex ? engine.LiveMicBridge.RmsDbfs : -96f;
+        float micPeak = isFullDuplex ? engine.LiveMicBridge.PeakDbfs : -96f;
+
+        ProAudioDuplexDiagnostics prev = lastPublishedProAudioDiag;
+        if (!forceEmit && prev != null &&
+            prev.ActiveBackend == activeBackend &&
+            prev.NativeLibraryLoaded == nativeLibLoaded &&
+            prev.UsbInterfaceDetected == usbDetected &&
+            prev.UsbPermissionGranted == usbPerm &&
+            prev.IsFullDuplexActive == isFullDuplex &&
+            prev.IsExclusiveHardwareBypass == isExclusive &&
+            prev.VendorId == vendorId &&
+            prev.ProductId == productId &&
+            prev.ScarlettGeneration == scarlettGen &&
+            prev.SampleRate == outSr &&
+            prev.BitDepth == bitDepth &&
+            prev.BufferFrames == bufFrames &&
+            prev.IsLatencyCalibrated == isCalibrated &&
+            prev.OutputXRuns == outXRuns &&
+            prev.InputXRuns == inXRuns &&
+            prev.MicSource == micSource &&
+            MathF.Abs(prev.RoundTripLatencyMs - rttMs) < 2.0f &&
+            MathF.Abs(prev.AsyncClockDriftPpm - driftPpm) < 1.0f &&
+            (!isFullDuplex || (MathF.Abs(prev.MicRmsDbfs - micRms) < 0.5f && MathF.Abs(prev.MicPeakDbfs - micPeak) < 0.5f)) &&
+            string.Equals(prev.DeviceName, devName, StringComparison.Ordinal) &&
+            string.Equals(prev.ClockSyncMode, syncModeText, StringComparison.Ordinal) &&
+            string.Equals(prev.ActiveInputSource, activeInputLabel, StringComparison.Ordinal) &&
+            string.Equals(prev.HeadphoneOutputMode, headphoneOutputLabel, StringComparison.Ordinal) &&
+            string.Equals(prev.StatusNote, lastProAudioStatusNote, StringComparison.Ordinal)) {
+            return;
+        }
+
         ProAudioDuplexDiagnostics paDiag = new() {
             ActiveBackend = activeBackend,
-            NativeLibraryLoaded = NativeProAudioBridge.IsAvailable,
-            UsbInterfaceDetected = usbSnap?.IsAttached ?? false,
-            UsbPermissionGranted = usbSnap?.HasPermission ?? false,
+            NativeLibraryLoaded = nativeLibLoaded,
+            UsbInterfaceDetected = usbDetected,
+            UsbPermissionGranted = usbPerm,
             IsFullDuplexActive = isFullDuplex,
-            IsExclusiveHardwareBypass = hasNative && st.IsExclusive != 0,
-            DeviceName = !string.IsNullOrEmpty(usbSnap?.DisplayName) ? usbSnap.DisplayName : preferredDeviceName,
-            VendorId = usbSnap?.VendorId ?? 0,
-            ProductId = usbSnap?.ProductId ?? 0,
-            ScarlettGeneration = usbSnap?.ScarlettGeneration ?? ScarlettGeneration.None,
-            SampleRate = hasNative && st.SampleRate >= 44100 ? st.SampleRate : Math.Max(44100, activeSampleRate),
-            BitDepth = hasNative && st.BitDepth > 0 ? st.BitDepth : (activeIsFloat32 ? 32 : 16),
-            BufferFrames = hasNative && st.BufferFrames > 0 ? st.BufferFrames : activeFramesPerWrite,
+            IsExclusiveHardwareBypass = isExclusive,
+            DeviceName = devName,
+            VendorId = vendorId,
+            ProductId = productId,
+            ScarlettGeneration = scarlettGen,
+            SampleRate = outSr,
+            BitDepth = bitDepth,
+            BufferFrames = bufFrames,
             ClockSyncMode = syncModeText,
-            AsyncClockDriftPpm = hasNative ? st.AsyncDriftPpm : 0f,
+            AsyncClockDriftPpm = driftPpm,
             RoundTripLatencyMs = rttMs,
             IsLatencyCalibrated = isCalibrated,
-            OutputXRuns = hasNative ? st.OutputXRuns : Diagnostics.UnderrunCount,
-            InputXRuns = hasNative ? st.InputXRuns : 0,
-            MicRmsDbfs = engine.LiveMicBridge.RmsDbfs,
-            MicPeakDbfs = engine.LiveMicBridge.PeakDbfs,
+            OutputXRuns = outXRuns,
+            InputXRuns = inXRuns,
+            MicRmsDbfs = micRms,
+            MicPeakDbfs = micPeak,
             MicSource = micSource,
             ActiveInputSource = activeInputLabel,
             HeadphoneOutputMode = headphoneOutputLabel,
             StatusNote = lastProAudioStatusNote
         };
 
+        lastPublishedProAudioDiag = paDiag;
         ProAudioDiagnostics = paDiag;
         engine.SceneHub.ProAudioDiagnostics = paDiag;
         ProAudioDiagnosticsUpdated?.Invoke(paDiag);

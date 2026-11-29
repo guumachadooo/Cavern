@@ -5723,6 +5723,114 @@ RunTest("T64_W62_FlacAtmosSync_LgsrSmoothAndRateMatchedStage", () => {
     }
 });
 
+// ---------- Test 66: W62.4 Periodic-Beat (-1 Bar Alias) Rejection in SubSampleSyncEngine ----------
+RunTest("T66_W62_4_SubSampleSync_PeriodicBeatAliasRejection", () => {
+    const int sr = 48000;
+    const int len = sr * 18; // 18 seconds @ 48 kHz (matches AtmosProbeSeconds)
+    const double trueOffset = -5361.49; // -111.70 ms (Lavender Haze Atmos <-> FLAC ground truth)
+    double barSamples = sr * (4.0 * 60.0 / 97.0); // 97 BPM 4/4 bar (~118,763 samples)
+
+    // Synthesize a strong periodic 97 BPM drum loop + evolving non-periodic broadband vocal/synth melody
+    // so Stage-1 onset correlation has strong ±1/±2 bar aliases, mimicking pop Atmos vs FLAC masters.
+    float[] lossless = new float[len];
+    Random rng = new(9713);
+    for (int i = 0; i < len; i++) {
+        double t = i / (double)sr;
+        double beatPhase = (i % (barSamples / 4.0)) / (double)sr;
+        double barPhase = (i % barSamples) / (double)sr;
+        // Identical repeating 97 BPM kick + snare transient every beat/bar (drives ±1 bar onset aliases)
+        double kick = beatPhase < 0.09 ? Math.Exp(-beatPhase * 42.0) * Math.Sin(2.0 * Math.PI * (55.0 + 95.0 * Math.Exp(-beatPhase * 35.0)) * beatPhase) : 0.0;
+        double snare = (barPhase > 0.60 && barPhase < 0.72) ? Math.Exp(-(barPhase - 0.60) * 35.0) * 0.45 * Math.Sin(2.0 * Math.PI * 210.0 * barPhase) : 0.0;
+        // Non-repeating evolving chord/vocal + shaped broadband noise unique to each timestamp
+        double melodyFreq = 260.0 + 180.0 * Math.Sin(0.31 * t) + 95.0 * Math.Cos(0.73 * t * t * 0.05);
+        double vocal = 0.22 * Math.Sin(2.0 * Math.PI * melodyFreq * t) + 0.14 * Math.Sin(2.0 * Math.PI * (melodyFreq * 2.03 + 47.0) * t);
+        double texture = (rng.NextDouble() * 2.0 - 1.0) * (0.09 + 0.06 * Math.Sin(0.47 * t + 1.1));
+        lossless[i] = (float)Math.Clamp(0.48 * kick + 0.35 * snare + vocal + texture, -0.95, 0.95);
+    }
+
+    // Create Atmos downmix where lossless[i + trueOffset] ≈ atmos[i] (plus mild lossy noise + slight spectral tilt)
+    float[] atmos = new float[len];
+    Random codecNoise = new(4201);
+    for (int i = 0; i < len; i++) {
+        double srcPos = i + trueOffset;
+        if (srcPos < 1.0 || srcPos >= len - 2.0) {
+            atmos[i] = 0f;
+            continue;
+        }
+        int idx = (int)Math.Floor(srcPos);
+        double frac = srcPos - idx;
+        double s = lossless[idx] * (1.0 - frac) + lossless[idx + 1] * frac;
+        atmos[i] = (float)(0.78 * s + (codecNoise.NextDouble() * 2.0 - 1.0) * 0.03);
+    }
+
+    Cavern.Restoration.SubSampleSyncResult res = Cavern.Restoration.SubSampleSyncEngine.Align(
+        atmos, lossless, sr, maxMacroSearchSeconds: 15f, minConfidenceGate: 0.35f, windowCount: 12);
+    Assert(res.IsSynced, $"Expected synced result on 97 BPM track, got conf={res.Confidence:0.000}, offset={res.BaseOffsetSamples:0.00}");
+    Assert(Math.Abs(res.BaseOffsetSamples - trueOffset) <= 1.5,
+        $"Expected true offset {trueOffset:0.00} (not -1 bar alias {trueOffset - barSamples:0.00}), got {res.BaseOffsetSamples:0.00} (conf={res.Confidence:0.000}, win={res.ValidWindowCount}/{res.TotalWindowCount})");
+    Assert(res.ValidWindowCount >= 4, $"Expected multi-window consensus >=4, got {res.ValidWindowCount}/{res.TotalWindowCount}");
+});
+
+// ---------- Test 67: W62.4 Lock-Free Telemetry, Fast WAV Seek & No-Op Config Guards ----------
+RunTest("T67_W62_4_LockFreeTelemetry_FastWavSeek_And_ConfigNoOp", () => {
+    string wavPath = Path.Combine(Path.GetTempPath(), $"cavern_w62_4_seek_{Guid.NewGuid():N}.wav");
+    try {
+        const int sr = 48000;
+        const int frames = sr * 2;
+        byte[] wav = new byte[44 + frames * 4];
+        Encoding.ASCII.GetBytes("RIFF").CopyTo(wav, 0);
+        BinaryPrimitives.WriteInt32LittleEndian(wav.AsSpan(4, 4), wav.Length - 8);
+        Encoding.ASCII.GetBytes("WAVEfmt ").CopyTo(wav, 8);
+        BinaryPrimitives.WriteInt32LittleEndian(wav.AsSpan(16, 4), 16);
+        BinaryPrimitives.WriteInt16LittleEndian(wav.AsSpan(20, 2), 1);
+        BinaryPrimitives.WriteInt16LittleEndian(wav.AsSpan(22, 2), 2);
+        BinaryPrimitives.WriteInt32LittleEndian(wav.AsSpan(24, 4), sr);
+        BinaryPrimitives.WriteInt32LittleEndian(wav.AsSpan(28, 4), sr * 4);
+        BinaryPrimitives.WriteInt16LittleEndian(wav.AsSpan(32, 2), 4);
+        BinaryPrimitives.WriteInt16LittleEndian(wav.AsSpan(34, 2), 16);
+        Encoding.ASCII.GetBytes("data").CopyTo(wav, 36);
+        BinaryPrimitives.WriteInt32LittleEndian(wav.AsSpan(40, 4), frames * 4);
+        for (int i = 0; i < frames; i++) {
+            short s = (short)(Math.Sin(2.0 * Math.PI * 440.0 * i / sr) * 12000.0);
+            BinaryPrimitives.WriteInt16LittleEndian(wav.AsSpan(44 + i * 4, 2), s);
+            BinaryPrimitives.WriteInt16LittleEndian(wav.AsSpan(44 + i * 4 + 2, 2), s);
+        }
+        File.WriteAllBytes(wavPath, wav);
+
+        using AudioFile af = new(wavPath);
+        using RealtimePlayerEngine engine = new();
+        int flushCount = 0;
+        engine.RegisterOutputFlushCallback(() => Interlocked.Increment(ref flushCount));
+        engine.Load(af.Tracks[0], new UpmixingSettings(true), new RenderingSettings());
+        engine.IsPlaying = true;
+
+        float[] block = new float[512];
+        int written = engine.RenderNextInterleavedBlock(block, 256);
+        Assert(written == 256, $"Expected 256 frames before seek, got {written}");
+        Assert(!engine.IsLiveNeuralStemPlaybackActive, "Expected IsLiveNeuralStemPlaybackActive == false");
+        Assert(!engine.IsPreviewingRecordedPerformance, "Expected IsPreviewingRecordedPerformance == false");
+        Assert(engine.CurrentTrackSample > 0 && engine.HeardSeconds >= 0.0, "Expected lock-free CurrentTrackSample/HeardSeconds > 0");
+
+        // Fast-path WAV seek + post-seek render verification
+        int beforeSeekFlushes = flushCount;
+        engine.Seek(1.0);
+        Assert(flushCount == beforeSeekFlushes + 1, $"Expected 1 output flush on Seek, got {flushCount - beforeSeekFlushes}");
+        Assert(Math.Abs(engine.CurrentSeconds - 1.0) < 0.05, $"Expected ~1.0s after Seek, got {engine.CurrentSeconds:0.000}");
+        int postSeek = engine.RenderNextInterleavedBlock(block, 256);
+        Assert(postSeek == 256, $"Expected 256 frames after fast WAV seek, got {postSeek}");
+        for (int i = 0; i < postSeek * 2; i++) {
+            Assert(float.IsFinite(block[i]), $"Non-finite sample after fast WAV seek at {i}");
+        }
+
+        // No-op config re-applies must succeed cleanly without altering active config
+        engine.ApplyLoudnessConfig(engine.LoudnessConfig);
+        engine.ApplyTransauralXtcConfig(engine.TransauralXtcConfig);
+        engine.ApplyExternalizationConfig(engine.ExternalizationConfig);
+    } finally {
+        try { if (File.Exists(wavPath)) File.Delete(wavPath); } catch { }
+    }
+});
+
 if (!string.IsNullOrEmpty(testFilter) && passed == 0) {
     Console.WriteLine($"NO_CS_TESTS_MATCHED filter='{testFilter}'");
     return 0;

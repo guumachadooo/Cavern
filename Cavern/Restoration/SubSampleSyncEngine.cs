@@ -178,13 +178,13 @@ namespace Cavern.Restoration {
             int sr = sampleRate > 0 ? sampleRate : 48000;
             float maxSearchSec = Math.Clamp(maxMacroSearchSeconds, 0.5f, 30f);
 
-            // Stage 1: Macro onset/envelope cross-correlation (±15 s) with multi-peak fallback for periodic beats
+            // Stage 1: Macro onset/envelope cross-correlation (±15 s) with local ±2.5 s studio-offset + global multi-peak candidates
             long[] macroCandidates = EstimateMacroOffsetCandidates(
                 atmosMono,
                 losslessMono,
                 sr,
                 maxSearchSec,
-                maxCandidates: 8,
+                maxCandidates: 12,
                 out float macroConf);
             if (macroCandidates.Length == 0) {
                 return SubSampleSyncResult.Unsynced();
@@ -194,6 +194,7 @@ namespace Cavern.Restoration {
             bestOverall.MacroOffsetSamples = macroCandidates[0];
             bestOverall.BaseOffsetSamples = macroCandidates[0];
             bestOverall.Confidence = macroConf * 0.25f;
+            float bestScore = -1f;
 
             for (int cIdx = 0; cIdx < macroCandidates.Length; cIdx++) {
                 SubSampleSyncResult candResult = AlignAroundMacroOffset(
@@ -204,13 +205,20 @@ namespace Cavern.Restoration {
                     macroConf,
                     minConfidenceGate,
                     windowCount);
-                if (candResult.IsSynced && (!bestOverall.IsSynced || candResult.Confidence > bestOverall.Confidence)) {
-                    bestOverall = candResult;
-                    if (candResult.Confidence >= 0.55f) {
-                        return bestOverall;
+                float candCoverage = candResult.ValidWindowCount / (float)Math.Max(1, candResult.TotalWindowCount);
+                float candScore = candResult.Confidence * (0.55f + 0.45f * candCoverage);
+                if (candResult.IsSynced) {
+                    bool better = !bestOverall.IsSynced ||
+                        candScore > bestScore + 0.025f ||
+                        (Math.Abs(candScore - bestScore) <= 0.025f &&
+                         Math.Abs(candResult.BaseOffsetSamples) < Math.Abs(bestOverall.BaseOffsetSamples));
+                    if (better) {
+                        bestOverall = candResult;
+                        bestScore = candScore;
                     }
                 } else if (!bestOverall.IsSynced && candResult.Confidence > bestOverall.Confidence) {
                     bestOverall = candResult;
+                    bestScore = candScore;
                 }
             }
             return bestOverall;
@@ -242,6 +250,7 @@ namespace Cavern.Restoration {
             List<double> anchorTimes = new List<double>(numWindows);
             List<double> anchorOffsets = new List<double>(numWindows);
             List<float> anchorConfs = new List<float>(numWindows);
+            int activeWindowCount = 0;
 
             // Half-window search radius around macro estimate (±1024 samples = ±21.3 ms covers 10 ms onset quantization)
             int fineMaxLag = GccFftSize / 4;
@@ -271,6 +280,7 @@ namespace Cavern.Restoration {
                         ComputeMeanSquare(losslessMono, (int)bCenterStart, GccFftSize) < MinimumWindowEnergy) {
                         continue;
                     }
+                    activeWindowCount++;
 
                     double fineLag = EstimateGccPhatSubSampleLag(
                         atmosMono,
@@ -357,6 +367,8 @@ namespace Cavern.Restoration {
 
             float avgInlierConf = (float)(confSum / inliers);
             float consensusRatio = inliers / (float)Math.Max(1, anchorOffsets.Count);
+            float activeCoverage = inliers / (float)Math.Max(1, activeWindowCount);
+            float effectiveConsensus = 0.5f * consensusRatio + 0.5f * activeCoverage;
             float residualStd = (float)Math.Sqrt(sqErrSum / Math.Max(1, inliers));
 
             // Gate ppm drift to 0 unless at least 3 tight inliers span >= 2 seconds of audio
@@ -371,12 +383,15 @@ namespace Cavern.Restoration {
                 }
             }
 
-            // Combined confidence in [0; 1]
+            // Combined confidence in [0; 1] weighted by active-window coverage to reject 1-window beat aliases
             float consistencyBonus = Math.Clamp(1f - residualStd * 2f, 0f, 1f);
             float finalConfidence = Math.Clamp(
-                avgInlierConf * (0.45f + 0.35f * consensusRatio + 0.20f * consistencyBonus),
+                avgInlierConf * (0.40f + 0.40f * effectiveConsensus + 0.20f * consistencyBonus),
                 0f,
                 1f);
+            if (activeWindowCount >= 4 && inliers < 2) {
+                finalConfidence *= 0.45f;
+            }
 
             return new SubSampleSyncResult {
                 MacroOffsetSamples = macroOffset,
@@ -384,7 +399,7 @@ namespace Cavern.Restoration {
                 DriftPpm = driftPpm,
                 Confidence = finalConfidence,
                 ValidWindowCount = inliers,
-                TotalWindowCount = numWindows,
+                TotalWindowCount = activeWindowCount > 0 ? activeWindowCount : numWindows,
                 ResidualStdSamples = residualStd,
                 IsSynced = finalConfidence >= minConfidenceGate
             };
@@ -452,7 +467,7 @@ namespace Cavern.Restoration {
             }
 
             int maxLagFrames = Math.Min((fftLen / 2) - 1, (int)Math.Ceiling(maxSearchSeconds * sampleRate / hop));
-            int targetCount = Math.Clamp(maxCandidates, 1, 8);
+            int targetCount = Math.Clamp(maxCandidates, 1, 12);
             double sumSq = 0.0;
             int count = 0;
 
@@ -463,45 +478,79 @@ namespace Cavern.Restoration {
                 count++;
             }
 
-            // Greedy non-maximum suppression (4-frame / 40 ms radius) to collect top distinct macro peaks
+            // Greedy non-maximum suppression (4-frame / 40 ms radius):
+            // Reserve up to 3 local peaks inside ±2.5 s (studio/encoder lead-in zone) so periodic ±1/±2 bar aliases
+            // across ±15 s can never crowd out the true offset, then fill remaining slots with global peaks.
             int[] bestLags = new int[targetCount];
             double[] bestVals = new double[targetCount];
             int found = 0;
             const int minSeparationFrames = 4;
 
-            for (int c = 0; c < targetCount; c++) {
-                double candVal = double.NegativeInfinity;
-                int candLag = 0;
-                bool any = false;
-                for (int lag = -maxLagFrames; lag <= maxLagFrames; lag++) {
-                    bool nearExisting = false;
-                    for (int p = 0; p < found; p++) {
-                        if (Math.Abs(lag - bestLags[p]) < minSeparationFrames) {
-                            nearExisting = true;
-                            break;
+            void CollectTopPeaks(int searchRadius, int maxToAdd) {
+                int added = 0;
+                while (found < targetCount && added < maxToAdd) {
+                    double candVal = double.NegativeInfinity;
+                    int candLag = 0;
+                    bool any = false;
+                    for (int lag = -searchRadius; lag <= searchRadius; lag++) {
+                        bool nearExisting = false;
+                        for (int p = 0; p < found; p++) {
+                            if (Math.Abs(lag - bestLags[p]) < minSeparationFrames) {
+                                nearExisting = true;
+                                break;
+                            }
+                        }
+                        if (nearExisting) {
+                            continue;
+                        }
+                        int idx = lag >= 0 ? lag : (fftLen + lag);
+                        float v = specA[idx].Real;
+                        if (v > candVal) {
+                            candVal = v;
+                            candLag = lag;
+                            any = true;
                         }
                     }
-                    if (nearExisting) {
-                        continue;
+                    if (!any) {
+                        break;
                     }
-                    int idx = lag >= 0 ? lag : (fftLen + lag);
-                    float v = specA[idx].Real;
-                    if (v > candVal) {
-                        candVal = v;
-                        candLag = lag;
-                        any = true;
-                    }
+                    bestLags[found] = candLag;
+                    bestVals[found] = candVal;
+                    found++;
+                    added++;
                 }
-                if (!any) {
-                    break;
-                }
-                bestLags[found] = candLag;
-                bestVals[found] = candVal;
-                found++;
             }
 
+            int localLagFrames = Math.Min(maxLagFrames, (int)Math.Ceiling(2.5 * sampleRate / hop));
+            if (targetCount >= 4 && localLagFrames > 0) {
+                CollectTopPeaks(localLagFrames, Math.Min(3, targetCount - 1));
+            }
+            CollectTopPeaks(maxLagFrames, targetCount - found);
+
+            // Ensure 0-lag anchor is evaluated if not already covered within ±40 ms
+            if (found < targetCount) {
+                bool hasZero = false;
+                for (int p = 0; p < found; p++) {
+                    if (Math.Abs(bestLags[p]) < minSeparationFrames) {
+                        hasZero = true;
+                        break;
+                    }
+                }
+                if (!hasZero) {
+                    bestLags[found] = 0;
+                    bestVals[found] = specA[0].Real;
+                    found++;
+                }
+            }
+
+            double maxPeakVal = double.NegativeInfinity;
+            for (int p = 0; p < found; p++) {
+                if (bestVals[p] > maxPeakVal) {
+                    maxPeakVal = bestVals[p];
+                }
+            }
             double rms = Math.Sqrt(sumSq / Math.Max(1, count));
-            double psr = (found > 0 && rms > 1e-12) ? (bestVals[0] / rms) : 0.0;
+            double psr = (found > 0 && rms > 1e-12) ? (maxPeakVal / rms) : 0.0;
             confidence = (float)Math.Clamp((psr - 2.0) / 10.0, 0.0, 1.0);
             if (found == 0) {
                 return new long[] { 0L };

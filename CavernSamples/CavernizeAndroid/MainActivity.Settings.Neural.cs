@@ -1424,13 +1424,39 @@ AddDivider(slot2bCard);
         RefreshLgsrUi();
     }
 
+    int lastLgsrUiHash;
+    bool hasLgsrUiHash;
+
     void RefreshLgsrUi() {
         if (lgsrDetailsSection != null && store != null) {
-            lgsrDetailsSection.Visibility = store.LgsrEnabled ? ViewStates.Visible : ViewStates.Gone;
+            ViewStates wantVis = store.LgsrEnabled ? ViewStates.Visible : ViewStates.Gone;
+            if (lgsrDetailsSection.Visibility != wantVis) {
+                lgsrDetailsSection.Visibility = wantVis;
+            }
         }
         if (uiDestroyed || lgsrStatusText == null) {
             return;
         }
+        Cavernize.Logic.Spatial.LgsrDiagnostics diag = playerEngine?.LgsrDiagnostics ?? Cavernize.Logic.Spatial.LgsrDiagnostics.Default;
+        bool byp = playerEngine?.LgsrBypassed ?? false;
+        int curHash = HashCode.Combine(
+            store != null ? HashCode.Combine(
+                store.LgsrEnabled, store.LgsrAutoDiscoverTwin, (int)Math.Round(store.LgsrFusionStrength * 100f),
+                store.LgsrDynamicEnvelopeLock, store.LgsrClippingGuard, store.LgsrBitstreamGuide,
+                store.LgsrRejectFakeLossless, store.LgsrTier3ResidualCleanup) : 0,
+            diag.State,
+            byp,
+            diag.TwinFileName ?? "",
+            diag.TwinFormatSummary ?? "",
+            (int)Math.Round(diag.SyncOffsetMs * 10.0),
+            (int)Math.Round(diag.AverageCoherence * 100f),
+            HashCode.Combine((int)Math.Round(diag.DriftPpm * 10.0), (int)diag.CouplingStartHz, (int)diag.SpxStartHz));
+        if (hasLgsrUiHash && curHash == lastLgsrUiHash) {
+            return;
+        }
+        hasLgsrUiHash = true;
+        lastLgsrUiHash = curHash;
+
         if (store != null) {
             if (lgsrEnabledSwitch != null && lgsrEnabledSwitch.Checked != store.LgsrEnabled) {
                 lgsrEnabledSwitch.Checked = store.LgsrEnabled;
@@ -1455,7 +1481,6 @@ AddDivider(slot2bCard);
                 lgsrTier3CleanupSwitch.Checked = store.LgsrTier3ResidualCleanup;
             }
         }
-        Cavernize.Logic.Spatial.LgsrDiagnostics diag = playerEngine?.LgsrDiagnostics ?? Cavernize.Logic.Spatial.LgsrDiagnostics.Default;
         switch (diag.State) {
             case Cavernize.Logic.Spatial.LosslessTwinVerificationState.Synced: {
                 string fmt = string.IsNullOrEmpty(diag.TwinFormatSummary) ? "FLAC" : diag.TwinFormatSummary;
@@ -1494,7 +1519,6 @@ AddDivider(slot2bCard);
                 break;
         }
         if (lgsrAbBypassBtn != null) {
-            bool byp = playerEngine?.LgsrBypassed ?? false;
             bool synced = diag.State == Cavernize.Logic.Spatial.LosslessTwinVerificationState.Synced;
             lgsrAbBypassBtn.Text = $"{S["LgsrAbToggleBtn"]}: {(byp ? "OFF" : "ON")}";
             lgsrAbBypassBtn.Background = synced

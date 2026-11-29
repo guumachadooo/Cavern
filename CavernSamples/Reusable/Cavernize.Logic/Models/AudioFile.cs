@@ -81,17 +81,17 @@ public class AudioFile : IDisposable {
             case "mka":
             case "webm":
             case "weba":
-                AddTracksFromContainer(new MatroskaReader(Path));
+                OpenContainerSafe(new MatroskaReader(Path));
                 break;
             case "m4a":
             case "m4v":
             case "mov":
             case "mp4":
             case "qt":
-                AddTracksFromContainer(new MP4Reader(Path));
+                OpenContainerSafe(new MP4Reader(Path));
                 break;
             case "mxf":
-                AddTracksFromContainer(new MXFReader(Path));
+                OpenContainerSafe(new MXFReader(Path));
                 break;
             case "atmos":
                 AddStandaloneTrack(new DolbyAtmosMasterFormatReader(Path), Codec.DAMF);
@@ -182,6 +182,21 @@ public class AudioFile : IDisposable {
     /// Add a track from a file that contains the raw bitstream of a single audio track.
     /// </summary>
     void AddStandaloneTrack(AudioReader reader, Codec codec) => tracks.Add(new CavernizeTrack(reader, codec, 0));
+
+    /// <summary>
+    /// Opens container tracks and deterministically disposes <paramref name="reader"/> if parsing throws
+    /// before <see cref="ownedContainer"/> takes ownership.
+    /// </summary>
+    void OpenContainerSafe(ContainerReader reader) {
+        try {
+            AddTracksFromContainer(reader);
+        } catch {
+            if (!ReferenceEquals(ownedContainer, reader)) {
+                try { reader?.Dispose(); } catch { }
+            }
+            throw;
+        }
+    }
 
     /// <summary>
     /// Add the tracks of a container to the track list.

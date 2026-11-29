@@ -668,6 +668,8 @@ public partial class MainActivity {
         }
     }
 
+    float lastMiniPlayerScaleX = -1f;
+
     void RefreshMiniPlayerPlaybackUi(bool isPlaying, double curSeconds, double totSeconds) {
         if (uiDestroyed || miniPlayerBarHost == null) {
             return;
@@ -679,9 +681,14 @@ public partial class MainActivity {
             }
         }
         if (miniPlayerProgressFill != null) {
-            double frac = totSeconds > 0.01 ? Math.Clamp(curSeconds / totSeconds, 0.0, 1.0) : 0.0;
-            miniPlayerProgressFill.PivotX = 0f;
-            miniPlayerProgressFill.ScaleX = (float)frac;
+            float targetScale = totSeconds > 0.01 ? (float)Math.Clamp(curSeconds / totSeconds, 0.0, 1.0) : 0f;
+            if (MathF.Abs(targetScale - lastMiniPlayerScaleX) >= 0.0025f ||
+                (targetScale == 0f && lastMiniPlayerScaleX != 0f) ||
+                (targetScale >= 1f && lastMiniPlayerScaleX < 1f)) {
+                lastMiniPlayerScaleX = targetScale;
+                miniPlayerProgressFill.PivotX = 0f;
+                miniPlayerProgressFill.ScaleX = targetScale;
+            }
         }
     }
 }

@@ -1149,7 +1149,7 @@ public partial class MainActivity {
                 // 1. Pre-scan next track in album/queue first (eliminates loud next-track transition spikes!)
                 if (!string.IsNullOrEmpty(nextQueuePath) && File.Exists(nextQueuePath)) {
                     float? nextLufs = await AudioQualityAnalyzer.PreScanTrackIntegratedLufsAsync(
-                        appCtx, nextQueuePath, ffmpegLoc, startupDelayMs: 2600, ct).ConfigureAwait(false);
+                        appCtx, nextQueuePath, ffmpegLoc, startupDelayMs: 4500, ct).ConfigureAwait(false);
                     if (nextLufs.HasValue) {
                         AppLogger.Info($"W51.6 Pre-scanned next album track loudness: {nextLufs.Value:F1} LUFS ({Path.GetFileName(nextQueuePath)})");
                     }
@@ -1158,7 +1158,7 @@ public partial class MainActivity {
                 if (!string.IsNullOrEmpty(currentTrackPath) && File.Exists(currentTrackPath) &&
                     !AudioQualityAnalyzer.TryGetCachedTrackIntegratedLufs(appCtx, currentTrackPath, out _)) {
                     await AudioQualityAnalyzer.PreScanTrackIntegratedLufsAsync(
-                        appCtx, currentTrackPath, ffmpegLoc, startupDelayMs: 3600, ct).ConfigureAwait(false);
+                        appCtx, currentTrackPath, ffmpegLoc, startupDelayMs: 6000, ct).ConfigureAwait(false);
                 }
             } catch (System.OperationCanceledException) {
                 // Superseded by track change

@@ -504,11 +504,28 @@ public partial class MainActivity {
         RefreshLiveLoudnessMeterUi();
     }
 
+    int lastLoudnessMeterHash;
+    bool hasLoudnessMeterHash;
+
     void RefreshLiveLoudnessMeterUi() {
         if (uiDestroyed || store == null) {
             return;
         }
         var diag = playerEngine?.LoudnessDiagnostics ?? Cavernize.Logic.Spatial.LoudnessStandardsDiagnostics.Default;
+        int curHash = HashCode.Combine(
+            float.IsNaN(diag.MomentaryLufs) ? int.MinValue : (int)MathF.Round(diag.MomentaryLufs * 10f),
+            float.IsNaN(diag.ShortTermLufs) ? int.MinValue : (int)MathF.Round(diag.ShortTermLufs * 10f),
+            float.IsNaN(diag.IntegratedLufs) ? int.MinValue : (int)MathF.Round(diag.IntegratedLufs * 10f),
+            (int)MathF.Round(diag.TruePeakDbtp * 10f),
+            (int)MathF.Round(diag.LimiterGainReductionDb * 10f),
+            HashCode.Combine(diag.Iso226Active, (int)MathF.Round(diag.Iso226EffectivePhon), diag.DialogActive, diag.DialogIsSpatialMode),
+            HashCode.Combine(store.Iso226Enabled, store.LoudnessNormModeIndex, (int)MathF.Round(store.DialogEnhancementDb * 10f), store.TruePeakCeilingIndex));
+        if (hasLoudnessMeterHash && curHash == lastLoudnessMeterHash) {
+            return;
+        }
+        hasLoudnessMeterHash = true;
+        lastLoudnessMeterHash = curHash;
+
         if (loudnessMeterText != null) {
             bool hasSignal = !float.IsNaN(diag.MomentaryLufs) || !float.IsNaN(diag.IntegratedLufs);
             if (!hasSignal) {

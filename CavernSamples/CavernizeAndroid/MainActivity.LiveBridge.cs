@@ -1425,19 +1425,25 @@ public partial class MainActivity : ILiveBridgeAppHost {
         if (store != null) {
             Cavernize.Logic.Spatial.ProAudioMicSource micSrc =
                 (Cavernize.Logic.Spatial.ProAudioMicSource)Math.Clamp(store.ProAudioMicSource, 0, 2);
-            if (audioDeviceProfileManager != null) {
+            if (audioDeviceProfileManager != null && audioDeviceProfileManager.PreferredMicSource != micSrc) {
                 audioDeviceProfileManager.PreferredMicSource = micSrc;
             }
             usbProAudioManager?.UpdateMicSource(micSrc);
             if (playerEngine != null) {
-                playerEngine.HeadphoneVirtualizer = store.HeadphoneVirtualizer;
+                if (playerEngine.HeadphoneVirtualizer != store.HeadphoneVirtualizer) {
+                    playerEngine.HeadphoneVirtualizer = store.HeadphoneVirtualizer;
+                }
                 playerEngine.ApplyLoudnessConfig(store.BuildLoudnessConfig());
                 playerEngine.ApplyTransauralXtcConfig(store.BuildTransauralXtcConfig());
                 ApplyArbitratedExternalizationAndBrirBypass();
             }
             if (audioOutput != null) {
-                audioOutput.LowLatencyMode = store.LowLatencyAudio;
-                audioOutput.UsbDacNativeSampleRate = store.UsbDacNativeSampleRate;
+                if (audioOutput.LowLatencyMode != store.LowLatencyAudio) {
+                    audioOutput.LowLatencyMode = store.LowLatencyAudio;
+                }
+                if (audioOutput.UsbDacNativeSampleRate != store.UsbDacNativeSampleRate) {
+                    audioOutput.UsbDacNativeSampleRate = store.UsbDacNativeSampleRate;
+                }
                 audioOutput.ApplyProAudioConfig(store.BuildProAudioConfig());
             }
         }

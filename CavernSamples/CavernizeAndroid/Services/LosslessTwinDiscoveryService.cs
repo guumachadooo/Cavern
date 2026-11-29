@@ -30,7 +30,7 @@ public static partial class LosslessTwinDiscoveryService {
     [GeneratedRegex(@"(?<![a-z0-9])(?:dolby[\s._-]*atmos|atmos|lossless|hi[\s._-]*res|flac|e[\s._-]*ac[\s._-]*3|eac3|24[\s._-]*bit|16[\s._-]*bit|96[\s._-]*khz|48[\s._-]*khz|44\.?1[\s._-]*khz|192[\s._-]*khz)(?![a-z0-9])", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
     private static partial Regex NormalizeStripTokenRegex();
 
-    const double AtmosProbeSeconds = 24.0;
+    const double AtmosProbeSeconds = 18.0;
     const int MaxDecodedTwinFrames = 48000 * 60 * 18; // Cap at ~18 min stereo (~414 MB float32 upper guard; typical song ~50 MB)
 
     /// <summary>
@@ -422,9 +422,9 @@ public static partial class LosslessTwinDiscoveryService {
             return true;
         }
 
-        // Prefer FFmpeg float32 decode for 24-bit FLAC/ALAC so full 24-bit precision is preserved even on Android API < 31
-        bool preferFfmpeg = !string.IsNullOrEmpty(ffmpegPath) && IOFile.Exists(ffmpegPath) &&
-            ((report?.DeclaredBitDepth ?? 16) >= 24 || ext == ".m4a");
+        // Prefer libffmpeg.so float32 decode for all non-WAV lossless containers (16/24-bit FLAC, ALAC/M4A):
+        // ~75x faster than Android MediaCodec (~0.13s vs ~10s) and opens 0 MediaCodec Binder/Ashmem FDs.
+        bool preferFfmpeg = !string.IsNullOrEmpty(ffmpegPath) && IOFile.Exists(ffmpegPath) && ext != ".wav";
         if (preferFfmpeg && TryDecodeFfmpegStereoFloat(filePath, ffmpegPath, sampleRate, ct, out left, out right)) {
             return true;
         }

@@ -1734,9 +1734,13 @@ public static class AudioQualityAnalyzer {
                 }
 
                 long durationMs = tags?.DurationMs ?? 0;
-                float? measured = MeasureTrackLufsWithMediaCodec(ctx, filePath, durationMs, ct);
-                if (!measured.HasValue && !string.IsNullOrEmpty(ffmpegPath) && IOFile.Exists(ffmpegPath)) {
+                // Prefer streaming FFmpeg decode (0 MediaCodec Binder/Ashmem FDs & fixed 16 KB buffer -> zero GC spikes)
+                float? measured = null;
+                if (!string.IsNullOrEmpty(ffmpegPath) && IOFile.Exists(ffmpegPath)) {
                     measured = MeasureTrackLufsWithFfmpeg(filePath, ffmpegPath, durationMs, ct);
+                }
+                if (!measured.HasValue) {
+                    measured = MeasureTrackLufsWithMediaCodec(ctx, filePath, durationMs, ct);
                 }
                 if (measured is float validLufs && float.IsFinite(validLufs) && validLufs >= -55f && validLufs <= 3f) {
                     RecordMeasuredTrackIntegratedLufs(ctx, filePath, validLufs);
@@ -1918,21 +1922,54 @@ public static class AudioQualityAnalyzer {
     }
 
     static float? MeasureTrackLufsWithFfmpeg(string filePath, string ffmpegPath, long durationMs, CancellationToken ct) {
-        float[] mono = DecodeWithFfmpegS32Window(filePath, ffmpegPath, durationMs, 48000, ct, out int actualSr, out _, out _);
-        if (mono == null || mono.Length < 4096) {
+        try {
+            ct.ThrowIfCancellationRequested();
+            const int sr = 48000, maxFrames = sr * 3 + 4096;
+            double seekSec = durationMs > 16000 ? (durationMs / 1000.0) * 0.35 : 0.0;
+            ProcessStartInfo psi = new() { FileName = ffmpegPath, UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true };
+            psi.ArgumentList.Add("-nostdin"); psi.ArgumentList.Add("-v"); psi.ArgumentList.Add("error");
+            if (seekSec > 0.1) { psi.ArgumentList.Add("-ss"); psi.ArgumentList.Add(seekSec.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)); }
+            foreach (string a in new[] { "-t", "3.0", "-i", filePath, "-vn", "-ac", "2", "-ar", "48000", "-f", "s16le", "-" }) psi.ArgumentList.Add(a);
+            FFmpegInstallerService.ConfigureProcessStartInfo(psi, ffmpegPath);
+
+            using System.Diagnostics.Process proc = System.Diagnostics.Process.Start(psi);
+            if (proc == null) return null;
+            using CancellationTokenRegistration ctr = ct.Register(() => { try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); } catch { } });
+
+            Task<string> stderrTask = proc.StandardError.ReadToEndAsync();
+            Cavern.Filters.LoudnessMeter meter = new(sr, 2);
+            byte[] rawBuf = new byte[16384];
+            float[] stereoBuf = new float[8192];
+            int totalFrames = 0, leftover = 0;
+            System.IO.Stream stdout = proc.StandardOutput.BaseStream;
+
+            while (totalFrames < maxFrames) {
+                ct.ThrowIfCancellationRequested();
+                int read = stdout.Read(rawBuf, leftover, rawBuf.Length - leftover);
+                if (read <= 0) break;
+                int avail = leftover + read, frames = avail / 4;
+                if (frames > 0) {
+                    int maxTake = Math.Min(frames, stereoBuf.Length / 2), byteOff = 0;
+                    for (int f = 0; f < maxTake; f++, byteOff += 4) {
+                        stereoBuf[f * 2] = BinaryPrimitives.ReadInt16LittleEndian(rawBuf.AsSpan(byteOff, 2)) * (1f / 32768f);
+                        stereoBuf[f * 2 + 1] = BinaryPrimitives.ReadInt16LittleEndian(rawBuf.AsSpan(byteOff + 2, 2)) * (1f / 32768f);
+                    }
+                    meter.AnalyzeInterleaved(stereoBuf, 0, maxTake, 2);
+                    totalFrames += maxTake;
+                    int consumed = maxTake * 4;
+                    leftover = avail - consumed;
+                    if (leftover > 0) Buffer.BlockCopy(rawBuf, consumed, rawBuf, 0, leftover);
+                } else leftover = avail;
+            }
+
+            try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); } catch { }
+            try { proc.WaitForExit(1000); } catch { }
+            try { stderrTask.Wait(300); } catch { }
+            if (totalFrames < 4096) return null;
+            Cavern.Filters.LoudnessAnalysisSnapshot snap = meter.Snapshot;
+            return !float.IsNaN(snap.IntegratedLufs) ? snap.IntegratedLufs : !float.IsNaN(snap.ShortTermLufs) ? snap.ShortTermLufs : !float.IsNaN(snap.MomentaryLufs) ? snap.MomentaryLufs : null;
+        } catch {
             return null;
         }
-        float[] stereo = new float[mono.Length * 2];
-        for (int i = 0; i < mono.Length; i++) {
-            stereo[i * 2] = mono[i];
-            stereo[i * 2 + 1] = mono[i];
-        }
-        Cavern.Filters.LoudnessMeter meter = new(actualSr, 2);
-        meter.AnalyzeInterleaved(stereo, 0, mono.Length, 2);
-        Cavern.Filters.LoudnessAnalysisSnapshot snap = meter.Snapshot;
-        if (!float.IsNaN(snap.IntegratedLufs)) return snap.IntegratedLufs;
-        if (!float.IsNaN(snap.ShortTermLufs)) return snap.ShortTermLufs;
-        if (!float.IsNaN(snap.MomentaryLufs)) return snap.MomentaryLufs;
-        return null;
     }
 }

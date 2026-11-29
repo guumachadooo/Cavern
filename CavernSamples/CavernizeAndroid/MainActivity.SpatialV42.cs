@@ -306,6 +306,8 @@ public sealed partial class MainActivity {
                 ct.ThrowIfCancellationRequested();
                 AutoEqService.EnsureLoaded(this);
                 ct.ThrowIfCancellationRequested();
+                OnnxQnnContextCacheManager.ProbeDeviceQnnCapabilities(ApplicationContext);
+                ct.ThrowIfCancellationRequested();
                 if (neuralRuntime != null) {
                     await neuralRuntime.ProbeCapabilitiesAsync().ConfigureAwait(false);
                 }

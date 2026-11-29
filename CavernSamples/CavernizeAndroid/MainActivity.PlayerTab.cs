@@ -1313,24 +1313,46 @@ public partial class MainActivity {
         RefreshMusicPlayerControlsUi();
     }
 
+    int lastRoomTransportLoopState = -1;
+    int lastRoomTransportVolPct = -1;
+    int lastRoomTransportMiniVolExp = -1;
+    int lastSyncCurSecInt = -1;
+    int lastSyncTotSecInt = -1;
+    string lastSyncCurStr = "00:00";
+    string lastSyncTotStr = "00:00";
+
     void RefreshRoomTransportButtons() {
         bool isPlaying = playerEngine?.IsPlaying ?? false;
         if (roomTransportPlayIcon != null) {
-            roomTransportPlayIcon.IconType = isPlaying ? OneUiIconType.Pause : OneUiIconType.Play;
+            OneUiIconType targetIcon = isPlaying ? OneUiIconType.Pause : OneUiIconType.Play;
+            if (roomTransportPlayIcon.IconType != targetIcon) {
+                roomTransportPlayIcon.IconType = targetIcon;
+            }
         }
         if (roomTransportLoopBtn != null && roomTransportLoopIcon != null) {
             bool loop = playerEngine?.Loop ?? false;
-            roomTransportLoopBtn.Background = loop
-                ? OneUiTheme.CreateGlassCardDrawable(this, OneUiTheme.WithAlpha(ColAccent, 90), 99f, ColAccent)
-                : OneUiTheme.CreateGlassCardDrawable(this, OneUiTheme.SurfaceElevated, 99f);
-            roomTransportLoopIcon.IconColor = loop ? ColText : OneUiTheme.TextSub;
+            int loopInt = loop ? 1 : 0;
+            if (lastRoomTransportLoopState != loopInt) {
+                lastRoomTransportLoopState = loopInt;
+                roomTransportLoopBtn.Background = loop
+                    ? OneUiTheme.CreateGlassCardDrawable(this, OneUiTheme.WithAlpha(ColAccent, 90), 99f, ColAccent)
+                    : OneUiTheme.CreateGlassCardDrawable(this, OneUiTheme.SurfaceElevated, 99f);
+                roomTransportLoopIcon.IconColor = loop ? ColText : OneUiTheme.TextSub;
+            }
         }
         if (roomMiniVolChip != null && store != null) {
             int curVolPct = GetCurrentMasterVolumePercent();
-            roomMiniVolChip.Text = string.Format(S["RoomMiniVolFmt"], curVolPct);
-            roomMiniVolChip.Background = isMiniVolExpanded
-                ? OneUiTheme.CreateGlassCardDrawable(this, OneUiTheme.WithAlpha(ColAccent, 78), OneUiTheme.PillCornerDp, OneUiTheme.WithAlpha(ColAccent, 185))
-                : OneUiTheme.CreateGlassCardDrawable(this, OneUiTheme.SurfaceSubTile, OneUiTheme.PillCornerDp);
+            int expInt = isMiniVolExpanded ? 1 : 0;
+            if (lastRoomTransportVolPct != curVolPct) {
+                lastRoomTransportVolPct = curVolPct;
+                roomMiniVolChip.Text = string.Format(S["RoomMiniVolFmt"], curVolPct);
+            }
+            if (lastRoomTransportMiniVolExp != expInt) {
+                lastRoomTransportMiniVolExp = expInt;
+                roomMiniVolChip.Background = isMiniVolExpanded
+                    ? OneUiTheme.CreateGlassCardDrawable(this, OneUiTheme.WithAlpha(ColAccent, 78), OneUiTheme.PillCornerDp, OneUiTheme.WithAlpha(ColAccent, 185))
+                    : OneUiTheme.CreateGlassCardDrawable(this, OneUiTheme.SurfaceSubTile, OneUiTheme.PillCornerDp);
+            }
             if (roomMiniVolSeekBar != null && roomMiniVolSeekBar.Progress != curVolPct) {
                 roomMiniVolSeekBar.Progress = curVolPct;
                 roomMiniVolSeekBar.Invalidate();
@@ -1346,8 +1368,18 @@ public partial class MainActivity {
             return;
         }
         int prog = totSeconds > 0 ? Math.Clamp((int)(curSeconds / totSeconds * 1000.0), 0, 1000) : 0;
-        string curStr = $"{TimeSpan.FromSeconds(Math.Max(0, curSeconds)):mm\\:ss}";
-        string totStr = $"{TimeSpan.FromSeconds(Math.Max(0, totSeconds)):mm\\:ss}";
+        int curSecInt = Math.Max(0, (int)curSeconds);
+        int totSecInt = Math.Max(0, (int)totSeconds);
+        if (curSecInt != lastSyncCurSecInt) {
+            lastSyncCurSecInt = curSecInt;
+            lastSyncCurStr = $"{TimeSpan.FromSeconds(curSecInt):mm\\:ss}";
+        }
+        if (totSecInt != lastSyncTotSecInt) {
+            lastSyncTotSecInt = totSecInt;
+            lastSyncTotStr = $"{TimeSpan.FromSeconds(totSecInt):mm\\:ss}";
+        }
+        string curStr = lastSyncCurStr;
+        string totStr = lastSyncTotStr;
 
         void ApplyToWaveBar(OneUiWaveMediaSeekBar bar) {
             if (bar == null) return;
@@ -1363,7 +1395,10 @@ public partial class MainActivity {
         if (activeNowPlayingSubView == 2) {
             RefreshRoomTransportButtons();
             if (roomMiniTimeText != null && !isUserSeeking) {
-                roomMiniTimeText.Text = $"{curStr} / {totStr}";
+                string combined = $"{curStr} / {totStr}";
+                if (!string.Equals(roomMiniTimeText.Text, combined, StringComparison.Ordinal)) {
+                    roomMiniTimeText.Text = combined;
+                }
             }
             ApplyToWaveBar(playbackSeekBar);
             UpdateRoomCanvas();
@@ -1523,15 +1558,20 @@ public partial class MainActivity {
                 double heardSec = playerEngine?.HeardSeconds ?? playerEngine?.CurrentSeconds ?? 0;
                 SyncPlaybackUi(true, heardSec, playerEngine.TotalSeconds);
                 if ((++loudnessMeterTick & 3) == 0) {
-                    RefreshLiveLoudnessMeterUi();
-                    RefreshLgsrUi();
+                    if (activeTab == 2 && loudnessMeterText?.IsShown == true) {
+                        RefreshLiveLoudnessMeterUi();
+                    }
+                    if (activeTab == 2 || activeTab == 1 || isNowPlayingSheetOpen) {
+                        RefreshLgsrUi();
+                    }
                     if (isNowPlayingSheetOpen && activeNowPlayingSubView == 2 && store.RoomXRayInspectorExpanded) {
                         RefreshSpatialXRayHud();
                     }
                 }
             }
             if (!uiDestroyed && isActivityResumed && isTelemetryTimerActive) {
-                uiHandler?.PostDelayed(telemetryTickRunnable, 65);
+                long nextDelayMs = isNowPlayingSheetOpen ? 65 : 180;
+                uiHandler?.PostDelayed(telemetryTickRunnable, nextDelayMs);
             }
         });
         ResumeTelemetryTimer();

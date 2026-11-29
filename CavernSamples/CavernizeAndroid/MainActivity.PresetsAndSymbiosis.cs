@@ -169,6 +169,17 @@ public partial class MainActivity {
             b.SetTextColor(active ? OneUiTheme.OnPrimary : ColText);
             b.Typeface = active ? OneUiTheme.GetAppleFontBold(this) : OneUiTheme.GetAppleFontMedium(this);
         }
+        Button MakePresetPill(string text, bool active, Action onClick) {
+            Button b = new(this) { Text = text, TextSize = 12.2f };
+            b.SetAllCaps(false);
+            b.SetPadding(Dp(12), Dp(7), Dp(12), Dp(7));
+            b.SetMinimumHeight(Dp(36));
+            b.SetMinHeight(Dp(36));
+            OneUiTheme.AttachRecoil(b, 0.94f);
+            StylePill(b, active);
+            b.Click += (_, _) => onClick?.Invoke();
+            return b;
+        }
 
         // 1. Listening Presets
         AddHeader(S["ListeningPresetsLabel"], 0);
@@ -185,8 +196,10 @@ public partial class MainActivity {
             for (int j = 0; j < n; j++) {
                 ListeningPresetSpec spec = lSpecs[s + j];
                 string id = spec.Id;
-                Button b = PillButton(spec.Name, () => { ApplyListeningPreset(id); RefreshListen(); });
-                StylePill(b, string.Equals(id, store.ActiveListeningPresetId, StringComparison.OrdinalIgnoreCase));
+                Button b = MakePresetPill(
+                    spec.Name,
+                    string.Equals(id, store.ActiveListeningPresetId, StringComparison.OrdinalIgnoreCase),
+                    () => { ApplyListeningPreset(id); RefreshListen(); });
                 listenBtns.Add((id, b));
                 row.AddView(b, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WrapContent, 1f) { RightMargin = j < n - 1 ? Dp(6) : 0 });
             }
@@ -206,8 +219,10 @@ public partial class MainActivity {
         for (int i = 0; i < wSpecs.Count; i++) {
             WorkspacePresetSpec spec = wSpecs[i];
             string id = spec.Id;
-            Button b = PillButton(spec.Name, () => { ApplyWorkspacePreset(id); RefreshWs(); });
-            StylePill(b, string.Equals(id, store.ActiveWorkspacePresetId, StringComparison.OrdinalIgnoreCase));
+            Button b = MakePresetPill(
+                spec.Name,
+                string.Equals(id, store.ActiveWorkspacePresetId, StringComparison.OrdinalIgnoreCase),
+                () => { ApplyWorkspacePreset(id); RefreshWs(); });
             wsBtns.Add((id, b));
             wsRow.AddView(b, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WrapContent, 1f) { RightMargin = i < wSpecs.Count - 1 ? Dp(6) : 0 });
         }
@@ -236,11 +251,23 @@ public partial class MainActivity {
         root.AddView(cacheRow);
         AddDivider(root);
 
-        // 5. Accelerator Symbiosis
+        // 5. Accelerator Symbiosis (zero-I/O on UI thread; warm probe off-UI if not yet cached)
         AddHeader(S["SymbiosisCapsLabel"], 8);
         string activeProvider = string.IsNullOrWhiteSpace(neuralRuntime?.LastActiveProviderName) ? "CPU" : neuralRuntime.LastActiveProviderName;
-        QnnHardwareCapabilitySnapshot qnnCaps = OnnxQnnContextCacheManager.ProbeDeviceQnnCapabilities(this);
-        root.AddView(Label($"{activeProvider} · {qnnCaps.Summary}", 11.6f, OneUiTheme.TextSub));
+        QnnHardwareCapabilitySnapshot qnnCaps = OnnxQnnContextCacheManager.GetCachedCapabilitiesOrDefault();
+        TextView symbiosisTv = Label($"{activeProvider} · {qnnCaps.Summary}", 11.6f, OneUiTheme.TextSub);
+        root.AddView(symbiosisTv);
+        if (OnnxQnnContextCacheManager.TryGetCachedCapabilities() == null) {
+            Context appCtx = ApplicationContext;
+            _ = Task.Run(() => {
+                QnnHardwareCapabilitySnapshot probed = OnnxQnnContextCacheManager.ProbeDeviceQnnCapabilities(appCtx);
+                RunOnUiThread(() => {
+                    if (!uiDestroyed && symbiosisTv != null) {
+                        symbiosisTv.Text = $"{activeProvider} · {probed.Summary}";
+                    }
+                });
+            });
+        }
 
         OneUiModalDialog.Show(this, S["PresetsSheetTitle"], customContent: root,
             icon: OneUiIconType.Sliders, iconBadgeColor: OneUiTheme.IconSpatial, positiveText: S["CloseBtn"]);
