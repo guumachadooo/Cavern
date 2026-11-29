@@ -956,6 +956,7 @@ public sealed partial class RealtimePlayerEngine : IDisposable {
                 if (AcousticPropagationDelayLine.GlobalEnabled != value) {
                     AcousticPropagationDelayLine.GlobalEnabled = value;
                     sceneHub.PropagationDelay6DoFEnabled = value;
+                    lgsrStage.RequestMicroLagRecalibration();
                     if (IsPlaying && hasRenderedAudio) {
                         ArmCrossfadeLocked();
                     }
@@ -1542,7 +1543,16 @@ public sealed partial class RealtimePlayerEngine : IDisposable {
     /// <summary>
     /// Physical half-dimensions of the simulated listening room.
     /// </summary>
-    public Vector3 EnvironmentSize { get; set; } = new Vector3(10, 7, 10);
+    public Vector3 EnvironmentSize {
+        get => environmentSize;
+        set {
+            if (Vector3.DistanceSquared(environmentSize, value) > 1e-4f) {
+                environmentSize = value;
+                lgsrStage.RequestMicroLagRecalibration();
+            }
+        }
+    }
+    Vector3 environmentSize = new Vector3(10, 7, 10);
 
     /// <summary>
     /// Room shape/rendering mode.

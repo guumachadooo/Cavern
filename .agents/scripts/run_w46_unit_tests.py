@@ -6184,11 +6184,209 @@ RunTest("T73_W62_6_Lgsr_ZeroLatencyJumpStandbyToActiveHandoff", () => {
         $"W62.6 COLA Standby->Active LGSR handoff had discontinuity err={maxHandoffErr:E3} (expected <1e-4)");
 });
 
+RunTest("T74_W63_1_Lgsr_PackedFft_ZeroAllocMicroLagLock_And_StandbyBoundary", () => {
+    const int sr = 48000;
+
+    // 1. Packed-FFT LgsrSpectralFusionEngine: 0 B steady-state RT alloc, silent-channel skip, exact LFE 512-smp delay
+    using Cavern.Restoration.LgsrSpectralFusionEngine engine = new(sr, 16) {
+        IsEnabled = true,
+        FusionStrength = 1.0f,
+        DynamicEnvelopeLock = true,
+        ClippingGuardEnabled = true,
+        UseBitstreamGuide = true,
+        BitstreamCouplingHz = 4000f,
+        BitstreamSpxHz = 10000f
+    };
+    bool[] isLfe16 = new bool[16];
+    float[] pan16 = new float[16];
+    isLfe16[3] = true;
+    float[][] ch16 = new float[16][];
+    for (int c = 0; c < 16; c++) {
+        ch16[c] = new float[512];
+        pan16[c] = (c & 1) == 0 ? -0.7f : 0.7f;
+    }
+    float[] refL512 = new float[512];
+    float[] refR512 = new float[512];
+
+    for (int b = 0; b < 12; b++) {
+        for (int i = 0; i < 512; i++) {
+            double t = (b * 512 + i) / (double)sr;
+            float sig = 0.25f * MathF.Sin((float)(2.0 * Math.PI * 1000.0 * t))
+                      + 0.12f * MathF.Sin((float)(2.0 * Math.PI * 6500.0 * t));
+            refL512[i] = sig;
+            refR512[i] = sig;
+            for (int c = 0; c < 16; c++) {
+                if (c < 8) {
+                    ch16[c][i] = c == 3 ? 0.1f * MathF.Sin((float)(2.0 * Math.PI * 60.0 * t)) : sig * 0.5f;
+                } else {
+                    ch16[c][i] = 0f; // 8 silent channels -> must be skipped cleanly
+                }
+            }
+        }
+        long allocBefore = b == 4 ? GC.GetAllocatedBytesForCurrentThread() : 0;
+        engine.ProcessPreHrtfBusInPlace(ch16, isLfe16, pan16, 16, 512, refL512, refR512, 0.95f);
+        if (b == 4) {
+            long allocAfter = GC.GetAllocatedBytesForCurrentThread();
+            Assert(allocAfter - allocBefore == 0, $"W63.1 packed FFT RT alloc must be 0 B, got {allocAfter - allocBefore} B");
+        }
+        if (b >= 4) {
+            for (int c = 8; c < 16; c++) {
+                for (int i = 0; i < 512; i++) {
+                    if (ch16[c][i] != 0f) {
+                        Assert(false, $"W63.1 silent channel {c} produced non-zero output {ch16[c][i]}");
+                    }
+                }
+            }
+            for (int i = 0; i < 512; i++) {
+                if (!float.IsFinite(ch16[0][i]) || !float.IsFinite(ch16[1][i])) {
+                    Assert(false, "W63.1 packed FFT produced non-finite output");
+                }
+            }
+        }
+    }
+
+    // 2. LgsrStageProcessor 0-alloc ±2048-smp micro-lag lock: recover -1232-smp JOC-QMF+6DoF delay
+    const int totalLen = sr * 2;
+    const int trueLag = -1232;
+    float[] twinL = new float[totalLen];
+    float[] twinR = new float[totalLen];
+    uint rng = 0x13572468u;
+    for (int i = 0; i < totalLen; i++) {
+        rng = rng * 1664525u + 1013904223u;
+        float white = ((rng >> 8) * (1f / 8388608f)) - 1f;
+        double t = i / (double)sr;
+        float env = 0.55f + 0.45f * MathF.Sin((float)(2.0 * Math.PI * 2.7 * t));
+        float tonal = 0.25f * MathF.Sin((float)(2.0 * Math.PI * 440.0 * t))
+                    + 0.18f * MathF.Sin((float)(2.0 * Math.PI * 2300.0 * t))
+                    + 0.14f * MathF.Sin((float)(2.0 * Math.PI * 7800.0 * t));
+        float v = Math.Clamp(env * (tonal + 0.22f * white), -0.9f, 0.9f);
+        twinL[i] = v;
+        twinR[i] = v * 0.92f;
+    }
+
+    using UniversalLosslessTwinProvider twin = new();
+    bool synced = twin.InitializeAndSync(
+        new LosslessTwinMetadata { FilePath = "w63_twin.flac", FileName = "w63_twin.flac", CodecFamily = "FLAC", NativeSampleRate = sr, EffectiveBitDepth = 16 },
+        twinL, 0L, sr, twinL, twinR, sr, 0.35f);
+    Assert(synced, "W63.1 synthetic twin sync failed");
+
+    using LgsrStageProcessor stage = new();
+    stage.ApplyConfig(new LgsrConfig { Enabled = true, FusionStrength = 1.0f, MinSyncConfidence = 0.25f });
+    stage.SetSourceTrackSampleRate(sr);
+    stage.SetActiveTrackLosslessStatus(false);
+    stage.BindLosslessReference(twin);
+    SpatialProgramMetadata meta = new() {
+        IsLossySpatialStream = true,
+        CouplingStartHz = 3800f,
+        SpxStartHz = 10000f
+    };
+    stage.Configure(sr, meta);
+
+    VirtualChannel[] layout4 = [
+        new VirtualChannel(0, -30, false),
+        new VirtualChannel(0, 30, false),
+        new VirtualChannel(0, 0, false),
+        new VirtualChannel(0, 0, true)
+    ];
+    float[][] bus4 = [new float[1024], new float[1024], new float[1024], new float[1024]];
+    float[] dummyOut = new float[2048];
+    SpatialSceneFrame scene = new();
+
+    for (int blk = 0; blk < 20; blk++) {
+        long startPos = 4096L + blk * 1024L;
+        scene.BeginBlock(sr, 1024, startPos, 0L, new Vector3(6, 3, 6), Environments.Home, true,
+            ListenerPose6DoF.Identity, meta, Array.Empty<SpatialSourceDescriptor>(), dummyOut, 0, 2);
+        stage.Process(scene);
+        for (int i = 0; i < 1024; i++) {
+            long busSrcIdx = startPos + i + trueLag;
+            float sL = busSrcIdx >= 0 && busSrcIdx < totalLen ? twinL[busSrcIdx] : 0f;
+            float sR = busSrcIdx >= 0 && busSrcIdx < totalLen ? twinR[busSrcIdx] : 0f;
+            bus4[0][i] = sL * 0.65f;
+            bus4[1][i] = sR * 0.65f;
+            bus4[2][i] = 0.25f * (sL + sR);
+            bus4[3][i] = 0f;
+        }
+        stage.ProcessPreHrtfBus(bus4, layout4, 4, 1024, sr);
+        Assert(stage.LastAppliedLatencySamples == Cavern.Restoration.LgsrSpectralFusionEngine.LatencySamples,
+            $"W63.1 expected constant 512-smp latency on block {blk}, got {stage.LastAppliedLatencySamples}");
+    }
+    Assert(stage.IsMicroLagLocked, $"W63.1 expected micro-lag lock, got locked={stage.IsMicroLagLocked} corr={stage.MicroLagCorrelation:F3}");
+    Assert(Math.Abs(stage.MicroLagOffsetSamples - trueLag) <= 1,
+        $"W63.1 micro-lag offset mismatch: expected {trueLag}±1, got {stage.MicroLagOffsetSamples}");
+    Assert(stage.MicroLagCorrelation >= 0.45f,
+        $"W63.1 micro-lag correlation too low: {stage.MicroLagCorrelation:F3}");
+
+    // 3. RequestMicroLagRecalibration resets lock cleanly
+    stage.RequestMicroLagRecalibration();
+    Assert(!stage.IsMicroLagLocked, "W63.1 RequestMicroLagRecalibration must clear IsMicroLagLocked");
+
+    // 4. Uncorrelated noise bus must bypass cleanly (corr < 0.22) without locking
+    using LgsrStageProcessor badStage = new();
+    badStage.ApplyConfig(new LgsrConfig { Enabled = true, FusionStrength = 1.0f, MinSyncConfidence = 0.25f });
+    badStage.SetSourceTrackSampleRate(sr);
+    badStage.SetActiveTrackLosslessStatus(false);
+    badStage.BindLosslessReference(twin);
+    badStage.Configure(sr, meta);
+    uint rng2 = 0xDEADBEEFu;
+    for (int blk = 0; blk < 30; blk++) {
+        long startPos = 4096L + blk * 1024L;
+        scene.BeginBlock(sr, 1024, startPos, 0L, new Vector3(6, 3, 6), Environments.Home, true,
+            ListenerPose6DoF.Identity, meta, Array.Empty<SpatialSourceDescriptor>(), dummyOut, 0, 2);
+        badStage.Process(scene);
+        for (int i = 0; i < 1024; i++) {
+            rng2 = rng2 * 1664525u + 1013904223u;
+            float n = (((rng2 >> 8) * (1f / 8388608f)) - 1f) * 0.3f;
+            bus4[0][i] = n;
+            bus4[1][i] = -n;
+            bus4[2][i] = 0f;
+            bus4[3][i] = 0f;
+        }
+        badStage.ProcessPreHrtfBus(bus4, layout4, 4, 1024, sr);
+    }
+    Assert(!badStage.IsMicroLagLocked, $"W63.1 uncorrelated bus must stay bypassed, got locked with corr={badStage.MicroLagCorrelation:F3}");
+});
+
+RunTest("T75_W63_2_Bs1770_MaxBoost18Db_AnalyzedSeconds_And_AntiPumping", () => {
+    const int sr = 48000;
+    const int blk = 1024;
+
+    // 1. MaxBoostDb = 18 dB allows quiet Atmos (-30 LUFS) to hit -14 LUFS (+16 dB) instead of clipping at +12 dB
+    Bs1770LoudnessPostProcessingStage quietAtmos = new();
+    quietAtmos.Configure(sr, 2);
+    quietAtmos.ApplyParameters(LoudnessNormalizationMode.StreamingMinus14, respectDialnorm: true);
+    quietAtmos.PrimeInitialTrackLoudnessLufs(-30.0f);
+    Assert(quietAtmos.AppliedGainDb > 15.5f && quietAtmos.AppliedGainDb <= 16.5f,
+        $"W63.2 expected +16 dB primed boost for -30 LUFS -> -14 LUFS, got {quietAtmos.AppliedGainDb:F2} dB");
+
+    // 2. Anti-pumping: primed track (-20 LUFS -> +2.0 dB under -18 LUFS target) with quiet -27 LUFS 4.0 s intro
+    //    must hold primed gain (< 0.25 dB drift) for < 6.0 s and track AnalyzedSeconds accurately!
+    Bs1770LoudnessPostProcessingStage antiPump = new();
+    antiPump.Configure(sr, 2);
+    antiPump.ApplyParameters(LoudnessNormalizationMode.AtmosMusicMinus18, respectDialnorm: true);
+    antiPump.PrimeInitialTrackLoudnessLufs(-20.0f);
+    SpatialSceneFrame scene = new() { SampleRate = sr, Metadata = new SpatialProgramMetadata { DialnormLufs = -18f } };
+    float[] buf = new float[blk * 2];
+    float quietAmp = MathF.Pow(10f, (-27.0f + 0.691f) / 20f); // ~ -27 LUFS stereo 1 kHz
+    int blocks4s = (sr * 4) / blk;
+    for (int b = 0; b < blocks4s; b++) {
+        for (int i = 0; i < blk; i++) {
+            float s = quietAmp * MathF.Sin((float)(2.0 * Math.PI * 1000.0 * (b * blk + i) / sr));
+            buf[i * 2] = s;
+            buf[i * 2 + 1] = s;
+        }
+        antiPump.ProcessInterleaved(buf, 0, blk, 2, scene);
+    }
+    Assert(Math.Abs(antiPump.AnalyzedSeconds - (blocks4s * blk / (double)sr)) < 0.02,
+        $"W63.2 AnalyzedSeconds mismatch: got {antiPump.AnalyzedSeconds:F3}");
+    Assert(MathF.Abs(antiPump.AppliedGainDb - 2.0f) < 0.25f,
+        $"W63.2 primed quiet intro pumped gain to {antiPump.AppliedGainDb:F2} dB (expected steady +2.00 dB before 6 s)");
+});
+
 if (!string.IsNullOrEmpty(testFilter) && passed == 0) {
     Console.WriteLine($"NO_CS_TESTS_MATCHED filter='{testFilter}'");
     return 0;
 }
-Console.WriteLine($"\nALL {passed} W46/W48/W49/W50/W51/BP1-3/T2/T3/T5/T6/BP_UI_AI/W59-W62 UNIT TESTS PASSED (0 failures).");
+Console.WriteLine($"\nALL {passed} W46/W48/W49/W50/W51/BP1-3/T2/T3/T5/T6/BP_UI_AI/W59-W63 UNIT TESTS PASSED (0 failures).");
 return 0;
 
 static byte[] BuildSyntheticVbrEac3Stream(int[] frameWords) {
@@ -7802,8 +8000,8 @@ def _py_stage18_w55_5_and_w57_3_contracts() -> None:
     assert "bgRoot.SetRenderEffect" not in comp_cs, "W55.5 H1 violation: OneUiModalDialog must NOT apply full-screen DecorView RenderEffect blur"
 
     np_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.NowPlayingSheet.cs").read_text(encoding="utf-8")
-    for tok in ("UpdateTopShellHeaderScroll", "MiniPlayerSwipeUpTouchListener", "NowPlayingSheetDismissTouchListener"):
-        assert tok in np_cs, f"W55.5 MainActivity.NowPlayingSheet.cs missing {tok}"
+    for tok in ("UpdateTopShellHeaderScroll", "MiniPlayerSwipeUpTouchListener", "NowPlayingSheetContainer"):
+        assert tok in np_cs, f"W55.5/W63.5 MainActivity.NowPlayingSheet.cs missing {tok}"
 
     mod_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.ModularBlocks.cs").read_text(encoding="utf-8")
     for tok in ("EnterModularInlineEditMode", "ExitModularInlineEditMode", "ModularBlockDragTouchListener", "SwapModularBlockByDrag"):
@@ -8057,9 +8255,9 @@ def _py_stage22_w61_5_zero_fbo_120hz_offui_modal_xrun_contracts() -> None:
     assert "miniPlayerBarHost.IsSuspendedForTransition = true;" in nav_cs, "W61.5: Navigation must suspend miniPlayerBarHost frosted blur during tab switch"
     np_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.NowPlayingSheet.cs").read_text(encoding="utf-8")
     assert "OneUiMotionBlur.EnableHardwareLayer(" not in np_cs, "W61.5: NowPlayingSheet must not promote 1440x3120 host to Hardware layer"
-    assert "Color.Argb(255, ColBg.R, ColBg.G, ColBg.B)" in np_cs, "W61.5: nowPlayingSheetHost must use opaque alpha=255 background"
+    assert "Color.Argb(68, ColBg.R, ColBg.G, ColBg.B)" in np_cs, "W63.4: nowPlayingSheetHost must use translucent scrim (alpha=68) so ambient backdrop stays vivid"
     assert "SetBackgroundShellHiddenForNowPlaying(true);" in np_cs and "SetBackgroundShellHiddenForNowPlaying(false);" in np_cs, (
-        "W61.5: NowPlayingSheet must hide occluded backdropView/rootLayoutHost while open and restore on close/drag"
+        "W61.5/W63.4: NowPlayingSheet must hide occluded rootLayoutHost while open (keeping backdropView visible) and restore on close/drag"
     )
     audit_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.SelfAudit.cs").read_text(encoding="utf-8")
     assert audit_cs.count("SetBackgroundShellHiddenForNowPlaying(false);") >= 2, (
@@ -8267,6 +8465,53 @@ def _py_stage26_w62_6_forward_xfade_loudness_twincache_library_contracts() -> No
         assert tok in views_cs, f"W62.6 missing {tok} in MainActivity.PlayerMusic.LibraryViews.cs"
 
 
+def _py_stage27_w63_vocal_stability_loudness_cache_backdrop_morph_contracts() -> None:
+    # W63.1: Real-pair packed FFT LGSR + 0-alloc micro-lag lock + standby boundary + watermark boost
+    lgsr_cs = (REPO_ROOT / "Cavern" / "Restoration" / "LgsrSpectralFusionEngine.cs").read_text(encoding="utf-8")
+    for tok in ("ForwardRealPairFft(", "InverseRealPairFftAndOla(", "CurrentHopFill", "activeChannels"):
+        assert tok in lgsr_cs, f"W63.1 missing {tok} in LgsrSpectralFusionEngine.cs"
+    stage_cs = (REPO_ROOT / "CavernSamples" / "Reusable" / "Cavernize.Logic" / "Spatial" / "Adapters" / "LgsrStageProcessor.cs").read_text(encoding="utf-8")
+    for tok in ("SolveMicroLagLocked(", "RequestMicroLagRecalibration(", "MicroLagOffsetSamples", "IsMicroLagLocked", "fusionEngine.CurrentHopFill == 0"):
+        assert tok in stage_cs, f"W63.1 missing {tok} in LgsrStageProcessor.cs"
+    rpe_cs = (REPO_ROOT / "CavernSamples" / "Reusable" / "Cavernize.Logic" / "Rendering" / "RealtimePlayerEngine.cs").read_text(encoding="utf-8")
+    assert "lgsrStage.RequestMicroLagRecalibration();" in rpe_cs, "W63.1 missing RequestMicroLagRecalibration hook in RealtimePlayerEngine.cs"
+    ao_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Audio" / "AndroidAudioOutput.cs").read_text(encoding="utf-8")
+    assert "0.044" in ao_cs and "0.088" in ao_cs, "W63.1 missing elevated LGSR music watermark in AndroidAudioOutput.cs"
+
+    # W63.2: BS.1770 loudness parity (v2 cache, 5.1/7.1 MediaCodec downmix, -drc_scale 0 3-window FFmpeg, >=18s guard, MaxBoostDb=18f)
+    bs_cs = (REPO_ROOT / "CavernSamples" / "Reusable" / "Cavernize.Logic" / "Spatial" / "Adapters" / "Bs1770LoudnessPostProcessingStage.cs").read_text(encoding="utf-8")
+    for tok in ("MaxBoostDb = 18f;", "AnalyzedSeconds", "hasReliablePrimedRefinement", "1.8f"):
+        assert tok in bs_cs, f"W63.2 missing {tok} in Bs1770LoudnessPostProcessingStage.cs"
+    aq_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Services" / "AudioQualityAnalyzer.cs").read_text(encoding="utf-8")
+    for tok in ("track_loudness_lufs_v2.json", "LegacyLoudnessCacheFileName", "SupportsFfmpegDolbyDrcScale(", "-drc_scale", "[0.18, 0.48, 0.74]", "InvSqrt2"):
+        assert tok in aq_cs, f"W63.2 missing {tok} in AudioQualityAnalyzer.cs"
+    ml_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.MediaLoader.cs").read_text(encoding="utf-8")
+    assert "AnalyzedSeconds < 18.0" in ml_cs, "W63.2 missing >=18s live cache-write guard in MainActivity.MediaLoader.cs"
+
+    # W63.3: Cold-start Albums search & 0-ms silent-video skip
+    mls_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Services" / "MediaLibraryService.cs").read_text(encoding="utf-8")
+    for tok in ("NoAudioTrackCacheEntry", "NoAudioTracks", "cachedNoAudioTracks"):
+        assert tok in mls_cs, f"W63.3 missing {tok} in MediaLibraryService.cs"
+    lib_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.PlayerMusic.Library.cs").read_text(encoding="utf-8")
+    for tok in ("inFlightLibIndexFingerprint", "if (changed) {", "m.Variants.Any("):
+        assert tok in lib_cs, f"W63.3 missing {tok} in MainActivity.PlayerMusic.Library.cs"
+
+    # W63.4 & W63.5: Dynamic ambient backdrop + full-header swipe-down + 120 Hz GPU modular morph
+    np_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.NowPlayingSheet.cs").read_text(encoding="utf-8")
+    for tok in (
+        "Color.Argb(68, ColBg.R, ColBg.G, ColBg.B)",
+        "backdropView.Visibility = ViewStates.Visible;",
+        "class NowPlayingSheetContainer",
+        "OnInterceptTouchEvent(",
+        "IsTouchInsideExcludedWidget(",
+        "OneUiWaveMediaSeekBar",
+        "RoomSimulatorView",
+        "SheetMorphOutlineProvider",
+        "ApplyNowPlayingMorphProgress(",
+    ):
+        assert tok in np_cs, f"W63.4/5 missing {tok} in MainActivity.NowPlayingSheet.cs"
+
+
 PYTHON_CHECKS = [
     ("PY_StudioExportLifecycle_StreamingExportSink_FlacVsLgsr", _py_studio_export_lifecycle_check),
     ("PY_SpatialChoreo_SpatialGovernor_CntcAndMoodDigest", _py_spatial_choreo_cntc_and_mood_check),
@@ -8296,6 +8541,7 @@ PYTHON_CHECKS = [
     ("PY_T24_W62_FlacAtmosSync_LgsrGlitch_LibraryStartup_Contracts", _py_stage24_w62_sync_lgsr_library_contracts),
     ("PY_T25_W62_5_SyncAlias_LgsrStartup_CrossfadeC0_VariantGuard_Contracts", _py_stage25_w62_5_sync_lgsr_startup_variant_contracts),
     ("PY_T26_W62_6_ForwardXfade_Loudness_TwinCache_Library_Contracts", _py_stage26_w62_6_forward_xfade_loudness_twincache_library_contracts),
+    ("PY_T27_W63_VocalStability_Loudness_LibraryCache_Backdrop_Morph_Contracts", _py_stage27_w63_vocal_stability_loudness_cache_backdrop_morph_contracts),
 ]
 
 

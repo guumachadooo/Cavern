@@ -10,7 +10,7 @@ namespace Cavernize.Logic.Spatial.Adapters;
 /// LRA, Crest Factor, and 4x True Peak with zero heap allocations; remains bit-transparent when mode is <see cref="LoudnessNormalizationMode.Off"/>.
 /// </summary>
 public sealed class Bs1770LoudnessPostProcessingStage : IPostProcessingStage {
-    const float MaxBoostDb = 12f;
+    const float MaxBoostDb = 18f;
     const float MaxCutDb = -18f;
     const float SilenceFreezeLufs = -55f;
 
@@ -59,6 +59,9 @@ public sealed class Bs1770LoudnessPostProcessingStage : IPostProcessingStage {
 
     /// <summary>Primed track integrated loudness in LUFS, or NaN if unprimed.</summary>
     public float PrimedTrackLufs => primedTrackLufs;
+
+    /// <summary>Total audio duration in seconds analyzed since the last configure/reset.</summary>
+    public double AnalyzedSeconds => sampleRate > 0 ? analyzedFrames / (double)sampleRate : 0.0;
 
     /// <summary>
     /// Primes initial track gain BEFORE sample 0 using pre-scanned integrated loudness or ReplayGain/R128 tags,
@@ -171,9 +174,10 @@ public sealed class Bs1770LoudnessPostProcessingStage : IPostProcessingStage {
                 if (fastDownwardGuard && float.IsNaN(snap.MomentaryLufs) && targetLinear < smoothedGainLinear) {
                     smoothedGainLinear = targetLinear;
                 }
-                // Fast ~12 ms downward-only protection on cold start; gentle 400 ms slew during steady playback
+                // Fast ~12 ms downward-only protection on cold start; gentle 1.8 s anti-pumping slew when primed or steady-state (>=6s), 400 ms unprimed convergence
                 bool isCuttingCold = fastDownwardGuard || (float.IsNaN(snap.IntegratedLufs) && !hasPrimedTrackLoudness && targetLinear < smoothedGainLinear);
-                float tauSec = isCuttingCold ? 0.012f : 0.40f;
+                bool useAntiPumpSlew = hasPrimedTrackLoudness || analyzedFrames >= (long)Math.Max(8000, sr) * 6;
+                float tauSec = isCuttingCold ? 0.012f : (useAntiPumpSlew ? 1.8f : 0.40f);
                 float alpha = 1f - MathF.Exp(-1f / (MathF.Max(8000, sr) * tauSec));
                 float g = smoothedGainLinear;
 
@@ -257,30 +261,37 @@ public sealed class Bs1770LoudnessPostProcessingStage : IPostProcessingStage {
 
         bool hasReliableIntegrated = !float.IsNaN(snap.IntegratedLufs) &&
             snap.IntegratedLufs > -38f &&
-            analyzedFrames >= (long)Math.Max(8000, sr) * 3 / 2; // >= 1.5 s gated integration avoids quiet-intro pumping
+            analyzedFrames >= (long)Math.Max(8000, sr) * 3 / 2; // >= 1.5 s gated integration for unprimed convergence
+        bool hasReliablePrimedRefinement = !float.IsNaN(snap.IntegratedLufs) &&
+            snap.IntegratedLufs > -38f &&
+            analyzedFrames >= (long)Math.Max(8000, sr) * 6; // W63.2: >= 6.0 s hold before refining a primed anchor avoids quiet-intro pumping
 
-        // W62.6: In target-LUFS modes (-23 / -18 / -14), Dolby Atmos bitstreams frequently declare nominal dialnorm
+        // W62.6 / W63.2: In target-LUFS modes (-23 / -18 / -14), Dolby Atmos bitstreams frequently declare nominal dialnorm
         // (e.g., -18 or default -31) while binaural HRTF rendering outputs 4-7 dB quieter than stereo FLAC.
         // Anchor to real measured/primed LUFS whenever it diverges > 1.5 dB from nominal dialnorm so Atmos == FLAC!
         if (respectDolbyDialnorm && hasValidDialnorm) {
-            if (hasReliableIntegrated && MathF.Abs(snap.IntegratedLufs - dialnorm) > 1.5f) {
+            if (hasPrimedTrackLoudness && float.IsFinite(primedTrackLufs)) {
+                if (hasReliablePrimedRefinement && MathF.Abs(snap.IntegratedLufs - primedTrackLufs) > 1.5f) {
+                    return Math.Clamp(targetLufs - snap.IntegratedLufs, MaxCutDb, MaxBoostDb);
+                }
+                if (MathF.Abs(primedTrackLufs - dialnorm) > 1.5f) {
+                    return Math.Clamp(targetLufs - primedTrackLufs, MaxCutDb, MaxBoostDb);
+                }
+            } else if (hasReliableIntegrated && MathF.Abs(snap.IntegratedLufs - dialnorm) > 1.5f) {
                 return Math.Clamp(targetLufs - snap.IntegratedLufs, MaxCutDb, MaxBoostDb);
-            }
-            if (hasPrimedTrackLoudness && float.IsFinite(primedTrackLufs) && MathF.Abs(primedTrackLufs - dialnorm) > 1.5f) {
-                return Math.Clamp(targetLufs - primedTrackLufs, MaxCutDb, MaxBoostDb);
             }
             return Math.Clamp(targetLufs - dialnorm, MaxCutDb, MaxBoostDb);
         }
 
         // Static pre-scanned / ReplayGain / R128 track loudness anchor:
         // Keeps the ENTIRE track dynamic range intact (zero intro-to-chorus pumping!) just like Dialnorm/ReplayGain.
-        // If actual rendered binaural output diverges > 1.5 dB from an offline downmix pre-scan, smoothly refine.
+        // If actual rendered binaural output diverges > 1.5 dB from an offline downmix pre-scan after >= 6 s, smoothly refine.
         if (hasPrimedTrackLoudness && float.IsFinite(primedTrackLufs)) {
-            if (hasReliableIntegrated && MathF.Abs(snap.IntegratedLufs - primedTrackLufs) > 1.5f) {
+            if (hasReliablePrimedRefinement && MathF.Abs(snap.IntegratedLufs - primedTrackLufs) > 1.5f) {
                 float refinedGain = Math.Clamp(targetLufs - snap.IntegratedLufs, MaxCutDb, MaxBoostDb);
                 float primedGain = Math.Clamp(targetLufs - primedTrackLufs, MaxCutDb, MaxBoostDb);
-                // Allow immediate downward protection; cap upward refinement to +6 dB until 8 s have integrated
-                float maxUp = analyzedFrames >= (long)Math.Max(8000, sr) * 8 ? MaxBoostDb : primedGain + 6f;
+                // Allow immediate downward protection; cap upward refinement to +6 dB until 12 s have integrated
+                float maxUp = analyzedFrames >= (long)Math.Max(8000, sr) * 12 ? MaxBoostDb : primedGain + 6f;
                 return Math.Clamp(refinedGain, MaxCutDb, MathF.Min(MaxBoostDb, maxUp));
             }
             return Math.Clamp(targetLufs - primedTrackLufs, MaxCutDb, MaxBoostDb);

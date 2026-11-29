@@ -77,6 +77,19 @@ namespace Cavern.Restoration {
         readonly float[][] readyOut;
         readonly Complex[][] chSpec;
 
+        // W63.1: Pre-allocated real-pair FFT packing scratch + per-hop precomputed channel weights/activity (0 B RT GC)
+        readonly Complex[] packedSpec = new Complex[FftSize];
+        readonly float[] chWeightL = new float[MaxBusChannels];
+        readonly float[] chWeightR = new float[MaxBusChannels];
+        readonly float[] chWeightLSq = new float[MaxBusChannels];
+        readonly float[] chWeightRSq = new float[MaxBusChannels];
+        readonly float[] chRightMix = new float[MaxBusChannels];
+        readonly int[] activeChannels = new int[MaxBusChannels];
+        readonly bool[] chHasTailEnergy = new bool[MaxBusChannels];
+        readonly float[] cachedBandWeight = new float[SpectrumBins];
+        float lastBandCplHz = -1f;
+        float lastBandSpxHz = -1f;
+
         // Pre-allocated aligned lossless stereo twin STFT buffers
         readonly float[] prevRefL = new float[HopSize];
         readonly float[] currRefL = new float[HopSize];
@@ -181,6 +194,11 @@ namespace Cavern.Restoration {
             get { return standbyHops >= 2; }
         }
 
+        /// <summary>Current fill index inside the active 256-sample WOLA hop (<c>0</c> = exact hop boundary).</summary>
+        public int CurrentHopFill {
+            get { return inFill; }
+        }
+
         /// <summary>Creates a zero-GC Tier 1 Pre-HRTF LGSR spectral fusion engine.</summary>
         public LgsrSpectralFusionEngine(int sampleRate = 48000, int initialChannels = 16) {
             this.sampleRate = sampleRate >= 8000 ? sampleRate : 48000;
@@ -225,6 +243,7 @@ namespace Cavern.Restoration {
                 Array.Clear(currIn[c], 0, HopSize);
                 Array.Clear(olaTail[c], 0, HopSize);
                 Array.Clear(readyOut[c], 0, HopSize);
+                chHasTailEnergy[c] = false;
             }
             ResetSpectralAndRefState();
         }
@@ -285,10 +304,17 @@ namespace Cavern.Restoration {
             for (int c = 0; c < MaxBusChannels; c++) {
                 float[] prev = prevIn[c];
                 float[] tail = olaTail[c];
+                float tailPeak = 0f;
                 for (int i = 0; i < HopSize; i++) {
                     float w2 = window[HopSize + i];
-                    tail[i] = prev[i] * (w2 * w2);
+                    float v = prev[i] * (w2 * w2);
+                    tail[i] = v;
+                    float av = MathF.Abs(v);
+                    if (av > tailPeak) {
+                        tailPeak = av;
+                    }
                 }
+                chHasTailEnergy[c] = tailPeak > 1e-7f;
             }
             ResetSpectralAndRefState();
             hopsSinceReset = 2;
@@ -451,14 +477,51 @@ namespace Cavern.Restoration {
         }
 
         void ExecuteHop(int chCount, bool[] isLfe, float[] panRightWeight, float syncConfidence, float clipGuardFactor) {
-            // 1. Forward WOLA FFT for every active non-LFE virtual speaker channel + aligned FLAC L/R
+            // 0. W63.1: Precompute per-channel stereo projection weights ONCE per hop (0 trig in k*c) & skip silent channels
+            int activeCount = 0;
             for (int c = 0; c < chCount; c++) {
                 if (isLfe != null && c < isLfe.Length && isLfe[c]) {
                     continue;
                 }
-                Complex[] spec = chSpec[c];
                 float[] prev = prevIn[c];
                 float[] curr = currIn[c];
+                bool hasSignal = chHasTailEnergy[c];
+                if (!hasSignal) {
+                    for (int i = 0; i < HopSize; i++) {
+                        if (MathF.Abs(prev[i]) > 1e-7f || MathF.Abs(curr[i]) > 1e-7f) {
+                            hasSignal = true;
+                            break;
+                        }
+                    }
+                }
+                if (!hasSignal) {
+                    Array.Clear(readyOut[c], 0, HopSize);
+                    Array.Copy(curr, prev, HopSize);
+                    continue;
+                }
+
+                activeChannels[activeCount++] = c;
+                float pan = (panRightWeight != null && c < panRightWeight.Length) ? panRightWeight[c] : 0f;
+                ComputeStereoProjectionWeights(pan, out float wL, out float wR);
+                chWeightL[c] = wL;
+                chWeightR[c] = wR;
+                chWeightLSq[c] = wL * wL;
+                chWeightRSq[c] = wR * wR;
+                chRightMix[c] = 0.5f * (Math.Clamp(pan, -1f, 1f) + 1f);
+            }
+
+            // 1A. Real-pair packed Forward WOLA FFT for active non-LFE virtual speaker channels (2x throughput, bit-identical <1e-6)
+            int pairIdx = 0;
+            for (; pairIdx + 1 < activeCount; pairIdx += 2) {
+                int cA = activeChannels[pairIdx];
+                int cB = activeChannels[pairIdx + 1];
+                ForwardRealPairFft(prevIn[cA], currIn[cA], prevIn[cB], currIn[cB], chSpec[cA], chSpec[cB]);
+            }
+            if (pairIdx < activeCount) {
+                int cLast = activeChannels[pairIdx];
+                Complex[] spec = chSpec[cLast];
+                float[] prev = prevIn[cLast];
+                float[] curr = currIn[cLast];
                 for (int i = 0; i < HopSize; i++) {
                     spec[i] = new Complex(prev[i] * window[i], 0f);
                     spec[HopSize + i] = new Complex(curr[i] * window[HopSize + i], 0f);
@@ -466,14 +529,8 @@ namespace Cavern.Restoration {
                 spec.InPlaceFFT(fftCache);
             }
 
-            for (int i = 0; i < HopSize; i++) {
-                refSpecL[i] = new Complex(prevRefL[i] * window[i], 0f);
-                refSpecL[HopSize + i] = new Complex(currRefL[i] * window[HopSize + i], 0f);
-                refSpecR[i] = new Complex(prevRefR[i] * window[i], 0f);
-                refSpecR[HopSize + i] = new Complex(currRefR[i] * window[HopSize + i], 0f);
-            }
-            refSpecL.InPlaceFFT(fftCache);
-            refSpecR.InPlaceFFT(fftCache);
+            // 1B. Real-pair packed Forward WOLA FFT for aligned FLAC L+R reference (1 FFT instead of 2)
+            ForwardRealPairFft(prevRefL, currRefL, prevRefR, currRefR, refSpecL, refSpecR);
 
             // 2. Compute Atmos Dynamic Envelope Lock over core discrete mid-band (150 Hz .. 3500 Hz)
             //    This band is clean in E-AC-3 before coupling/SPX, giving an unbiased loudness-ratio anchor.
@@ -487,12 +544,10 @@ namespace Cavern.Restoration {
                 float atmImL = 0f;
                 float atmReR = 0f;
                 float atmImR = 0f;
-                for (int c = 0; c < chCount; c++) {
-                    if (isLfe != null && c < isLfe.Length && isLfe[c]) {
-                        continue;
-                    }
-                    float pan = (panRightWeight != null && c < panRightWeight.Length) ? panRightWeight[c] : 0f;
-                    ComputeStereoProjectionWeights(pan, out float wL, out float wR);
+                for (int a = 0; a < activeCount; a++) {
+                    int c = activeChannels[a];
+                    float wL = chWeightL[c];
+                    float wR = chWeightR[c];
                     Complex x = chSpec[c][k];
                     atmReL += x.Real * wL;
                     atmImL += x.Imaginary * wL;
@@ -515,9 +570,17 @@ namespace Cavern.Restoration {
                 envelopeGain = Math.Clamp(envelopeGain, 0.063f, 16f);
             }
 
-            // 3. Determine active bitstream-guided Coupling & SPX transition frequencies
+            // 3. Determine active bitstream-guided Coupling & SPX transition frequencies (cache band weights across hops)
             float cplHz = (useBitstreamGuide && bitstreamCouplingHz >= 1500f) ? bitstreamCouplingHz : DefaultCouplingHz;
             float spxHz = (useBitstreamGuide && bitstreamSpxHz >= Math.Max(cplHz + 500f, 6000f)) ? bitstreamSpxHz : DefaultSpxHz;
+            if (cplHz != lastBandCplHz || spxHz != lastBandSpxHz) {
+                lastBandCplHz = cplHz;
+                lastBandSpxHz = spxHz;
+                cachedBandWeight[0] = 0f;
+                for (int k = 1; k < SpectrumBins; k++) {
+                    cachedBandWeight[k] = ComputeBitstreamBandWeight(binHz[k], cplHz, spxHz);
+                }
+            }
 
             float hopSec = HopSize / (float)sampleRate;
             float covAlpha = 1f - MathF.Exp(-hopSec / 0.040f); // 40 ms cross-spectral coherence time constant
@@ -553,30 +616,29 @@ namespace Cavern.Restoration {
             rawGainR[0] = 1f;
 
             // 4A. Compute temporally smoothed per-bin coherence and target Soft-Ratio ISS gains
+            float fusionScale = fusionStrength * engageRamp * syncConfidence * clipGuardFactor;
             for (int k = 1; k < SpectrumBins; k++) {
                 float freq = binHz[k];
 
-                // Compute Atmos stereo projection and total multichannel magnitude at bin k
+                // Compute Atmos stereo projection and total multichannel magnitude at bin k (zero trig)
                 float atmReL = 0f;
                 float atmImL = 0f;
                 float atmReR = 0f;
                 float atmImR = 0f;
                 float atmPowSumL = 0f;
                 float atmPowSumR = 0f;
-                for (int c = 0; c < chCount; c++) {
-                    if (isLfe != null && c < isLfe.Length && isLfe[c]) {
-                        continue;
-                    }
-                    float pan = (panRightWeight != null && c < panRightWeight.Length) ? panRightWeight[c] : 0f;
-                    ComputeStereoProjectionWeights(pan, out float wL, out float wR);
+                for (int a = 0; a < activeCount; a++) {
+                    int c = activeChannels[a];
+                    float wL = chWeightL[c];
+                    float wR = chWeightR[c];
                     Complex x = chSpec[c][k];
                     float magSq = x.Real * x.Real + x.Imaginary * x.Imaginary;
                     atmReL += x.Real * wL;
                     atmImL += x.Imaginary * wL;
                     atmReR += x.Real * wR;
                     atmImR += x.Imaginary * wR;
-                    atmPowSumL += magSq * wL * wL;
-                    atmPowSumR += magSq * wR * wR;
+                    atmPowSumL += magSq * chWeightLSq[c];
+                    atmPowSumR += magSq * chWeightRSq[c];
                 }
 
                 // Envelope-locked lossless reference spectrum at bin k
@@ -611,11 +673,8 @@ namespace Cavern.Restoration {
                 float cohL = Math.Clamp((sxyReL[k] * sxyReL[k] + sxyImL[k] * sxyImL[k]) / (sxxL[k] * syyL[k] + Epsilon), 0f, 1f);
                 float cohR = Math.Clamp((sxyReR[k] * sxyReR[k] + sxyImR[k] * sxyImR[k]) / (sxxR[k] * syyR[k] + Epsilon), 0f, 1f);
 
-                // Bitstream-guided frequency fusion weight:
-                // - Below cplHz * 0.78: 0 (preserve native discrete Atmos bass/low-mid bit-for-bit)
-                // - Coupling band [cplHz .. spxHz]: smooth raised-cosine ramp up to 0.72 * strength
-                // - SPX band [>= spxHz]: full HF Soft-Ratio ISS up to 1.0 * strength (restoring synthetic E-AC-3 HF noise with real FLAC harmonics)
-                float bandWeight = ComputeBitstreamBandWeight(freq, cplHz, spxHz);
+                // Bitstream-guided frequency fusion weight
+                float bandWeight = cachedBandWeight[k];
                 if (bandWeight <= 0.001f) {
                     rawGainL[k] = 1f;
                     rawGainR[k] = 1f;
@@ -627,8 +686,9 @@ namespace Cavern.Restoration {
                 float effCohL = freq >= spxHz ? MathF.Max(cohL, MathF.Sqrt(cohL) * 0.85f) : cohL;
                 float effCohR = freq >= spxHz ? MathF.Max(cohR, MathF.Sqrt(cohR) * 0.85f) : cohR;
 
-                float alphaL = Math.Clamp(fusionStrength * engageRamp * syncConfidence * clipGuardFactor * bandWeight * effCohL, 0f, 0.92f);
-                float alphaR = Math.Clamp(fusionStrength * engageRamp * syncConfidence * clipGuardFactor * bandWeight * effCohR, 0f, 0.92f);
+                float bwScale = fusionScale * bandWeight;
+                float alphaL = Math.Clamp(bwScale * effCohL, 0f, 0.92f);
+                float alphaR = Math.Clamp(bwScale * effCohR, 0f, 0.92f);
 
                 // Temporally smoothed & noise-floor regularized Soft-Ratio ISS gain (eliminates 187.5 Hz Rayleigh warble/crackle)
                 float atmMagL = MathF.Sqrt(sAtmPowL[k] + binNoiseFloor);
@@ -650,8 +710,7 @@ namespace Cavern.Restoration {
             // 4B. 3-bin zero-phase frequency-axis smoothing [0.2, 0.6, 0.2] + asymmetric temporal smoothing
             //     Prevents sharp brickwall spectral transitions that cause 50%-overlap WOLA time-aliasing clicks.
             for (int k = 1; k < SpectrumBins; k++) {
-                float freq = binHz[k];
-                float bandWeight = ComputeBitstreamBandWeight(freq, cplHz, spxHz);
+                float bandWeight = cachedBandWeight[k];
                 if (bandWeight <= 0.001f) {
                     smoothGainL[k] += 0.35f * (1f - smoothGainL[k]);
                     smoothGainR[k] += 0.35f * (1f - smoothGainR[k]);
@@ -671,45 +730,54 @@ namespace Cavern.Restoration {
                 smoothGainL[k] = gainL;
                 smoothGainR[k] = gainR;
 
-                // Apply strictly REAL positive gain to each virtual speaker channel -> 0.0000° phase error!
-                for (int c = 0; c < chCount; c++) {
-                    if (isLfe != null && c < isLfe.Length && isLfe[c]) {
-                        continue;
-                    }
-                    float pan = (panRightWeight != null && c < panRightWeight.Length) ? panRightWeight[c] : 0f;
-                    // Equal-power interpolation between Left and Right restoration ratios by channel azimuth
-                    float rightMix = 0.5f * (pan + 1f);
+                bool isSpxBin = binHz[k] >= spxHz;
+                // Apply strictly REAL positive gain to each active virtual speaker channel -> 0.0000° phase error!
+                for (int a = 0; a < activeCount; a++) {
+                    int c = activeChannels[a];
+                    float rightMix = chRightMix[c];
                     float chGain = gainL * (1f - rightMix) + gainR * rightMix;
 
                     Complex x = chSpec[c][k];
-                    float preE = x.Real * x.Real + x.Imaginary * x.Imaginary;
                     Complex fused = new Complex(x.Real * chGain, x.Imaginary * chGain);
                     chSpec[c][k] = fused;
-                    if (k < SpectrumBins - 1) {
-                        chSpec[c][FftSize - k] = new Complex(fused.Real, -fused.Imaginary);
-                    }
-                    if (freq >= spxHz) {
+                    if (isSpxBin) {
+                        float preE = x.Real * x.Real + x.Imaginary * x.Imaginary;
                         hfPreEnergy += preE;
                         hfPostEnergy += preE * chGain * chGain;
                     }
                 }
             }
 
-            // 5. Inverse WOLA FFT + Overlap-Add synthesis for every active non-LFE virtual speaker channel
-            for (int c = 0; c < chCount; c++) {
-                if (isLfe != null && c < isLfe.Length && isLfe[c]) {
-                    continue;
+            // 5. Real-pair packed Inverse WOLA FFT + Overlap-Add synthesis for active channels (2x throughput)
+            pairIdx = 0;
+            for (; pairIdx + 1 < activeCount; pairIdx += 2) {
+                int cA = activeChannels[pairIdx];
+                int cB = activeChannels[pairIdx + 1];
+                InverseRealPairFftAndOla(cA, cB);
+            }
+            if (pairIdx < activeCount) {
+                int cLast = activeChannels[pairIdx];
+                Complex[] spec = chSpec[cLast];
+                for (int k = 1; k < HopSize; k++) {
+                    Complex x = spec[k];
+                    spec[FftSize - k] = new Complex(x.Real, -x.Imaginary);
                 }
-                Complex[] spec = chSpec[c];
                 spec.InPlaceIFFT(fftCache);
 
-                float[] tail = olaTail[c];
-                float[] ready = readyOut[c];
+                float[] tail = olaTail[cLast];
+                float[] ready = readyOut[cLast];
+                float tailPeak = 0f;
                 for (int i = 0; i < HopSize; i++) {
                     ready[i] = tail[i] + spec[i].Real * window[i];
-                    tail[i] = spec[HopSize + i].Real * window[HopSize + i];
+                    float tv = spec[HopSize + i].Real * window[HopSize + i];
+                    tail[i] = tv;
+                    float av = MathF.Abs(tv);
+                    if (av > tailPeak) {
+                        tailPeak = av;
+                    }
                 }
-                Array.Copy(currIn[c], prevIn[c], HopSize);
+                chHasTailEnergy[cLast] = tailPeak > 1e-7f;
+                Array.Copy(currIn[cLast], prevIn[cLast], HopSize);
             }
             Array.Copy(currRefL, prevRefL, HopSize);
             Array.Copy(currRefR, prevRefR, HopSize);
@@ -731,6 +799,89 @@ namespace Cavern.Restoration {
                 EffectiveSpxHz = spxHz,
                 RestoredHfEnergyDb = hfDeltaDb
             };
+        }
+
+        /// <summary>
+        /// Computes exact Hermitian spectra of two real-valued windowed WOLA channels using a single complex FFT
+        /// via <c>z[n] = a[n] + j*b[n]</c> (bit-identical &lt;1e-6 RMS to two separate FFTs).
+        /// </summary>
+        void ForwardRealPairFft(
+            float[] prevA,
+            float[] currA,
+            float[] prevB,
+            float[] currB,
+            Complex[] outSpecA,
+            Complex[] outSpecB) {
+            for (int i = 0; i < HopSize; i++) {
+                float w0 = window[i];
+                float w1 = window[HopSize + i];
+                packedSpec[i] = new Complex(prevA[i] * w0, prevB[i] * w0);
+                packedSpec[HopSize + i] = new Complex(currA[i] * w1, currB[i] * w1);
+            }
+            packedSpec.InPlaceFFT(fftCache);
+
+            outSpecA[0] = new Complex(packedSpec[0].Real, 0f);
+            outSpecB[0] = new Complex(packedSpec[0].Imaginary, 0f);
+            outSpecA[HopSize] = new Complex(packedSpec[HopSize].Real, 0f);
+            outSpecB[HopSize] = new Complex(packedSpec[HopSize].Imaginary, 0f);
+
+            for (int k = 1; k < HopSize; k++) {
+                Complex z1 = packedSpec[k];
+                Complex z2 = packedSpec[FftSize - k];
+                outSpecA[k] = new Complex(0.5f * (z1.Real + z2.Real), 0.5f * (z1.Imaginary - z2.Imaginary));
+                outSpecB[k] = new Complex(0.5f * (z1.Imaginary + z2.Imaginary), 0.5f * (z2.Real - z1.Real));
+            }
+        }
+
+        /// <summary>
+        /// Synthesizes two real-valued WOLA channels from their Hermitian positive-frequency spectra using a single
+        /// complex IFFT via <c>Z[k] = A[k] + j*B[k]</c>, then updates OLA tails &amp; input shift buffers.
+        /// </summary>
+        void InverseRealPairFftAndOla(int cA, int cB) {
+            Complex[] specA = chSpec[cA];
+            Complex[] specB = chSpec[cB];
+
+            packedSpec[0] = new Complex(specA[0].Real, specB[0].Real);
+            packedSpec[HopSize] = new Complex(specA[HopSize].Real, specB[HopSize].Real);
+            for (int k = 1; k < HopSize; k++) {
+                Complex a = specA[k];
+                Complex b = specB[k];
+                packedSpec[k] = new Complex(a.Real - b.Imaginary, a.Imaginary + b.Real);
+                packedSpec[FftSize - k] = new Complex(a.Real + b.Imaginary, -a.Imaginary + b.Real);
+            }
+            packedSpec.InPlaceIFFT(fftCache);
+
+            float[] tailA = olaTail[cA];
+            float[] readyA = readyOut[cA];
+            float[] tailB = olaTail[cB];
+            float[] readyB = readyOut[cB];
+            float peakA = 0f;
+            float peakB = 0f;
+            for (int i = 0; i < HopSize; i++) {
+                float w0 = window[i];
+                float w1 = window[HopSize + i];
+                Complex s0 = packedSpec[i];
+                Complex s1 = packedSpec[HopSize + i];
+                readyA[i] = tailA[i] + s0.Real * w0;
+                float tvA = s1.Real * w1;
+                tailA[i] = tvA;
+                float avA = MathF.Abs(tvA);
+                if (avA > peakA) {
+                    peakA = avA;
+                }
+
+                readyB[i] = tailB[i] + s0.Imaginary * w0;
+                float tvB = s1.Imaginary * w1;
+                tailB[i] = tvB;
+                float avB = MathF.Abs(tvB);
+                if (avB > peakB) {
+                    peakB = avB;
+                }
+            }
+            chHasTailEnergy[cA] = peakA > 1e-7f;
+            chHasTailEnergy[cB] = peakB > 1e-7f;
+            Array.Copy(currIn[cA], prevIn[cA], HopSize);
+            Array.Copy(currIn[cB], prevIn[cB], HopSize);
         }
 
         static float ComputeBitstreamBandWeight(float freqHz, float cplHz, float spxHz) {

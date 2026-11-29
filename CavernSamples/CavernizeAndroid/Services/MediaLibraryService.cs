@@ -155,11 +155,13 @@ public static partial class MediaLibraryService {
 
     static readonly object cacheFileLock = new();
     static readonly SemaphoreSlim scanLock = new(1, 1);
+    static readonly Dictionary<string, (long Size, long ModTicks)> cachedNoAudioTracks = new(StringComparer.OrdinalIgnoreCase);
     static MediaLibrarySnapshot cachedSnapshot;
 
     public static MediaLibrarySnapshot CachedSnapshot => cachedSnapshot;
 
     const string DiskCacheFileName = "library_cache_v5.json";
+    const int MaxNoAudioCacheEntries = 4000;
 
     [GeneratedRegex(@"^(?:WA-)?(?:PTT|AUD|VID)[-_]\d{8}[-_]WA\d+", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
     private static partial Regex WhatsAppNameRegex();
@@ -191,9 +193,16 @@ public static partial class MediaLibraryService {
     [GeneratedRegex(@"(?:\s*\((?=[^)]*(?:dolby\s*atmos|atmos|spatial(?:\s+audio)?|360\s*ra|360\s*reality\s*audio|lossless|hi-?res|flac|alac|truehd|e-?ac-?3|eac3|joc|adm|binaural|24-?\s*bit|16-?\s*bit|\d{2,3}(?:\.\d)?\s*khz|deluxe(?:\s+edition)?|expanded(?:\s+edition)?|special\s+edition|anniversary(?:\s+edition)?|complete\s+edition|collector'?s?(?:\s+edition)?|super\s+deluxe|remaster(?:ed)?(?:\s+\d{4})?|\d{4}\s+remaster(?:ed)?|apple\s+digital\s+master|explicit|clean))[^)]*\)|\s+-\s+(?:dolby\s*atmos|atmos|spatial(?:\s+audio)?|360\s*ra|lossless|hi-?res|flac|alac|truehd|e-?ac-?3|eac3|deluxe(?:\s+edition)?|remaster(?:ed)?(?:\s+\d{4})?)\s*$)", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
     private static partial Regex EditionAudioSuffixRegex();
 
+    sealed class NoAudioTrackCacheEntry {
+        public string FilePath { get; set; } = "";
+        public long FileSizeBytes { get; set; }
+        public long LastModifiedTicks { get; set; }
+    }
+
     sealed class DiskLibraryCache {
         public DateTime ScannedAtUtc { get; set; } = DateTime.UtcNow;
         public List<LibraryTrackItem> Tracks { get; set; } = [];
+        public List<NoAudioTrackCacheEntry> NoAudioTracks { get; set; } = [];
     }
 
     public static bool PassesFilter(LibraryTrackItem item, int filterMode) {
@@ -415,6 +424,18 @@ public static partial class MediaLibraryService {
             if (disk?.Tracks == null || disk.Tracks.Count == 0) {
                 return null;
             }
+            lock (cacheFileLock) {
+                cachedNoAudioTracks.Clear();
+                if (disk.NoAudioTracks != null) {
+                    int limit = Math.Min(disk.NoAudioTracks.Count, MaxNoAudioCacheEntries);
+                    for (int i = 0; i < limit; i++) {
+                        NoAudioTrackCacheEntry na = disk.NoAudioTracks[i];
+                        if (!string.IsNullOrEmpty(na?.FilePath)) {
+                            cachedNoAudioTracks[na.FilePath] = (na.FileSizeBytes, na.LastModifiedTicks);
+                        }
+                    }
+                }
+            }
             Context effectiveCtx = ctx ?? Android.App.Application.Context;
             SmartCleanRuleSnapshot rules = SmartCleanRuleSnapshot.FromStore(effectiveCtx != null ? new AppSettingsStore(effectiveCtx) : null);
             foreach (LibraryTrackItem tr in disk.Tracks) {
@@ -458,6 +479,13 @@ public static partial class MediaLibraryService {
                 QueryDownloadsMediaStore(ctx, scannedByPath);
                 ScanCommonMediaFolders(ctx, scannedByPath);
 
+                Dictionary<string, (long Size, long ModTicks)> prevNoAudio;
+                lock (cacheFileLock) {
+                    prevNoAudio = new Dictionary<string, (long Size, long ModTicks)>(cachedNoAudioTracks, StringComparer.OrdinalIgnoreCase);
+                }
+                Dictionary<string, (long Size, long ModTicks)> nextNoAudio = new(StringComparer.OrdinalIgnoreCase);
+                bool noAudioChanged = false;
+
                 int added = 0;
                 int updated = 0;
                 int removed = 0;
@@ -479,6 +507,19 @@ public static partial class MediaLibraryService {
                     }
                     current.FileSizeBytes = len;
                     current.LastModifiedTicks = modTicks;
+
+                    // W63.3: 0 ms skip for unchanged silent video files cached in NoAudioTracks
+                    if (!forceFullRescan &&
+                        !string.IsNullOrEmpty(current.FilePath) &&
+                        prevNoAudio.TryGetValue(current.FilePath, out (long Size, long ModTicks) cachedSilent) &&
+                        cachedSilent.Size == len &&
+                        cachedSilent.ModTicks == modTicks) {
+                        current.HasNoAudioTrack = true;
+                        if (nextNoAudio.Count < MaxNoAudioCacheEntries) {
+                            nextNoAudio[current.FilePath] = cachedSilent;
+                        }
+                        continue;
+                    }
 
                     bool hasPrev = previousByPath.TryGetValue(current.FilePath, out LibraryTrackItem prev);
                     bool matchedCache = !forceFullRescan
@@ -505,7 +546,17 @@ public static partial class MediaLibraryService {
                         ClassifyTrackRelevanceInternal(current, rules);
                     } else {
                         ProbeTrackAudioPropertiesInternal(ctx, current, rules);
-                        if (previousByPath.ContainsKey(current.FilePath)) {
+                        if (current.HasNoAudioTrack) {
+                            if (!string.IsNullOrEmpty(current.FilePath) && nextNoAudio.Count < MaxNoAudioCacheEntries) {
+                                nextNoAudio[current.FilePath] = (len, modTicks);
+                                noAudioChanged = true;
+                            }
+                            if (hasPrev) {
+                                removed++;
+                            }
+                            continue;
+                        }
+                        if (hasPrev) {
                             updated++;
                         } else {
                             added++;
@@ -514,6 +565,19 @@ public static partial class MediaLibraryService {
 
                     if (!current.HasNoAudioTrack) {
                         finalTracks.Add(current);
+                    } else if (!string.IsNullOrEmpty(current.FilePath) && nextNoAudio.Count < MaxNoAudioCacheEntries) {
+                        nextNoAudio[current.FilePath] = (len, modTicks);
+                        noAudioChanged = true;
+                    }
+                }
+
+                if (!noAudioChanged && nextNoAudio.Count != prevNoAudio.Count) {
+                    noAudioChanged = true;
+                }
+                lock (cacheFileLock) {
+                    cachedNoAudioTracks.Clear();
+                    foreach (KeyValuePair<string, (long Size, long ModTicks)> kv in nextNoAudio) {
+                        cachedNoAudioTracks[kv.Key] = kv.Value;
                     }
                 }
 
@@ -527,8 +591,8 @@ public static partial class MediaLibraryService {
                 MediaLibrarySnapshot snap = BuildSnapshotFromTracks(finalTracks, DateTime.UtcNow);
                 cachedSnapshot = snap;
 
-                if (forceFullRescan || cacheMissing || added > 0 || updated > 0 || removed > 0) {
-                    SaveDiskCache(ctx, snap);
+                if (forceFullRescan || cacheMissing || noAudioChanged || added > 0 || updated > 0 || removed > 0) {
+                    SaveDiskCache(ctx, snap, nextNoAudio);
                 }
 
                 return (snap, added, updated, removed);
@@ -544,13 +608,36 @@ public static partial class MediaLibraryService {
         return string.IsNullOrEmpty(dir) ? "" : IOPath.Combine(dir, DiskCacheFileName);
     }
 
-    static void SaveDiskCache(Context ctx, MediaLibrarySnapshot snap) {
+    static void SaveDiskCache(Context ctx, MediaLibrarySnapshot snap, Dictionary<string, (long Size, long ModTicks)> noAudioMap = null) {
         try {
             string cachePath = GetDiskCachePath(ctx);
             if (string.IsNullOrEmpty(cachePath) || snap == null) return;
+            List<NoAudioTrackCacheEntry> noAudioList = [];
+            if (noAudioMap != null) {
+                foreach (KeyValuePair<string, (long Size, long ModTicks)> kv in noAudioMap) {
+                    noAudioList.Add(new NoAudioTrackCacheEntry {
+                        FilePath = kv.Key,
+                        FileSizeBytes = kv.Value.Size,
+                        LastModifiedTicks = kv.Value.ModTicks
+                    });
+                    if (noAudioList.Count >= MaxNoAudioCacheEntries) break;
+                }
+            } else {
+                lock (cacheFileLock) {
+                    foreach (KeyValuePair<string, (long Size, long ModTicks)> kv in cachedNoAudioTracks) {
+                        noAudioList.Add(new NoAudioTrackCacheEntry {
+                            FilePath = kv.Key,
+                            FileSizeBytes = kv.Value.Size,
+                            LastModifiedTicks = kv.Value.ModTicks
+                        });
+                        if (noAudioList.Count >= MaxNoAudioCacheEntries) break;
+                    }
+                }
+            }
             DiskLibraryCache dto = new() {
                 ScannedAtUtc = snap.ScannedAtUtc,
-                Tracks = snap.Tracks
+                Tracks = snap.Tracks,
+                NoAudioTracks = noAudioList
             };
             string json = JsonSerializer.Serialize(dto);
             lock (cacheFileLock) {

@@ -25,6 +25,23 @@ public sealed class LgsrStageProcessor : ISpatialStageProcessor, IPreHrtfBusProc
     int sampleRate = Listener.DefaultSampleRate;
     int sourceTrackSampleRate = Listener.DefaultSampleRate;
 
+    // W63.1: Pre-allocated 0-alloc Pre-HRTF / Direct-2.0 micro-lag lock (±2048 smp, fixing JOC-QMF + 6DoF delay)
+    const int MicroLagMaxSamples = 2048;
+    const int MicroLagWindowSamples = 4096;
+    const int MicroLagCaptureSamples = MicroLagWindowSamples + 2 * MicroLagMaxSamples; // 8192 (~170 ms @ 48 kHz)
+    const int MicroLagFftSize = 8192;
+    const int MicroLagHalfFft = MicroLagFftSize >> 1;
+    const float MicroLagMinCorrelation = 0.22f;
+    const int MicroLagMaxRetries = 2;
+
+    readonly float[] microLagBusBuf = new float[MicroLagCaptureSamples];
+    readonly float[] microLagRefBuf = new float[MicroLagCaptureSamples];
+    readonly Complex[] microLagFftBuf = new Complex[MicroLagFftSize];
+    readonly Complex[] microLagSpecA = new Complex[MicroLagHalfFft + 1];
+    readonly Complex[] microLagSpecB = new Complex[MicroLagHalfFft + 1];
+    readonly double[] microLagRefSqPrefix = new double[MicroLagCaptureSamples + 1];
+    readonly ThreadSafeFFTCache microLagFftCache = new(MicroLagFftSize);
+
     // Track position cursor synchronized on every SpatialSceneFrame.BeginBlock prior to Listener.Render()
     long activeBlockTrackSamplePos;
     double preHrtfSampleCursorExact;
@@ -33,6 +50,16 @@ public sealed class LgsrStageProcessor : ISpatialStageProcessor, IPreHrtfBusProc
     bool lastBlockActivePreHrtf;
     bool awaitingTwinDiscovery;
     bool lastBlockStandbyDelay;
+    bool pendingStandbyPromote;
+    bool lastProcessedDirectMode;
+    bool hasLastProcessedMode;
+
+    int microLagCapturePos;
+    double microLagOffsetSamples;
+    float microLagCorrelation;
+    bool microLagCalibrated;
+    bool microLagBypassed;
+    int microLagRetryCount;
 
     // Pre-allocated zero-GC scratch arrays for Pre-HRTF Virtual Speaker Bus, rate-matched ref reads & Direct 2.0 stereo fallback
     readonly bool[] lfeScratch = new bool[LgsrSpectralFusionEngine.MaxBusChannels];
@@ -63,6 +90,33 @@ public sealed class LgsrStageProcessor : ISpatialStageProcessor, IPreHrtfBusProc
         get {
             lock (stateLock) {
                 return config;
+            }
+        }
+    }
+
+    /// <summary>Measured Pre-HRTF / Direct-2.0 micro-lag offset in bus samples (e.g. -1232 smp for JOC-QMF + 6DoF).</summary>
+    public double MicroLagOffsetSamples {
+        get {
+            lock (stateLock) {
+                return microLagOffsetSamples;
+            }
+        }
+    }
+
+    /// <summary>Peak normalized correlation achieved by the 1-shot Pre-HRTF micro-lag lock in <c>[0; 1]</c>.</summary>
+    public float MicroLagCorrelation {
+        get {
+            lock (stateLock) {
+                return microLagCorrelation;
+            }
+        }
+    }
+
+    /// <summary>True once 1-shot micro-lag lock succeeded with correlation &gt;= 0.22 (false while calibrating or bypassed).</summary>
+    public bool IsMicroLagLocked {
+        get {
+            lock (stateLock) {
+                return microLagCalibrated && !microLagBypassed;
             }
         }
     }
@@ -110,7 +164,7 @@ public sealed class LgsrStageProcessor : ISpatialStageProcessor, IPreHrtfBusProc
     public int LastAppliedLatencySamples {
         get {
             lock (stateLock) {
-                return lastBlockActivePreHrtf ? LgsrSpectralFusionEngine.LatencySamples : 0;
+                return (lastBlockActivePreHrtf || lastBlockStandbyDelay) ? LgsrSpectralFusionEngine.LatencySamples : 0;
             }
         }
     }
@@ -145,25 +199,37 @@ public sealed class LgsrStageProcessor : ISpatialStageProcessor, IPreHrtfBusProc
         }
     }
 
+    /// <summary>
+    /// Re-arms the 1-shot Pre-HRTF micro-lag calibration (e.g., when 6DoF propagation delay or room size changes)
+    /// while preserving the 512-sample COLA delay line continuously with zero audible glitch.
+    /// </summary>
+    public void RequestMicroLagRecalibration() {
+        lock (stateLock) {
+            ResetMicroLagStateLocked();
+        }
+    }
+
     /// <summary>Binds the Slot 1 <see cref="ILosslessReferenceProvider"/> (typically <see cref="UniversalLosslessTwinProvider"/>).</summary>
     public void BindLosslessReference(ILosslessReferenceProvider provider) {
         lock (stateLock) {
-            bool canPromoteStandby = provider != null
+            bool canPreserveStandby = provider != null
                 && provider.HasSyncedLosslessTwin
                 && provider.SyncConfidence >= config.MinSyncConfidence
                 && lastBlockStandbyDelay
                 && fusionEngine.IsStandbyPrimed;
             losslessReference = provider;
-            if (canPromoteStandby) {
-                fusionEngine.TransitionFromStandbyToActive();
+            ResetMicroLagStateLocked();
+            if (canPreserveStandby) {
+                // Keep zero-FFT COLA standby primed during the ~170 ms micro-lag lock, then promote cleanly at inFill==0
                 awaitingTwinDiscovery = false;
-                lastBlockStandbyDelay = false;
-                lastBlockActivePreHrtf = true;
+                pendingStandbyPromote = true;
+                lastBlockActivePreHrtf = false;
             } else {
                 fusionEngine.Reset();
                 if (provider != null) {
                     awaitingTwinDiscovery = false;
                 }
+                pendingStandbyPromote = false;
                 lastBlockStandbyDelay = false;
                 lastBlockActivePreHrtf = false;
             }
@@ -177,6 +243,7 @@ public sealed class LgsrStageProcessor : ISpatialStageProcessor, IPreHrtfBusProc
             activeTrackAlreadyLossless = isAlreadyLossless;
             if (isAlreadyLossless) {
                 awaitingTwinDiscovery = false;
+                pendingStandbyPromote = false;
                 lastBlockStandbyDelay = false;
                 lastBlockActivePreHrtf = false;
             }
@@ -231,8 +298,9 @@ public sealed class LgsrStageProcessor : ISpatialStageProcessor, IPreHrtfBusProc
             // Mirror latest LGSR & bitstream telemetry into SpatialSceneFrame.Telemetry
             LgsrRuntimeTelemetry rt = fusionEngine.Telemetry;
             SoundfieldTelemetry tel = frame.Telemetry;
-            tel.LgsrCoherence = lastBlockActivePreHrtf ? rt.AverageCoherence : 0f;
-            tel.LgsrFusionRatio = lastBlockActivePreHrtf ? rt.ActiveFusionRatio : 0f;
+            bool activelyFusing = lastBlockActivePreHrtf && microLagCalibrated && !microLagBypassed;
+            tel.LgsrCoherence = activelyFusing ? rt.AverageCoherence : 0f;
+            tel.LgsrFusionRatio = activelyFusing ? rt.ActiveFusionRatio : 0f;
             tel.LgsrCouplingHz = frame.Metadata.CouplingStartHz;
             tel.LgsrSpxHz = frame.Metadata.SpxStartHz;
             if (losslessReference is UniversalLosslessTwinProvider twin && twin.HasSyncedLosslessTwin) {
@@ -265,6 +333,12 @@ public sealed class LgsrStageProcessor : ISpatialStageProcessor, IPreHrtfBusProc
                 lastBlockStandbyDelay = false;
                 return;
             }
+            if (hasLastProcessedMode && lastProcessedDirectMode) {
+                ResetMicroLagStateLocked();
+            }
+            hasLastProcessedMode = true;
+            lastProcessedDirectMode = false;
+
             int busSr = sampleRate >= 8000 ? sampleRate : this.sampleRate;
             int count = Math.Min(channelCount, LgsrSpectralFusionEngine.MaxBusChannels);
             ILosslessReferenceProvider provider = losslessReference;
@@ -291,18 +365,56 @@ public sealed class LgsrStageProcessor : ISpatialStageProcessor, IPreHrtfBusProc
             double cursor = preHrtfSampleCursorExact;
             preHrtfSampleCursorExact += blockSize * (providerSr / (double)busSr);
 
-            if (!TryReadRateMatchedReferenceLocked(provider, cursor, blockSize, busSr)) {
-                lastBlockActivePreHrtf = false;
-                lastBlockStandbyDelay = false;
-                return;
-            }
-
             for (int c = 0; c < count; c++) {
                 VirtualChannel vc = channelLayout[c];
                 lfeScratch[c] = vc.isLfe;
                 float yawRad = vc.y * VectorExtensions.Deg2Rad;
                 float pitchRad = vc.x * VectorExtensions.Deg2Rad;
                 panRightScratch[c] = MathF.Sin(yawRad) * MathF.Cos(pitchRad);
+            }
+
+            // 1. 0-alloc Pre-HRTF micro-lag calibration while holding bit-exact 512-smp zero-FFT COLA delay
+            if (!microLagCalibrated) {
+                if (TryReadRateMatchedReferenceLocked(provider, cursor, blockSize, busSr)) {
+                    AccumulateMicroLagBusSamplesLocked(virtualChannels, lfeScratch, count, blockSize);
+                }
+                fusionEngine.ProcessStandbyDelayInPlace(virtualChannels, lfeScratch, count, blockSize);
+                lastBlockStandbyDelay = true;
+                lastBlockActivePreHrtf = false;
+                if (microLagCalibrated && !microLagBypassed) {
+                    pendingStandbyPromote = true;
+                }
+                return;
+            }
+
+            // 2. Clean bypass when micro-lag correlation < 0.22 (zero HF artifacts, exact 512-smp continuity)
+            if (microLagBypassed) {
+                fusionEngine.ProcessStandbyDelayInPlace(virtualChannels, lfeScratch, count, blockSize);
+                lastBlockStandbyDelay = true;
+                lastBlockActivePreHrtf = false;
+                return;
+            }
+
+            // 3. Wait for clean hop boundary (inFill == 0) before promoting standby -> active WOLA
+            if (pendingStandbyPromote || lastBlockStandbyDelay) {
+                if (fusionEngine.IsStandbyPrimed && fusionEngine.CurrentHopFill == 0) {
+                    fusionEngine.TransitionFromStandbyToActive();
+                    pendingStandbyPromote = false;
+                    lastBlockStandbyDelay = false;
+                } else {
+                    fusionEngine.ProcessStandbyDelayInPlace(virtualChannels, lfeScratch, count, blockSize);
+                    lastBlockStandbyDelay = true;
+                    lastBlockActivePreHrtf = false;
+                    return;
+                }
+            }
+
+            double alignedCursor = cursor + microLagOffsetSamples * (providerSr / (double)busSr);
+            if (!TryReadRateMatchedReferenceLocked(provider, alignedCursor, blockSize, busSr)) {
+                fusionEngine.ProcessStandbyDelayInPlace(virtualChannels, lfeScratch, count, blockSize);
+                lastBlockStandbyDelay = true;
+                lastBlockActivePreHrtf = false;
+                return;
             }
 
             fusionEngine.ProcessPreHrtfBusInPlace(
@@ -338,6 +450,12 @@ public sealed class LgsrStageProcessor : ISpatialStageProcessor, IPreHrtfBusProc
                 lastBlockStandbyDelay = false;
                 return;
             }
+            if (hasLastProcessedMode && !lastProcessedDirectMode) {
+                ResetMicroLagStateLocked();
+            }
+            hasLastProcessedMode = true;
+            lastProcessedDirectMode = true;
+
             int busSr = outputSampleRate >= 8000 ? outputSampleRate : sampleRate;
             ILosslessReferenceProvider provider = losslessReference;
             if (provider == null || !provider.HasSyncedLosslessTwin || provider.SyncConfidence < config.MinSyncConfidence) {
@@ -377,12 +495,6 @@ public sealed class LgsrStageProcessor : ISpatialStageProcessor, IPreHrtfBusProc
                 ? trackSamplePos
                 : trackSamplePos * (providerSr / (double)srcSr);
 
-            if (!TryReadRateMatchedReferenceLocked(provider, startProviderPos, frameCount, busSr)) {
-                lastBlockActivePreHrtf = false;
-                lastBlockStandbyDelay = false;
-                return;
-            }
-
             float[] chL = stereoBusScratch[0];
             float[] chR = stereoBusScratch[1];
             for (int i = 0; i < frameCount; i++) {
@@ -394,6 +506,68 @@ public sealed class LgsrStageProcessor : ISpatialStageProcessor, IPreHrtfBusProc
             lfeScratch[1] = false;
             panRightScratch[0] = -1f;
             panRightScratch[1] = 1f;
+
+            // 1. 0-alloc Direct-2.0 micro-lag lock (e.g., -1232 smp Listener/JOC delay vs AudioReader)
+            if (!microLagCalibrated) {
+                if (TryReadRateMatchedReferenceLocked(provider, startProviderPos, frameCount, busSr)) {
+                    AccumulateMicroLagBusSamplesLocked(stereoBusScratch, lfeScratch, 2, frameCount);
+                }
+                fusionEngine.ProcessStandbyDelayInPlace(stereoBusScratch, lfeScratch, 2, frameCount);
+                for (int i = 0; i < frameCount; i++) {
+                    int idx = offset + i * 2;
+                    interleavedStereo[idx] = chL[i];
+                    interleavedStereo[idx + 1] = chR[i];
+                }
+                lastBlockStandbyDelay = true;
+                lastBlockActivePreHrtf = false;
+                if (microLagCalibrated && !microLagBypassed) {
+                    pendingStandbyPromote = true;
+                }
+                return;
+            }
+
+            if (microLagBypassed) {
+                fusionEngine.ProcessStandbyDelayInPlace(stereoBusScratch, lfeScratch, 2, frameCount);
+                for (int i = 0; i < frameCount; i++) {
+                    int idx = offset + i * 2;
+                    interleavedStereo[idx] = chL[i];
+                    interleavedStereo[idx + 1] = chR[i];
+                }
+                lastBlockStandbyDelay = true;
+                lastBlockActivePreHrtf = false;
+                return;
+            }
+
+            if (pendingStandbyPromote || lastBlockStandbyDelay) {
+                if (fusionEngine.IsStandbyPrimed && fusionEngine.CurrentHopFill == 0) {
+                    fusionEngine.TransitionFromStandbyToActive();
+                    pendingStandbyPromote = false;
+                    lastBlockStandbyDelay = false;
+                } else {
+                    fusionEngine.ProcessStandbyDelayInPlace(stereoBusScratch, lfeScratch, 2, frameCount);
+                    for (int i = 0; i < frameCount; i++) {
+                        int idx = offset + i * 2;
+                        interleavedStereo[idx] = chL[i];
+                        interleavedStereo[idx + 1] = chR[i];
+                    }
+                    lastBlockStandbyDelay = true;
+                    lastBlockActivePreHrtf = false;
+                    return;
+                }
+            }
+
+            double alignedPos = startProviderPos + microLagOffsetSamples * (providerSr / (double)busSr);
+            if (!TryReadRateMatchedReferenceLocked(provider, alignedPos, frameCount, busSr)) {
+                fusionEngine.ProcessStandbyDelayInPlace(stereoBusScratch, lfeScratch, 2, frameCount);
+                for (int i = 0; i < frameCount; i++) {
+                    int idx = offset + i * 2;
+                    interleavedStereo[idx] = chL[i];
+                    interleavedStereo[idx + 1] = chR[i];
+                }
+                lastBlockStandbyDelay = true;
+                lastBlockActivePreHrtf = false;
+                return;
+            }
 
             fusionEngine.ProcessPreHrtfBusInPlace(
                 stereoBusScratch,
@@ -444,9 +618,10 @@ public sealed class LgsrStageProcessor : ISpatialStageProcessor, IPreHrtfBusProc
                 confidence = losslessReference.SyncConfidence;
             }
 
+            bool activelyFusing = lastBlockActivePreHrtf && microLagCalibrated && !microLagBypassed;
             return new LgsrDiagnostics {
                 State = state,
-                IsActivePreHrtf = lastBlockActivePreHrtf && state == LosslessTwinVerificationState.Synced,
+                IsActivePreHrtf = activelyFusing && state == LosslessTwinVerificationState.Synced,
                 TwinFileName = twinName,
                 TwinFormatSummary = twinFmt,
                 SyncOffsetSamples = offsetSamples,
@@ -455,11 +630,11 @@ public sealed class LgsrStageProcessor : ISpatialStageProcessor, IPreHrtfBusProc
                 SyncConfidence = confidence,
                 CouplingStartHz = activeMetadata.CouplingStartHz > 0f ? activeMetadata.CouplingStartHz : rt.EffectiveCouplingHz,
                 SpxStartHz = activeMetadata.SpxStartHz > 0f ? activeMetadata.SpxStartHz : rt.EffectiveSpxHz,
-                AverageCoherence = lastBlockActivePreHrtf ? rt.AverageCoherence : 0f,
-                ActiveFusionRatio = lastBlockActivePreHrtf ? rt.ActiveFusionRatio : 0f,
-                DynamicEnvelopeLockDb = lastBlockActivePreHrtf ? rt.DynamicEnvelopeLockDb : 0f,
-                ClippingGuardActive = lastBlockActivePreHrtf && rt.ClippingGuardActive,
-                RestoredHfEnergyDb = lastBlockActivePreHrtf ? rt.RestoredHfEnergyDb : 0f
+                AverageCoherence = activelyFusing ? rt.AverageCoherence : 0f,
+                ActiveFusionRatio = activelyFusing ? rt.ActiveFusionRatio : 0f,
+                DynamicEnvelopeLockDb = activelyFusing ? rt.DynamicEnvelopeLockDb : 0f,
+                ClippingGuardActive = activelyFusing && rt.ClippingGuardActive,
+                RestoredHfEnergyDb = activelyFusing ? rt.RestoredHfEnergyDb : 0f
             };
         }
     }
@@ -470,8 +645,10 @@ public sealed class LgsrStageProcessor : ISpatialStageProcessor, IPreHrtfBusProc
             fusionEngine.Reset();
             activeBlockTrackSamplePos = 0L;
             preHrtfSampleCursorExact = 0.0;
+            pendingStandbyPromote = false;
             lastBlockActivePreHrtf = false;
             lastBlockStandbyDelay = false;
+            ResetMicroLagStateLocked();
         }
     }
 
@@ -479,9 +656,150 @@ public sealed class LgsrStageProcessor : ISpatialStageProcessor, IPreHrtfBusProc
     public void Dispose() {
         lock (stateLock) {
             fusionEngine.Dispose();
+            microLagFftCache.Dispose();
             losslessReference = null;
             lastBlockActivePreHrtf = false;
         }
+    }
+
+    void ResetMicroLagStateLocked() {
+        microLagCapturePos = 0;
+        microLagOffsetSamples = 0.0;
+        microLagCorrelation = 0f;
+        microLagCalibrated = false;
+        microLagBypassed = false;
+        microLagRetryCount = 0;
+    }
+
+    void AccumulateMicroLagBusSamplesLocked(float[][] busChannels, bool[] isLfe, int chCount, int sampleCount) {
+        // Compute mono downmix of non-LFE bus & FLAC reference; skip pure digital silence before starting capture
+        double blkEnergy = 0.0;
+        int take = Math.Min(sampleCount, MicroLagCaptureSamples - microLagCapturePos);
+        if (take <= 0) {
+            SolveMicroLagLocked();
+            return;
+        }
+
+        int pos = microLagCapturePos;
+        for (int i = 0; i < take; i++) {
+            float sum = 0f;
+            for (int c = 0; c < chCount; c++) {
+                if (isLfe != null && c < isLfe.Length && isLfe[c]) {
+                    continue;
+                }
+                sum += busChannels[c][i];
+            }
+            float refMono = 0.5f * (refLeftScratch[i] + refRightScratch[i]);
+            microLagBusBuf[pos + i] = sum;
+            microLagRefBuf[pos + i] = refMono;
+            blkEnergy += sum * sum;
+        }
+
+        // Do not fill capture window with leading silence (wait for audible program energy >= -55 dBFS)
+        if (pos == 0 && (blkEnergy / Math.Max(1, take)) < 3e-6) {
+            return;
+        }
+
+        microLagCapturePos = pos + take;
+        if (microLagCapturePos >= MicroLagCaptureSamples) {
+            SolveMicroLagLocked();
+        }
+    }
+
+    void SolveMicroLagLocked() {
+        // Exact 0-alloc linear cross-correlation over lag in [-2048 .. +2048] using ONE packed forward 8192-pt FFT + ONE IFFT.
+        // Convention: bus[2048 + n] ~= ref[2048 + n + lag] => read reference at (cursor + lag).
+        double busMean = 0.0;
+        double refMean = 0.0;
+        for (int i = 0; i < MicroLagWindowSamples; i++) {
+            busMean += microLagBusBuf[MicroLagMaxSamples + i];
+        }
+        busMean /= MicroLagWindowSamples;
+        for (int i = 0; i < MicroLagCaptureSamples; i++) {
+            refMean += microLagRefBuf[i];
+        }
+        refMean /= MicroLagCaptureSamples;
+
+        double busEnergy = 0.0;
+        microLagRefSqPrefix[0] = 0.0;
+        for (int i = 0; i < MicroLagFftSize; i++) {
+            float a = i < MicroLagWindowSamples ? (float)(microLagBusBuf[MicroLagMaxSamples + i] - busMean) : 0f;
+            float b = (float)(microLagRefBuf[i] - refMean);
+            busEnergy += a * (double)a;
+            microLagRefSqPrefix[i + 1] = microLagRefSqPrefix[i] + b * (double)b;
+            microLagFftBuf[i] = new Complex(a, b);
+        }
+
+        if (busEnergy < 1e-6 || microLagRefSqPrefix[MicroLagCaptureSamples] < 1e-6) {
+            HandleMicroLagLowConfidenceLocked(0f);
+            return;
+        }
+
+        microLagFftBuf.InPlaceFFT(microLagFftCache);
+
+        // Unpack Hermitian spectra A[k] and B[k] from packed FFT
+        microLagSpecA[0] = new Complex(microLagFftBuf[0].Real, 0f);
+        microLagSpecB[0] = new Complex(microLagFftBuf[0].Imaginary, 0f);
+        microLagSpecA[MicroLagHalfFft] = new Complex(microLagFftBuf[MicroLagHalfFft].Real, 0f);
+        microLagSpecB[MicroLagHalfFft] = new Complex(microLagFftBuf[MicroLagHalfFft].Imaginary, 0f);
+        for (int k = 1; k < MicroLagHalfFft; k++) {
+            Complex z1 = microLagFftBuf[k];
+            Complex z2 = microLagFftBuf[MicroLagFftSize - k];
+            microLagSpecA[k] = new Complex(0.5f * (z1.Real + z2.Real), 0.5f * (z1.Imaginary - z2.Imaginary));
+            microLagSpecB[k] = new Complex(0.5f * (z1.Imaginary + z2.Imaginary), 0.5f * (z2.Real - z1.Real));
+        }
+
+        // Cross-spectrum C[k] = conj(A[k]) * B[k] => c[m] = sum_n a[n] * b[(n + m) mod N]
+        // At m = MicroLagMaxSamples + lag (m in [0 .. 4096]), c[m] = sum_{n=0}^{4095} bus[2048+n] * ref[2048+n+lag]
+        microLagFftBuf[0] = new Complex(microLagSpecA[0].Real * microLagSpecB[0].Real, 0f);
+        microLagFftBuf[MicroLagHalfFft] = new Complex(microLagSpecA[MicroLagHalfFft].Real * microLagSpecB[MicroLagHalfFft].Real, 0f);
+        for (int k = 1; k < MicroLagHalfFft; k++) {
+            Complex a = microLagSpecA[k];
+            Complex b = microLagSpecB[k];
+            float re = a.Real * b.Real + a.Imaginary * b.Imaginary;
+            float im = a.Real * b.Imaginary - a.Imaginary * b.Real;
+            microLagFftBuf[k] = new Complex(re, im);
+            microLagFftBuf[MicroLagFftSize - k] = new Complex(re, -im);
+        }
+        microLagFftBuf.InPlaceIFFT(microLagFftCache);
+
+        int bestLag = 0;
+        double bestAbsCorr = 0.0;
+        for (int lag = -MicroLagMaxSamples; lag <= MicroLagMaxSamples; lag++) {
+            int startRef = MicroLagMaxSamples + lag;
+            double refSliceEnergy = microLagRefSqPrefix[startRef + MicroLagWindowSamples] - microLagRefSqPrefix[startRef];
+            if (refSliceEnergy < 1e-8) {
+                continue;
+            }
+            double dot = microLagFftBuf[startRef].Real;
+            double corr = Math.Abs(dot) / Math.Sqrt(busEnergy * refSliceEnergy);
+            if (corr > bestAbsCorr) {
+                bestAbsCorr = corr;
+                bestLag = lag;
+            }
+        }
+
+        float peakCorr = (float)Math.Clamp(bestAbsCorr, 0.0, 1.0);
+        if (peakCorr >= MicroLagMinCorrelation) {
+            microLagOffsetSamples = bestLag;
+            microLagCorrelation = peakCorr;
+            microLagCalibrated = true;
+            microLagBypassed = false;
+        } else {
+            HandleMicroLagLowConfidenceLocked(peakCorr);
+        }
+    }
+
+    void HandleMicroLagLowConfidenceLocked(float peakCorr) {
+        microLagCorrelation = peakCorr;
+        if (microLagRetryCount < MicroLagMaxRetries) {
+            microLagRetryCount++;
+            microLagCapturePos = 0;
+            return;
+        }
+        microLagOffsetSamples = 0.0;
+        microLagCalibrated = true;
+        microLagBypassed = true;
     }
 
     void EnsureFusionSampleRateLocked(int targetRate) {

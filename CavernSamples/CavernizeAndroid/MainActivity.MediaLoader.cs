@@ -1156,6 +1156,11 @@ public partial class MainActivity {
             if (string.IsNullOrWhiteSpace(lastLoudnessMeasuredPath) || playerEngine == null) {
                 return;
             }
+            // W63.2: Require >= 18 s of live analyzed playback before overwriting cached integrated LUFS
+            // so skipping a track during a quiet intro never poisons the persistent loudness cache.
+            if (playerEngine.LoudnessMeterStage.AnalyzedSeconds < 18.0) {
+                return;
+            }
             float integrated = playerEngine.LoudnessMeterStage.Snapshot.IntegratedLufs;
             if (float.IsFinite(integrated) && integrated >= -55f && integrated <= 3f) {
                 AudioQualityAnalyzer.RecordMeasuredTrackIntegratedLufs(ApplicationContext, lastLoudnessMeasuredPath, integrated);

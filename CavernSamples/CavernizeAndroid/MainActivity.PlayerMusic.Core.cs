@@ -255,6 +255,7 @@ public partial class MainActivity {
     int libraryFilterRevision = 1;
     int libraryIndexRequestSeq;
     volatile bool isLibraryIndexBuilding;
+    string inFlightLibIndexFingerprint = "";
     MediaLibrarySnapshot cachedLibIndexSnap;
     int cachedLibIndexRevision = -1;
     int cachedLibSpatialMode = -1, cachedLibMediaMode = -1, cachedLibSortMode = -1, cachedLibFolderMode = -1;

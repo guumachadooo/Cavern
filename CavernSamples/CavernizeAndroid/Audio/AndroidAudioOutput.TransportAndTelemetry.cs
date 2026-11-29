@@ -602,9 +602,10 @@ public sealed partial class AndroidAudioOutput {
                 activeHalBurstFrames = nativeStatus.BufferFrames;
             }
             if (nativeStatus.OutputXRuns > lastObservedNativeXRuns) {
+                int xrunDelta = Math.Clamp(nativeStatus.OutputXRuns - lastObservedNativeXRuns, 1, 4);
                 lastObservedNativeXRuns = nativeStatus.OutputXRuns;
-                int step = Math.Max(activeHalBurstFrames, sr / 100);
-                adaptiveWatermarkBoostFrames = Math.Min(adaptiveWatermarkBoostFrames + step, (int)(sr * 0.032));
+                int step = Math.Max(activeHalBurstFrames * 2, sr / 60) * xrunDelta;
+                adaptiveWatermarkBoostFrames = Math.Min(adaptiveWatermarkBoostFrames + step, (int)(sr * 0.048));
             }
             double hwLatSec = ComputeNativeHardwareLatencySeconds(nativeStatus, sr);
             Volatile.Write(ref cachedNativeHardwareLatencySec, hwLatSec);

@@ -24,12 +24,17 @@ public partial class MainActivity {
     FrameLayout miniPlayerProgressTrack;
 
     LinearLayout nowPlayingSheetHost;
+    NowPlayingSheetContainer nowPlayingSheetContainer;
+    SheetMorphOutlineProvider nowPlayingOutlineProvider;
+    LinearLayout nowPlayingSheetHeaderView;
     FrameLayout nowPlayingSheetContentHost;
     ScrollView stage3dScrollView;
     TextView[] nowPlayingSubBtns = new TextView[3];
     bool isNowPlayingSheetOpen;
     int activeNowPlayingSubView; // 0 = Cover, 1 = Lyrics, 2 = 3D Stage
     int nowPlayingSheetAnimGen;
+    float nowPlayingMorphProgress;
+    ValueAnimator nowPlayingMorphAnimator;
 
     /// <summary>
     /// Compact One UI 9 Top Shell Header showing active tab title + top-right Settings Gear with OTA indicator dot.
@@ -115,7 +120,7 @@ public partial class MainActivity {
 
     /// <summary>
     /// Persistent One UI 9 frosted glass Mini-Player bar docked above the 3-tab floating capsule.
-    /// Tapping opens the Full-Screen Now Playing Sheet (Cover | Lyrics | 3D Stage).
+    /// Tapping or swiping up smoothly morphs into the Full-Screen Now Playing Sheet (Cover | Lyrics | 3D Stage).
     /// </summary>
     OneUiFrostedCapsuleView BuildPersistentMiniPlayerBar(View behindContentView) {
         miniPlayerBarHost = new OneUiFrostedCapsuleView(this) {
@@ -218,15 +223,27 @@ public partial class MainActivity {
         miniPlayerBarHost.AddView(outerCol, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.WrapContent));
         miniPlayerBarHost.SetOnTouchListener(new MiniPlayerSwipeUpTouchListener(
             this,
-            () => OpenNowPlayingSheet(subViewIndex: 0)));
+            startP => OpenNowPlayingSheet(subViewIndex: 0, startProgress: startP)));
         return miniPlayerBarHost;
     }
 
-    sealed class MiniPlayerSwipeUpTouchListener(MainActivity owner, Action onOpenSheet) : Java.Lang.Object, View.IOnTouchListener {
+    sealed class SheetMorphOutlineProvider : ViewOutlineProvider {
+        public float CornerRadiusPx { get; set; }
+
+        public override void GetOutline(View view, Outline outline) {
+            if (view == null || outline == null) {
+                return;
+            }
+            outline.SetRoundRect(0, 0, view.Width, view.Height, Math.Max(0f, CornerRadiusPx));
+        }
+    }
+
+    sealed class MiniPlayerSwipeUpTouchListener(MainActivity owner, Action<float> onOpenSheet) : Java.Lang.Object, View.IOnTouchListener {
         float downRawY;
         float downRawX;
         long downTimeMs;
         bool draggingUp;
+        float liveDragProgress;
 
         public bool OnTouch(View v, MotionEvent e) {
             if (v == null || e == null) {
@@ -239,6 +256,7 @@ public partial class MainActivity {
                     downRawY = e.RawY;
                     downTimeMs = e.EventTime;
                     draggingUp = false;
+                    liveDragProgress = 0f;
                     v.Animate()?.Cancel();
                     v.Animate().ScaleX(0.98f).ScaleY(0.98f).SetDuration(90).Start();
                     return true;
@@ -248,11 +266,12 @@ public partial class MainActivity {
                     if (!draggingUp && dy < -slop && MathF.Abs(dy) > MathF.Abs(dx) * 1.15f) {
                         draggingUp = true;
                         v.Parent?.RequestDisallowInterceptTouchEvent(true);
+                        owner.PrepareNowPlayingSheetForInteractiveDrag();
                     }
                     if (draggingUp) {
-                        float clamped = Math.Clamp(dy, -owner.Dp(96), 0f);
-                        v.TranslationY = clamped * 0.55f;
-                        v.Alpha = Math.Clamp(1f + clamped / (owner.Dp(180) + 1f), 0.55f, 1f);
+                        float dragSpan = Math.Max(owner.Dp(260), (owner.nowPlayingSheetHost?.Height ?? owner.Dp(640)) * 0.45f);
+                        liveDragProgress = Math.Clamp(-dy / dragSpan, 0f, 0.92f);
+                        owner.ApplyNowPlayingMorphProgress(liveDragProgress);
                         return true;
                     }
                     return true;
@@ -264,109 +283,204 @@ public partial class MainActivity {
                     float velocityUpPxPerSec = (-dy * 1000f) / dt;
                     bool isCleanTap = !draggingUp && MathF.Abs(dx) <= slop && MathF.Abs(dy) <= slop;
                     bool commitSwipe = draggingUp && (-dy >= owner.Dp(42) || velocityUpPxPerSec >= owner.Dp(420));
-                    v.Animate()
-                        .ScaleX(1f)
-                        .ScaleY(1f)
-                        .TranslationY(0f)
-                        .Alpha(1f)
-                        .SetDuration(260)
-                        .SetInterpolator(new Android.Views.Animations.PathInterpolator(0.22f, 1f, 0.36f, 1f))
-                        .Start();
+                    float startP = draggingUp ? liveDragProgress : 0f;
                     draggingUp = false;
+                    liveDragProgress = 0f;
                     if (isCleanTap || commitSwipe) {
-                        onOpenSheet?.Invoke();
+                        onOpenSheet?.Invoke(startP);
+                    } else if (startP > 0.001f) {
+                        owner.AnimateNowPlayingMorphTo(0f, startP, 220, hideSheetOnEnd: true);
+                    } else {
+                        v.Animate()
+                            .ScaleX(1f)
+                            .ScaleY(1f)
+                            .TranslationY(0f)
+                            .Alpha(1f)
+                            .SetDuration(220)
+                            .SetInterpolator(new Android.Views.Animations.PathInterpolator(0.22f, 1f, 0.36f, 1f))
+                            .Start();
                     }
                     return true;
                 }
-                case MotionEventActions.Cancel:
+                case MotionEventActions.Cancel: {
+                    float startP = draggingUp ? liveDragProgress : 0f;
                     draggingUp = false;
-                    v.Animate()
-                        .ScaleX(1f)
-                        .ScaleY(1f)
-                        .TranslationY(0f)
-                        .Alpha(1f)
-                        .SetDuration(260)
-                        .SetInterpolator(new Android.Views.Animations.PathInterpolator(0.22f, 1f, 0.36f, 1f))
-                        .Start();
+                    liveDragProgress = 0f;
+                    if (startP > 0.001f) {
+                        owner.AnimateNowPlayingMorphTo(0f, startP, 200, hideSheetOnEnd: true);
+                    } else {
+                        v.Animate()
+                            .ScaleX(1f)
+                            .ScaleY(1f)
+                            .TranslationY(0f)
+                            .Alpha(1f)
+                            .SetDuration(220)
+                            .SetInterpolator(new Android.Views.Animations.PathInterpolator(0.22f, 1f, 0.36f, 1f))
+                            .Start();
+                    }
                     return true;
+                }
             }
             return false;
         }
     }
 
-    sealed class NowPlayingSheetDismissTouchListener(MainActivity owner, View sheetRoot, Action onDismiss) : Java.Lang.Object, View.IOnTouchListener {
-        float downRawY;
+    /// <summary>
+    /// W63.5: Full-header &amp; scroll-top swipe-down intercepting container for the Now Playing Sheet.
+    /// Captures downward vertical swipes across the grabber, full header (including over buttons/pills once touch slop is exceeded),
+    /// and top-of-scroll content while strictly excluding interactive sliders, horizontal scrollers, and the 3D RoomSimulatorView.
+    /// </summary>
+    sealed class NowPlayingSheetContainer(MainActivity owner) : LinearLayout(owner) {
         float downRawX;
+        float downRawY;
+        float downLocalY;
         long downTimeMs;
         bool draggingDown;
+        bool downInExcludedWidget;
+        readonly int[] locBuf = new int[2];
 
-        public bool OnTouch(View v, MotionEvent e) {
-            if (sheetRoot == null || e == null || !owner.isNowPlayingSheetOpen) {
+        bool IsTouchInsideExcludedWidget(View view, float rawX, float rawY) {
+            if (view == null || view.Visibility != ViewStates.Visible) {
                 return false;
             }
+            view.GetLocationOnScreen(locBuf);
+            float left = locBuf[0];
+            float top = locBuf[1];
+            float right = left + view.Width;
+            float bottom = top + view.Height;
+            if (rawX < left || rawX > right || rawY < top || rawY > bottom) {
+                return false;
+            }
+            if (view is OneUiSeekBar ||
+                view is OneUiWaveMediaSeekBar ||
+                view is SeekBar ||
+                view is HorizontalScrollView ||
+                view is RoomSimulatorView) {
+                return true;
+            }
+            if (view is ViewGroup vg) {
+                for (int i = vg.ChildCount - 1; i >= 0; i--) {
+                    if (IsTouchInsideExcludedWidget(vg.GetChildAt(i), rawX, rawY)) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        bool IsActiveScrollAtTop() {
+            ScrollView activeScroll = owner.activeNowPlayingSubView == 2
+                ? owner.stage3dScrollView
+                : owner.musicNowPlayingScrollView;
+            return activeScroll == null || activeScroll.ScrollY <= 2;
+        }
+
+        int GetHeaderZoneBottomPx() {
+            int hdrBottom = owner.nowPlayingSheetHeaderView != null
+                ? owner.nowPlayingSheetHeaderView.Bottom + owner.Dp(8)
+                : 0;
+            return Math.Max(hdrBottom, owner.Dp(96));
+        }
+
+        public override bool OnInterceptTouchEvent(MotionEvent ev) {
+            if (ev == null || !owner.isNowPlayingSheetOpen) {
+                return base.OnInterceptTouchEvent(ev);
+            }
             float slop = ViewConfiguration.Get(owner)?.ScaledTouchSlop ?? owner.Dp(8);
-            switch (e.ActionMasked) {
+            switch (ev.ActionMasked) {
                 case MotionEventActions.Down:
-                    downRawX = e.RawX;
-                    downRawY = e.RawY;
-                    downTimeMs = e.EventTime;
+                    downRawX = ev.RawX;
+                    downRawY = ev.RawY;
+                    downLocalY = ev.GetY();
+                    downTimeMs = ev.EventTime;
                     draggingDown = false;
+                    downInExcludedWidget = IsTouchInsideExcludedWidget(this, ev.RawX, ev.RawY);
+                    return false;
+                case MotionEventActions.Move: {
+                    if (downInExcludedWidget) {
+                        return false;
+                    }
+                    float dy = ev.RawY - downRawY;
+                    float dx = ev.RawX - downRawX;
+                    bool inFullHeader = downLocalY <= GetHeaderZoneBottomPx();
+                    if (dy > slop && dy > MathF.Abs(dx) * 1.15f && (inFullHeader || IsActiveScrollAtTop())) {
+                        draggingDown = true;
+                        owner.CancelNowPlayingMorphAnimator();
+                        owner.SetBackgroundShellHiddenForNowPlaying(false);
+                        Parent?.RequestDisallowInterceptTouchEvent(true);
+                        return true;
+                    }
+                    return false;
+                }
+                case MotionEventActions.Up:
+                case MotionEventActions.Cancel:
+                    draggingDown = false;
+                    downInExcludedWidget = false;
+                    return false;
+            }
+            return base.OnInterceptTouchEvent(ev);
+        }
+
+        public override bool OnTouchEvent(MotionEvent ev) {
+            if (ev == null || !owner.isNowPlayingSheetOpen) {
+                return base.OnTouchEvent(ev);
+            }
+            float slop = ViewConfiguration.Get(owner)?.ScaledTouchSlop ?? owner.Dp(8);
+            switch (ev.ActionMasked) {
+                case MotionEventActions.Down:
+                    downRawX = ev.RawX;
+                    downRawY = ev.RawY;
+                    downLocalY = ev.GetY();
+                    downTimeMs = ev.EventTime;
+                    draggingDown = false;
+                    downInExcludedWidget = IsTouchInsideExcludedWidget(this, ev.RawX, ev.RawY);
                     return true;
                 case MotionEventActions.Move: {
-                    float dy = e.RawY - downRawY;
-                    float dx = e.RawX - downRawX;
-                    if (!draggingDown && dy > slop && MathF.Abs(dy) > MathF.Abs(dx) * 1.15f) {
+                    if (downInExcludedWidget) {
+                        return false;
+                    }
+                    float dy = ev.RawY - downRawY;
+                    float dx = ev.RawX - downRawX;
+                    if (!draggingDown && dy > slop && dy > MathF.Abs(dx) * 1.15f) {
                         draggingDown = true;
+                        owner.CancelNowPlayingMorphAnimator();
                         owner.SetBackgroundShellHiddenForNowPlaying(false);
-                        v.Parent?.RequestDisallowInterceptTouchEvent(true);
+                        Parent?.RequestDisallowInterceptTouchEvent(true);
                     }
                     if (draggingDown) {
-                        float clamped = Math.Max(0f, dy);
-                        sheetRoot.TranslationY = clamped;
-                        float h = Math.Max(sheetRoot.Height, owner.Dp(480));
-                        sheetRoot.Alpha = Math.Clamp(1f - (clamped / h) * 0.45f, 0.55f, 1f);
+                        float dragSpan = Math.Max(owner.Dp(340), Height * 0.62f);
+                        float p = 1f - Math.Clamp(Math.Max(0f, dy) / dragSpan, 0f, 1f);
+                        owner.ApplyNowPlayingMorphProgress(p);
                         return true;
                     }
                     return true;
                 }
                 case MotionEventActions.Up: {
-                    float dy = e.RawY - downRawY;
-                    long dt = Math.Max(1L, e.EventTime - downTimeMs);
+                    float dy = ev.RawY - downRawY;
+                    long dt = Math.Max(1L, ev.EventTime - downTimeMs);
                     float velDownPxPerSec = (dy * 1000f) / dt;
                     bool commitDismiss = draggingDown && (dy >= owner.Dp(88) || velDownPxPerSec >= owner.Dp(540));
+                    bool wasDragging = draggingDown;
                     draggingDown = false;
+                    downInExcludedWidget = false;
                     if (commitDismiss) {
-                        onDismiss?.Invoke();
-                    } else {
-                        sheetRoot.Animate()
-                            .TranslationY(0f)
-                            .Alpha(1f)
-                            .SetDuration(OneUiTheme.SecQsDetailOpenMs)
-                            .SetInterpolator(new Android.Views.Animations.PathInterpolator(0.22f, 1f, 0.36f, 1f))
-                            .WithEndAction(new Java.Lang.Runnable(() => {
-                                if (!owner.uiDestroyed && owner.isNowPlayingSheetOpen) {
-                                    owner.SetBackgroundShellHiddenForNowPlaying(true);
-                                }
-                            }))
-                            .Start();
+                        owner.CloseNowPlayingSheet(owner.nowPlayingMorphProgress);
+                    } else if (wasDragging) {
+                        owner.AnimateNowPlayingMorphTo(1f, owner.nowPlayingMorphProgress, OneUiTheme.SecQsDetailOpenMs, hideSheetOnEnd: false);
                     }
                     return true;
                 }
-                case MotionEventActions.Cancel:
+                case MotionEventActions.Cancel: {
+                    bool wasDragging = draggingDown;
                     draggingDown = false;
-                    sheetRoot.Animate()
-                        .TranslationY(0f)
-                        .Alpha(1f)
-                        .SetDuration(180)
-                        .WithEndAction(new Java.Lang.Runnable(() => {
-                            if (!owner.uiDestroyed && owner.isNowPlayingSheetOpen) {
-                                owner.SetBackgroundShellHiddenForNowPlaying(true);
-                            }
-                        }))
-                        .Start();
+                    downInExcludedWidget = false;
+                    if (wasDragging) {
+                        owner.AnimateNowPlayingMorphTo(1f, owner.nowPlayingMorphProgress, 200, hideSheetOnEnd: false);
+                    }
                     return true;
+                }
             }
-            return false;
+            return base.OnTouchEvent(ev);
         }
     }
 
@@ -374,15 +488,20 @@ public partial class MainActivity {
     /// Full-Screen Now Playing Sheet overlay unifying Cover (0) | Lyrics (1) | 3D Stage (2).
     /// </summary>
     LinearLayout BuildNowPlayingSheetOverlay(LinearLayout stage3dPage) {
-        nowPlayingSheetHost = new LinearLayout(this) {
+        nowPlayingOutlineProvider = new SheetMorphOutlineProvider { CornerRadiusPx = 0f };
+        nowPlayingSheetContainer = new NowPlayingSheetContainer(this) {
             Orientation = Orientation.Vertical,
             Visibility = ViewStates.Gone,
             Clickable = true,
-            Focusable = true
+            Focusable = true,
+            OutlineProvider = nowPlayingOutlineProvider,
+            ClipToOutline = true
         };
-        nowPlayingSheetHost.SetBackgroundColor(Color.Argb(255, ColBg.R, ColBg.G, ColBg.B));
+        nowPlayingSheetHost = nowPlayingSheetContainer;
+        // W63.4: Translucent atmospheric scrim (alpha <= 80) so dynamic album-art backdropView stays vivid behind Cover, Lyrics, & 3D Stage
+        nowPlayingSheetHost.SetBackgroundColor(Color.Argb(68, ColBg.R, ColBg.G, ColBg.B));
 
-        // Top One UI 9 swipe-down grabber handle (physics dismiss gesture)
+        // Top One UI 9 swipe-down grabber handle (full-header physics dismiss handled by NowPlayingSheetContainer)
         FrameLayout grabberHost = new(this);
         grabberHost.SetPadding(0, Dp(6), 0, Dp(2));
         View grabberPill = new(this) {
@@ -391,8 +510,6 @@ public partial class MainActivity {
         grabberHost.AddView(grabberPill, new FrameLayout.LayoutParams(Dp(40), Dp(4)) {
             Gravity = GravityFlags.CenterHorizontal
         });
-        NowPlayingSheetDismissTouchListener sheetDismissGesture = new(this, nowPlayingSheetHost, () => CloseNowPlayingSheet());
-        grabberHost.SetOnTouchListener(sheetDismissGesture);
         nowPlayingSheetHost.AddView(grabberHost, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.WrapContent));
 
         // Top Sheet Header: [Collapse Chevron]  [Cover | Lyrics | 3D Stage]  [Settings Gear]
@@ -402,7 +519,7 @@ public partial class MainActivity {
         };
         header.SetGravity(GravityFlags.CenterVertical);
         header.SetPadding(Dp(12), Dp(4), Dp(12), Dp(6));
-        header.SetOnTouchListener(sheetDismissGesture);
+        nowPlayingSheetHeaderView = header;
 
         FrameLayout collapseBtn = new(this) {
             Clickable = true,
@@ -497,16 +614,146 @@ public partial class MainActivity {
     }
 
     void SetBackgroundShellHiddenForNowPlaying(bool hidden) {
-        ViewStates vis = hidden ? ViewStates.Invisible : ViewStates.Visible;
-        if (backdropView != null && backdropView.Visibility != vis) {
-            backdropView.Visibility = vis;
+        // W63.4: Keep dynamic album-art backdropView ALWAYS Visible behind the translucent Now Playing sheet;
+        // hide only rootLayoutHost so Library/Sound/Export cards do not overdraw underneath.
+        if (backdropView != null && backdropView.Visibility != ViewStates.Visible) {
+            backdropView.Visibility = ViewStates.Visible;
         }
-        if (rootLayoutHost != null && rootLayoutHost.Visibility != vis) {
-            rootLayoutHost.Visibility = vis;
+        ViewStates shellVis = hidden ? ViewStates.Invisible : ViewStates.Visible;
+        if (rootLayoutHost != null && rootLayoutHost.Visibility != shellVis) {
+            rootLayoutHost.Visibility = shellVis;
         }
     }
 
-    void OpenNowPlayingSheet(int subViewIndex = 0) {
+    void CancelNowPlayingMorphAnimator() {
+        try {
+            nowPlayingMorphAnimator?.Cancel();
+            nowPlayingMorphAnimator?.Dispose();
+        } catch {
+            // Best-effort animator cleanup
+        }
+        nowPlayingMorphAnimator = null;
+    }
+
+    void PrepareNowPlayingSheetForInteractiveDrag() {
+        if (uiDestroyed || nowPlayingSheetHost == null) {
+            return;
+        }
+        CancelNowPlayingMorphAnimator();
+        nowPlayingSheetHost.Animate()?.Cancel();
+        if (nowPlayingSheetHost.Visibility != ViewStates.Visible) {
+            RefreshMusicPlayerUi();
+            SelectNowPlayingSubView(0);
+            nowPlayingSheetHost.Visibility = ViewStates.Visible;
+        }
+    }
+
+    /// <summary>
+    /// W63.5: Unified 120 Hz GPU-only modular morph (progress 0 = docked Mini-Player, 1 = full-screen Now Playing Sheet).
+    /// Animates sheet bounds/translation/scale/alpha, dynamic ViewOutlineProvider corner radius (22dp -> 0dp),
+    /// inverse mini-player transform, and shared hero artwork scale/translation with zero RequestLayout calls.
+    /// </summary>
+    void ApplyNowPlayingMorphProgress(float progress) {
+        if (uiDestroyed || nowPlayingSheetHost == null) {
+            return;
+        }
+        float p = Math.Clamp(progress, 0f, 1f);
+        nowPlayingMorphProgress = p;
+
+        float sheetW = nowPlayingSheetHost.Width > 0
+            ? nowPlayingSheetHost.Width
+            : Math.Max(1f, Resources?.DisplayMetrics?.WidthPixels ?? Dp(360));
+        float sheetH = nowPlayingSheetHost.Height > 0
+            ? nowPlayingSheetHost.Height
+            : Math.Max(1f, Resources?.DisplayMetrics?.HeightPixels ?? Dp(800));
+
+        // 1. Sheet container GPU morph from bottom mini-player origin (scale 0.90 -> 1.0, radius 22dp -> 0dp)
+        float sheetScale = 0.90f + 0.10f * p;
+        nowPlayingSheetHost.PivotX = sheetW * 0.5f;
+        nowPlayingSheetHost.PivotY = sheetH;
+        nowPlayingSheetHost.ScaleX = sheetScale;
+        nowPlayingSheetHost.ScaleY = sheetScale;
+        nowPlayingSheetHost.TranslationY = (1f - p) * (sheetH * 0.24f);
+        nowPlayingSheetHost.Alpha = Math.Clamp(p * 1.45f, 0f, 1f);
+
+        if (nowPlayingOutlineProvider != null) {
+            nowPlayingOutlineProvider.CornerRadiusPx = Dp(22) * (1f - p);
+            nowPlayingSheetHost.InvalidateOutline();
+        }
+
+        // 2. Shared hero artwork GPU bloom (scale 0.72 -> 1.0, vertical lift)
+        if (musicArtworkView != null && activeNowPlayingSubView == 0) {
+            float artScale = 0.72f + 0.28f * p;
+            musicArtworkView.PivotX = musicArtworkView.Width > 0 ? musicArtworkView.Width * 0.5f : Dp(120);
+            musicArtworkView.PivotY = musicArtworkView.Height > 0 ? musicArtworkView.Height * 0.5f : Dp(120);
+            musicArtworkView.ScaleX = artScale;
+            musicArtworkView.ScaleY = artScale;
+            musicArtworkView.TranslationY = (1f - p) * Dp(44);
+        }
+
+        // 3. Inverse mini-player capsule morph
+        if (miniPlayerBarHost != null) {
+            float invAlpha = Math.Clamp(1f - p * 1.9f, 0f, 1f);
+            float miniScale = 1f + 0.04f * p;
+            miniPlayerBarHost.Alpha = invAlpha;
+            miniPlayerBarHost.TranslationY = -Dp(22) * p;
+            miniPlayerBarHost.ScaleX = miniScale;
+            miniPlayerBarHost.ScaleY = miniScale;
+        }
+    }
+
+    void AnimateNowPlayingMorphTo(float targetProgress, float startProgress, long durationMs, bool hideSheetOnEnd) {
+        if (uiDestroyed || nowPlayingSheetHost == null) {
+            return;
+        }
+        int myGen = ++nowPlayingSheetAnimGen;
+        CancelNowPlayingMorphAnimator();
+        nowPlayingSheetHost.Animate()?.Cancel();
+        OneUiMotionBlur.ClearHardwareLayer(nowPlayingSheetHost);
+
+        float from = Math.Clamp(startProgress, 0f, 1f);
+        float to = Math.Clamp(targetProgress, 0f, 1f);
+        ApplyNowPlayingMorphProgress(from);
+
+        ValueAnimator anim = ValueAnimator.OfFloat(from, to);
+        anim.SetDuration(Math.Max(90L, durationMs));
+        anim.SetInterpolator(to >= from
+            ? new Android.Views.Animations.PathInterpolator(0.22f, 1f, 0.36f, 1f)
+            : new Android.Views.Animations.PathInterpolator(0.32f, 0f, 0.67f, 1f));
+        anim.Update += (_, e) => {
+            if (uiDestroyed || myGen != nowPlayingSheetAnimGen) return;
+            if (e.Animation?.AnimatedValue is Java.Lang.Float jf) {
+                ApplyNowPlayingMorphProgress(jf.FloatValue());
+            }
+        };
+        anim.AnimationEnd += (_, _) => {
+            if (uiDestroyed || myGen != nowPlayingSheetAnimGen) return;
+            nowPlayingMorphAnimator = null;
+            OneUiMotionBlur.ClearMotionBlur(nowPlayingSheetHost);
+            OneUiMotionBlur.ClearHardwareLayer(nowPlayingSheetHost);
+            ApplyNowPlayingMorphProgress(to);
+            if (hideSheetOnEnd && !isNowPlayingSheetOpen) {
+                nowPlayingSheetHost.Visibility = ViewStates.Gone;
+                nowPlayingSheetHost.TranslationY = 0f;
+                nowPlayingSheetHost.ScaleX = 1f;
+                nowPlayingSheetHost.ScaleY = 1f;
+                nowPlayingSheetHost.Alpha = 1f;
+                if (nowPlayingOutlineProvider != null) {
+                    nowPlayingOutlineProvider.CornerRadiusPx = 0f;
+                    nowPlayingSheetHost.InvalidateOutline();
+                }
+            } else if (isNowPlayingSheetOpen && to >= 0.99f) {
+                SetBackgroundShellHiddenForNowPlaying(true);
+                if (activeNowPlayingSubView != 2) {
+                    UpdatePlayTabSpacingForViewport(force: true);
+                }
+            }
+        };
+        nowPlayingMorphAnimator = anim;
+        anim.Start();
+    }
+
+    void OpenNowPlayingSheet(int subViewIndex = 0, float startProgress = 0f) {
         if (uiDestroyed || nowPlayingSheetHost == null) {
             return;
         }
@@ -530,36 +777,17 @@ public partial class MainActivity {
         }
 
         if (!wasOpen) {
-            int myGen = ++nowPlayingSheetAnimGen;
-            nowPlayingSheetHost.Animate()?.Cancel();
-            OneUiMotionBlur.ClearHardwareLayer(nowPlayingSheetHost);
             nowPlayingSheetHost.Visibility = ViewStates.Visible;
-            nowPlayingSheetHost.Alpha = 0f;
-            nowPlayingSheetHost.TranslationY = Dp(48);
-            nowPlayingSheetHost.Animate()
-                .Alpha(1f)
-                .TranslationY(0f)
-                .SetDuration(240)
-                .SetInterpolator(CreateOneUiEase())
-                .WithEndAction(new Java.Lang.Runnable(() => {
-                    if (uiDestroyed || myGen != nowPlayingSheetAnimGen) return;
-                    OneUiMotionBlur.ClearMotionBlur(nowPlayingSheetHost);
-                    OneUiMotionBlur.ClearHardwareLayer(nowPlayingSheetHost);
-                    if (isNowPlayingSheetOpen) {
-                        // Hide fully occluded 1440x3120 radial-gradient backdrop & main shell while opaque sheet covers screen
-                        SetBackgroundShellHiddenForNowPlaying(true);
-                    }
-                    if (activeNowPlayingSubView != 2) {
-                        UpdatePlayTabSpacingForViewport(force: true);
-                    }
-                }))
-                .Start();
+            long dur = (long)Math.Max(140, OneUiTheme.SecQsDetailOpenMs * (1f - Math.Clamp(startProgress, 0f, 0.85f)));
+            AnimateNowPlayingMorphTo(1f, startProgress, dur, hideSheetOnEnd: false);
         }
         SetBottomNavBarVisible(false, animate: !wasOpen);
         SyncPredictiveBackRegistration();
     }
 
-    void CloseNowPlayingSheet() {
+    void CloseNowPlayingSheet() => CloseNowPlayingSheet(null);
+
+    void CloseNowPlayingSheet(float? fromProgress) {
         if (uiDestroyed || nowPlayingSheetHost == null) {
             return;
         }
@@ -572,23 +800,9 @@ public partial class MainActivity {
         isLibrarySectionOpen = true;
         musicVideoStage?.PauseVideoDecoderOnly();
 
-        int myGen = ++nowPlayingSheetAnimGen;
-        OneUiMotionBlur.ClearHardwareLayer(nowPlayingSheetHost);
-        nowPlayingSheetHost.Animate()?.Cancel();
-        nowPlayingSheetHost.Animate()
-            .Alpha(0f)
-            .TranslationY(Dp(48))
-            .SetDuration(210)
-            .SetInterpolator(new Android.Views.Animations.AccelerateInterpolator(1.25f))
-            .WithEndAction(new Java.Lang.Runnable(() => {
-                if (uiDestroyed || myGen != nowPlayingSheetAnimGen) return;
-                OneUiMotionBlur.ClearMotionBlur(nowPlayingSheetHost);
-                OneUiMotionBlur.ClearHardwareLayer(nowPlayingSheetHost);
-                nowPlayingSheetHost.Visibility = ViewStates.Gone;
-                nowPlayingSheetHost.TranslationY = 0f;
-                nowPlayingSheetHost.Alpha = 1f;
-            }))
-            .Start();
+        float startP = fromProgress ?? (nowPlayingMorphProgress > 0.01f ? nowPlayingMorphProgress : 1f);
+        long dur = (long)Math.Max(130, 260f * Math.Clamp(startP, 0.25f, 1f));
+        AnimateNowPlayingMorphTo(0f, startP, dur, hideSheetOnEnd: true);
 
         SetBottomNavBarVisible(true, animate: true);
         SyncPredictiveBackRegistration();

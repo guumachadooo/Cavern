@@ -682,13 +682,14 @@ public sealed partial class AndroidAudioOutput : IDisposable {
                 engine.LiveMicBridge.TrimLatencyBacklog(maxBuffered);
             }
         } else {
-            int baseMusic = Math.Max(Math.Max(burst, halBurst) * 4, (int)(sr * 0.036));
-            // W51.5: Keep generous >= 52 ms ring floor during first 3.5 s of cold playback start to absorb decoder/JIT/UI bursts
+            bool lgsrActive = engine.LgsrStage.IsActivelyRestoring || engine.LgsrStage.IsStandbyDelayActive;
+            int baseMusic = Math.Max(Math.Max(burst, halBurst) * 4, (int)(sr * (lgsrActive ? 0.044 : 0.036)));
+            // W51.5 / W63.1: Keep generous >= 52..56 ms ring floor during first 3.5 s of cold playback start to absorb decoder/JIT/UI bursts
             bool inStartupWarmup = (System.Environment.TickCount64 - lastNativeStartTickMs) < 3500;
             if (inStartupWarmup) {
-                baseMusic = Math.Max(baseMusic, (int)(sr * 0.052));
+                baseMusic = Math.Max(baseMusic, (int)(sr * (lgsrActive ? 0.056 : 0.052)));
             }
-            int capMusic = Math.Min(12288, Math.Max(baseMusic, (int)(sr * 0.068)));
+            int capMusic = Math.Min(16384, Math.Max(baseMusic, (int)(sr * (lgsrActive ? 0.088 : 0.072))));
             maxBuffered = Math.Clamp(baseMusic + adaptiveWatermarkBoostFrames, 512, capMusic);
             // Align playback rendering to full Cavern DSP blocks (256..512f) to avoid sub-block lock/copy thrash
             writeChunk = Math.Clamp(Math.Max(256, Math.Min(512, halBurst)), 256, MaxPreallocatedFrames);
@@ -753,8 +754,8 @@ public sealed partial class AndroidAudioOutput : IDisposable {
         if (wroteAny) {
             if (!duplexOrLiveMic && bufferedFrames < halBurst) {
                 // Near-starvation detected proactively -> bump adaptive headroom immediately
-                int step = Math.Max(halBurst, sr / 100);
-                adaptiveWatermarkBoostFrames = Math.Min(adaptiveWatermarkBoostFrames + step, (int)(sr * 0.032));
+                int step = Math.Max(halBurst * 2, sr / 75);
+                adaptiveWatermarkBoostFrames = Math.Min(adaptiveWatermarkBoostFrames + step, (int)(sr * 0.048));
             }
             UpdateLiveOutputLatencySeconds((bufferedFrames / (double)sr) + Volatile.Read(ref cachedNativeHardwareLatencySec));
             nativeStallTicks = 0;

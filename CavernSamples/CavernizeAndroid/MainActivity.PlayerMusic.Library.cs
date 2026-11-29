@@ -901,15 +901,19 @@ public partial class MainActivity {
                     if (uiDestroyed) return;
                     bool firstLoad = librarySnapshot == null;
                     bool changed = firstLoad || force || added > 0 || updated > 0 || removed > 0;
-                    librarySnapshot = snap;
-                    InvalidateLibraryIndexCache();
+                    if (changed) {
+                        librarySnapshot = snap;
+                        InvalidateLibraryIndexCache();
+                    }
                     UpdateLibraryFilterStyles();
-                    if (changed || isLibrarySectionOpen) {
+                    if (changed) {
                         RenderLibraryView();
                         if ((added > 0 || updated > 0 || removed > 0) && libraryStatusText != null) {
                             int spatialCount = snap.Tracks.Count(t => t.IsSurround);
                             libraryStatusText.Text = string.Format(S["LibIncrementalUpdate"], snap.Tracks.Count, spatialCount, added + updated, removed);
                         }
+                    } else if (isLibrarySectionOpen && librarySnapshot != null && libraryListHost != null && libraryListHost.ChildCount == 0 && !isLibraryIndexBuilding) {
+                        RenderLibraryView();
                     }
                 });
             } catch (Exception ex) {
@@ -990,6 +994,25 @@ public partial class MainActivity {
 
     void ScheduleLibraryLoadAndRenderAsync(bool loadCacheFromDisk) {
         if (uiDestroyed || store == null) return;
+        MediaLibrarySnapshot currentSnap = loadCacheFromDisk ? null : librarySnapshot;
+        int rev = libraryFilterRevision;
+        int spatialMode = Math.Clamp(store.LibraryFilterMode, 0, 2);
+        int mediaMode = store.LibraryMediaTypeFilter;
+        bool hideNoise = store.LibraryHideNonMusic;
+        int sortMode = store.LibrarySortMode;
+        int folderMode = store.LibraryFolderFilterMode;
+        string foldersJson = store.LibraryFilterFoldersJson ?? "[]";
+        AudioTierCategory? prefCat = preferredAudioCategory;
+        string prefFmtKey = preferredFormatVariantKey ?? "";
+
+        // W63.3: Coalesce duplicate in-flight index requests (e.g. cold startup + typing in search box)
+        // so typing "Midnights" never cancels and restarts the single cold index build.
+        string fingerprint = $"{(currentSnap != null ? System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(currentSnap) : 0)}|{rev}|{spatialMode}|{mediaMode}|{hideNoise}|{sortMode}|{folderMode}|{foldersJson}|{loadCacheFromDisk}|{(int?)prefCat ?? -1}|{prefFmtKey}";
+        if (isLibraryIndexBuilding && string.Equals(inFlightLibIndexFingerprint, fingerprint, StringComparison.Ordinal)) {
+            return;
+        }
+        inFlightLibIndexFingerprint = fingerprint;
+
         int mySeq = Interlocked.Increment(ref libraryIndexRequestSeq);
         isLibraryIndexBuilding = true;
         if (libraryListHost != null && librarySnapshot == null) {
@@ -1000,17 +1023,7 @@ public partial class MainActivity {
         }
 
         Context appCtx = ApplicationContext ?? this;
-        MediaLibrarySnapshot currentSnap = loadCacheFromDisk ? null : librarySnapshot;
-        int rev = libraryFilterRevision;
-        int spatialMode = Math.Clamp(store.LibraryFilterMode, 0, 2);
-        int mediaMode = store.LibraryMediaTypeFilter;
-        bool hideNoise = store.LibraryHideNonMusic;
-        int sortMode = store.LibrarySortMode;
-        int folderMode = store.LibraryFolderFilterMode;
-        string foldersJson = store.LibraryFilterFoldersJson ?? "[]";
         List<string> selectedFolders = store.GetLibraryFilterFolders();
-        AudioTierCategory? prefCat = preferredAudioCategory;
-        string prefFmtKey = preferredFormatVariantKey ?? "";
 
         _ = Task.Run(() => {
             MediaLibrarySnapshot loadedSnap = currentSnap;
@@ -1029,6 +1042,7 @@ public partial class MainActivity {
                     return;
                 }
                 isLibraryIndexBuilding = false;
+                inFlightLibIndexFingerprint = "";
                 if (loadedSnap != null) {
                     librarySnapshot = loadedSnap;
                 }
@@ -1121,10 +1135,15 @@ public partial class MainActivity {
             }
         }
 
-        List<(LibraryAlbumGroup Alb, List<LibraryMergedTrack> Merged, long MaxModTicks, double MaxScore, int BestTier)> albEntries = [];
+        List<(LibraryAlbumGroup Alb, List<LibraryMergedTrack> Merged, long MaxModTicks, double MaxScore, int BestTier)> albEntries = new(snap.Albums.Count);
         for (int i = 0; i < snap.Albums.Count; i++) {
             LibraryAlbumGroup alb = snap.Albums[i];
-            List<LibraryTrackItem> vt = alb.Tracks.Where(visSet.Contains).ToList();
+            List<LibraryTrackItem> vt = new(alb.Tracks.Count);
+            for (int k = 0; k < alb.Tracks.Count; k++) {
+                if (visSet.Contains(alb.Tracks[k])) {
+                    vt.Add(alb.Tracks[k]);
+                }
+            }
             if (vt.Count == 0) continue;
             List<LibraryMergedTrack> merged = MediaLibraryService.MergeAlbumTrackVariants(vt, appCtx);
             if (merged.Count == 0) continue;
@@ -1149,11 +1168,16 @@ public partial class MainActivity {
             _ => string.Compare(a.Alb.AlbumTitle, b.Alb.AlbumTitle, StringComparison.OrdinalIgnoreCase)
         });
 
-        List<(LibraryArtistGroup Art, List<LibraryMergedTrack> Merged, long MaxModTicks, double MaxScore, int BestTier)> artEntries = [];
+        List<(LibraryArtistGroup Art, List<LibraryMergedTrack> Merged, long MaxModTicks, double MaxScore, int BestTier)> artEntries = new(snap.Artists.Count);
         Dictionary<LibraryArtistGroup, (List<LibraryTrackItem> Queue, int DistinctAlbumCount)> artistMeta = new(snap.Artists.Count);
         for (int i = 0; i < snap.Artists.Count; i++) {
             LibraryArtistGroup art = snap.Artists[i];
-            List<LibraryTrackItem> vt = art.Tracks.Where(visSet.Contains).ToList();
+            List<LibraryTrackItem> vt = new(art.Tracks.Count);
+            for (int k = 0; k < art.Tracks.Count; k++) {
+                if (visSet.Contains(art.Tracks[k])) {
+                    vt.Add(art.Tracks[k]);
+                }
+            }
             if (vt.Count == 0) continue;
             List<LibraryMergedTrack> merged = MediaLibraryService.SortMergedTracks(
                 MediaLibraryService.MergeTrackVariants(vt, appCtx), sortMode, appCtx);
@@ -1186,11 +1210,16 @@ public partial class MainActivity {
             _ => string.Compare(a.Art.Artist, b.Art.Artist, StringComparison.OrdinalIgnoreCase)
         });
 
-        List<(LibraryFolderGroup Fld, List<LibraryMergedTrack> Merged, long MaxModTicks, double MaxScore, int BestTier)> fldEntries = [];
+        List<(LibraryFolderGroup Fld, List<LibraryMergedTrack> Merged, long MaxModTicks, double MaxScore, int BestTier)> fldEntries = new(snap.Folders.Count);
         Dictionary<LibraryFolderGroup, List<LibraryTrackItem>> folderQueues = new(snap.Folders.Count);
         for (int i = 0; i < snap.Folders.Count; i++) {
             LibraryFolderGroup fld = snap.Folders[i];
-            List<LibraryTrackItem> vt = fld.Tracks.Where(visSet.Contains).ToList();
+            List<LibraryTrackItem> vt = new(fld.Tracks.Count);
+            for (int k = 0; k < fld.Tracks.Count; k++) {
+                if (visSet.Contains(fld.Tracks[k])) {
+                    vt.Add(fld.Tracks[k]);
+                }
+            }
             if (vt.Count == 0) continue;
             List<LibraryMergedTrack> merged = MediaLibraryService.SortMergedTracks(
                 MediaLibraryService.MergeTrackVariants(vt, appCtx), sortMode, appCtx);
@@ -1290,7 +1319,17 @@ public partial class MainActivity {
                 .Where(x => !hasQuery ||
                     MatchesSearchQuery(x.Alb.AlbumTitle, normQ) ||
                     MatchesSearchQuery(x.Alb.Artist, normQ) ||
-                    x.Merged.Any(m => MatchesSearchQuery(m.Primary.Title, normQ) || MatchesSearchQuery(m.Primary.Artist, normQ)))
+                    x.Merged.Any(m =>
+                        MatchesSearchQuery(m.Primary.Title, normQ) ||
+                        MatchesSearchQuery(m.Primary.Artist, normQ) ||
+                        MatchesSearchQuery(m.Primary.Album, normQ) ||
+                        MatchesSearchQuery(m.Primary.AlbumArtist, normQ) ||
+                        MatchesSearchQuery(m.Primary.FolderName, normQ) ||
+                        m.Variants.Any(v =>
+                            MatchesSearchQuery(v.Album, normQ) ||
+                            MatchesSearchQuery(v.FolderName, normQ) ||
+                            MatchesSearchQuery(v.Title, normQ) ||
+                            MatchesSearchQuery(v.Artist, normQ))))
                 .Select(x => (x.Alb, x.Merged))
                 .ToList();
         } else if (cat == LibraryCategory.Tracks) {
