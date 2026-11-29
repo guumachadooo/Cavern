@@ -656,6 +656,7 @@ public sealed partial class AndroidAudioOutput : IDisposable {
         int captured = NativeProAudioBridge.ReadCapture(captureInterleavedBuffer, MaxPreallocatedFrames);
         if (captured > 0) {
             engine.LiveMicBridge.PushCapturedInterleaved(captureInterleavedBuffer, 0, captured, 2);
+            DiagnosticFlightRecorderService.TapInputBlock(captureInterleavedBuffer, 0, captured, activeSampleRate >= 8000 ? activeSampleRate : 48000);
         }
 
         // 2. SR-scaled & HAL-burst-aware dual watermark:
@@ -747,6 +748,7 @@ public sealed partial class AndroidAudioOutput : IDisposable {
                 return;
             }
             wroteAny = true;
+            DiagnosticFlightRecorderService.TapOutputBlock(spscPlaybackBuffer, 0, written, sr);
             bufferedFrames = NativeProAudioBridge.GetPlaybackBufferedFrames();
             freeFrames = NativeProAudioBridge.GetPlaybackFreeFrames();
         }
@@ -1095,6 +1097,7 @@ public sealed partial class AndroidAudioOutput : IDisposable {
                 if (written <= 0) {
                     break;
                 }
+                DiagnosticFlightRecorderService.TapOutputBlock(floatRenderBuffer, 0, written, safeSr);
             }
         } catch {
             // Best-effort startup pre-prime
@@ -1114,15 +1117,25 @@ public sealed partial class AndroidAudioOutput : IDisposable {
 
     int WriteBlockZeroGc(int frames) {
         int sampleCount = frames * 2;
+        int writtenSamples;
         if (activeIsFloat32) {
-            return audioTrack.Write(floatRenderBuffer, 0, sampleCount, WriteMode.Blocking);
+            writtenSamples = audioTrack.Write(floatRenderBuffer, 0, sampleCount, WriteMode.Blocking);
+        } else {
+            // Zero-GC float -> PCM16 fallback using pre-allocated buffer
+            for (int i = 0; i < sampleCount; i++) {
+                float clamped = Math.Clamp(floatRenderBuffer[i], -1f, 1f);
+                pcm16FallbackBuffer[i] = (short)MathF.Round(clamped * 32767f);
+            }
+            writtenSamples = audioTrack.Write(pcm16FallbackBuffer, 0, sampleCount, WriteMode.Blocking);
         }
-        // Zero-GC float -> PCM16 fallback using pre-allocated buffer
-        for (int i = 0; i < sampleCount; i++) {
-            float clamped = Math.Clamp(floatRenderBuffer[i], -1f, 1f);
-            pcm16FallbackBuffer[i] = (short)MathF.Round(clamped * 32767f);
+        if (writtenSamples > 0) {
+            DiagnosticFlightRecorderService.TapOutputBlock(
+                floatRenderBuffer,
+                0,
+                writtenSamples / 2,
+                activeSampleRate >= 8000 ? activeSampleRate : 48000);
         }
-        return audioTrack.Write(pcm16FallbackBuffer, 0, sampleCount, WriteMode.Blocking);
+        return writtenSamples;
     }
 
     void BuildLegacyAudioTrackLocked(int sampleRate) {

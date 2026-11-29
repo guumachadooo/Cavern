@@ -100,6 +100,13 @@ public static class AppLogger {
     /// </summary>
     public static event Action<string> CriticalEventLogged;
 
+    /// <summary>
+    /// Raised for every formatted log line written by <see cref="AppLogger"/>, strictly OUTSIDE <c>sync</c>,
+    /// so diagnostic flight-recorder listeners can enqueue lines lock-free without AB-BA deadlock risk.
+    /// Arguments: (level, category, sanitizedMessage, formattedLine).
+    /// </summary>
+    public static event Action<string, string, string, string> LineLogged;
+
     public static string SharedLogPath {
         get {
             if (!string.IsNullOrEmpty(sharedLogPath) && File.Exists(sharedLogPath)) {
@@ -284,7 +291,8 @@ public static class AppLogger {
         if (string.IsNullOrEmpty(text)) {
             return "";
         }
-        return SecretTokenRegex.Replace(text, match => {
+        string pass1 = DiagnosticRecorderSecurity.SanitizeText(text);
+        return SecretTokenRegex.Replace(pass1, match => {
             if (match.Groups[1].Success && !string.IsNullOrEmpty(match.Groups[1].Value)) {
                 return match.Groups[1].Value + "[REDACTED]";
             }
@@ -500,13 +508,22 @@ public static class AppLogger {
     }
 
     static void WriteFatalMessage(string summary, Context context) {
+        string safeSummary = SanitizeSensitiveText(summary ?? "");
         string mem = BuildMemorySnapshotText(context);
+        string flushed;
+        string written;
         lock (sync) {
-            FlushCoalescedLocked();
-            WriteRawLocked("FATAL", "CRASH", $"{summary}\n  {mem}", allowCoalesce: false);
-            WriteCrashMarkerLocked(summary);
+            flushed = FlushCoalescedLocked();
+            (_, written) = WriteRawLocked("FATAL", "CRASH", $"{safeSummary}\n  {mem}", allowCoalesce: false);
+            WriteCrashMarkerLocked(safeSummary);
         }
-        NotifyCritical("FATAL", summary);
+        if (flushed != null) {
+            NotifyLineLogged("INFO", "SYS", "(coalesced summary)", flushed);
+        }
+        if (written != null) {
+            NotifyLineLogged("FATAL", "CRASH", safeSummary, written);
+        }
+        NotifyCritical("FATAL", safeSummary);
     }
 
     static void WriteCrashMarkerLocked(string summary) {
@@ -539,8 +556,16 @@ public static class AppLogger {
     static void WriteRaw(string level, string category, string message, bool allowCoalesce = true) {
         string safeMsg = SanitizeSensitiveText(message ?? "");
         bool isCritical = level == "ERROR" || level == "FATAL";
+        string flushed;
+        string written;
         lock (sync) {
-            WriteRawLocked(level, category, safeMsg, allowCoalesce);
+            (flushed, written) = WriteRawLocked(level, category, safeMsg, allowCoalesce);
+        }
+        if (flushed != null) {
+            NotifyLineLogged("INFO", "SYS", "(coalesced summary)", flushed);
+        }
+        if (written != null) {
+            NotifyLineLogged(level, category, safeMsg, written);
         }
         if (isCritical) {
             NotifyCritical(level, $"[{category}] {safeMsg}");
@@ -555,7 +580,19 @@ public static class AppLogger {
         }
     }
 
-    static void WriteRawLocked(string level, string category, string safeMsg, bool allowCoalesce) {
+    static void NotifyLineLogged(string level, string category, string safeMsg, string formattedLine) {
+        Action<string, string, string, string> handler = LineLogged;
+        if (handler == null) {
+            return;
+        }
+        try {
+            handler(level, category, safeMsg, formattedLine);
+        } catch {
+            // Never let subscriber failures affect logging
+        }
+    }
+
+    static (string flushedCoalescedLine, string writtenLine) WriteRawLocked(string level, string category, string safeMsg, bool allowCoalesce) {
         switch (level) {
             case "WARN":
                 Interlocked.Increment(ref sessionWarnCount);
@@ -582,10 +619,10 @@ public static class AppLogger {
             lastDedupCount < MaxCoalescedRepeats) {
             lastDedupCount++;
             lastDedupLastLocal = now;
-            return;
+            return (null, null);
         }
 
-        FlushCoalescedLocked();
+        string flushedLine = FlushCoalescedLocked();
 
         if (dedupKey != null) {
             lastDedupKey = dedupKey;
@@ -600,6 +637,7 @@ public static class AppLogger {
         string threadTag = GetThreadTag();
         string line = $"[{now:yyyy-MM-dd HH:mm:ss.fff}] [{level}] [{threadTag}] [{category}] {safeMsg}{System.Environment.NewLine}";
         WriteLineToFilesLocked(line);
+        return (flushedLine, line);
     }
 
     static void WriteSessionBannerLocked(string bannerText) {
@@ -609,14 +647,16 @@ public static class AppLogger {
         WriteLineToFilesLocked(line);
     }
 
-    static void FlushCoalescedLocked() {
+    static string FlushCoalescedLocked() {
+        string flushedLine = null;
         if (lastDedupCount > 1) {
             double spanSec = Math.Max(0.0, (lastDedupLastLocal - lastDedupFirstLocal).TotalSeconds);
-            string line = $"[{lastDedupLastLocal:yyyy-MM-dd HH:mm:ss.fff}] [INFO] [SYS] (previous message repeated {lastDedupCount}x in {spanSec:0.0}s){System.Environment.NewLine}";
-            WriteLineToFilesLocked(line);
+            flushedLine = $"[{lastDedupLastLocal:yyyy-MM-dd HH:mm:ss.fff}] [INFO] [SYS] (previous message repeated {lastDedupCount}x in {spanSec:0.0}s){System.Environment.NewLine}";
+            WriteLineToFilesLocked(flushedLine);
         }
         lastDedupKey = null;
         lastDedupCount = 0;
+        return flushedLine;
     }
 
     static void RecordCriticalEventLocked(string level, string category, string safeMsg) {

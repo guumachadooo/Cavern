@@ -78,6 +78,13 @@ public static class AndroidRuntimeTelemetry {
     /// <summary>UTC process startup timestamp for external crash/restart correlation.</summary>
     public static DateTime ProcessStartUtc => processStartUtc;
 
+    /// <summary>
+    /// Background-thread observer invoked strictly outside <c>frameLock</c> ONLY when a frame exceeds the 120 Hz
+    /// jank budget (&gt;12 ms), misses its vsync deadline, drops frames, or freezes (&gt;700 ms).
+    /// Arguments: (totalDurationMs, cpuWorkMs, missedDeadline, droppedCount, isFrozen, refreshRateHz).
+    /// </summary>
+    public static event Action<double, double, bool, int, bool, float> FrameJankObserved;
+
     /// <summary>Active AI compute budget tier (0 = Eco, 1 = Balanced, 2 = Fast Max 75%).</summary>
     public static int ComputeBudgetTier => Volatile.Read(ref computeBudgetTier);
 
@@ -337,6 +344,9 @@ public static class AndroidRuntimeTelemetry {
         double safeCpu = double.IsFinite(cpuWorkMs) && cpuWorkMs > 0.0 && cpuWorkMs <= 30000.0
             ? cpuWorkMs
             : totalDurationMs;
+        bool isFrozen = totalDurationMs > FrozenBudgetMs;
+        bool isJankSpike = totalDurationMs > Jank120HzBudgetMs || missedDeadline || droppedCount > 0 || isFrozen;
+        float refreshHz;
         lock (frameLock) {
             frameTotalMsRing[frameWriteIdx] = totalDurationMs;
             frameCpuMsRing[frameWriteIdx] = safeCpu;
@@ -354,7 +364,7 @@ public static class AndroidRuntimeTelemetry {
             if (missedDeadline) {
                 totalDeadlineMissedFrames++;
             }
-            if (totalDurationMs > FrozenBudgetMs) {
+            if (isFrozen) {
                 totalFrozenFrames++;
             }
             if (droppedCount > 0) {
@@ -362,6 +372,17 @@ public static class AndroidRuntimeTelemetry {
             }
             if (totalDurationMs > maxFrameMsObserved) {
                 maxFrameMsObserved = totalDurationMs;
+            }
+            refreshHz = cachedRefreshRateHz;
+        }
+        if (isJankSpike) {
+            Action<double, double, bool, int, bool, float> hook = FrameJankObserved;
+            if (hook != null) {
+                try {
+                    hook(totalDurationMs, safeCpu, missedDeadline, droppedCount, isFrozen, refreshHz);
+                } catch {
+                    // Never let diagnostic observer disrupt FrameMetrics listener
+                }
             }
         }
     }

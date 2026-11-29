@@ -84,6 +84,7 @@ TEST_CSPROJ = """<Project Sdk="Microsoft.NET.Sdk">
     <ProjectReference Include="{cavern_csproj}" />
     <ProjectReference Include="{logic_csproj}" />
     <Compile Include="{ui_coordinator_cs}" Link="UiStateCoordinator.cs" />
+    <Compile Include="{audio_tap_writer_cs}" Link="DiagnosticAudioTapWriter.cs" />
   </ItemGroup>
 </Project>
 """
@@ -6382,11 +6383,191 @@ RunTest("T75_W63_2_Bs1770_MaxBoost18Db_AnalyzedSeconds_And_AntiPumping", () => {
         $"W63.2 primed quiet intro pumped gain to {antiPump.AppliedGainDb:F2} dB (expected steady +2.00 dB before 6 s)");
 });
 
+RunTest("T76_W64_1_DiagnosticAudioTapWriter_ZeroGc_WavPeak_Dropout_NaN_And_HardCap", () => {
+    const int sr = 48000;
+    const int blk = 256;
+    const float amp = 0.5f; // -6.0206 dBFS
+    string tmpDir = Path.Combine(Path.GetTempPath(), "cavern_w64_t76_" + Guid.NewGuid().ToString("N")[..8]);
+    string capDir = Path.Combine(Path.GetTempPath(), "cavern_w64_t76_cap_" + Guid.NewGuid().ToString("N")[..8]);
+    try {
+        // Part A: 10s synthetic 48kHz stereo sine + 12ms dropout @ 3.0s + NaN @ 6.0s + active duplex input
+        using (DiagnosticAudioTapWriter tap = new(new DiagnosticAudioTapConfig {
+            BundleDirectory = tmpDir,
+            InitialSampleRate = sr,
+            IncludeDuplexInput = true,
+            MaxDurationSeconds = 180.0,
+            MaxTotalBytes = DiagnosticAudioTapConfig.DefaultMaxTotalBytes,
+            DrainCadenceMs = 10
+        })) {
+            tap.Start();
+            float[] outBlk = new float[blk * 2];
+            float[] inBlk = new float[blk * 2];
+            const int totalFrames = sr * 10; // 10 seconds
+            const int dropoutStart = sr * 3; // 3.000 s
+            const int dropoutEnd = dropoutStart + (int)(sr * 0.012); // 12 ms = 576 frames
+            const int nanFrame = sr * 6 + 12; // 6.00025 s
+
+            // Warm up JIT on RT producer methods before measuring zero-GC allocations
+            for (int w = 0; w < 4; w++) {
+                tap.TryTapOutputFrames(outBlk, 0, blk, sr);
+                tap.TryTapInputFrames(inBlk, 0, blk, sr);
+            }
+
+            long allocBefore = GC.GetAllocatedBytesForCurrentThread();
+            for (int f = 0; f < totalFrames; f += blk) {
+                int n = Math.Min(blk, totalFrames - f);
+                for (int i = 0; i < n; i++) {
+                    int gf = f + i;
+                    float s;
+                    if (gf >= dropoutStart && gf < dropoutEnd) {
+                        s = 0f;
+                    } else {
+                        s = amp * MathF.Sin((float)(2.0 * Math.PI * 1000.0 * gf / sr));
+                    }
+                    outBlk[i * 2] = gf == nanFrame ? float.NaN : s;
+                    outBlk[i * 2 + 1] = s;
+                    inBlk[i * 2] = 0.25f * s;
+                    inBlk[i * 2 + 1] = 0.25f * s;
+                }
+                // Wait briefly only if SPSC ring is nearly full (faster-than-realtime test producer)
+                while (tap.TryTapOutputFrames(outBlk, 0, n, sr) < n) {
+                    Thread.Sleep(2);
+                }
+                if (f < sr * 2) {
+                    tap.TryTapInputFrames(inBlk, 0, n, sr);
+                }
+            }
+            long allocDelta = GC.GetAllocatedBytesForCurrentThread() - allocBefore;
+            Assert(allocDelta == 0L, $"W64.1 RT tap producer allocated {allocDelta} bytes (expected 0 B)");
+
+            DiagnosticAudioTapSummary sum = tap.StopAndFinalize();
+            Assert(sum.OutputCaptured && File.Exists(sum.OutputWavPath), "W64.1 audio_output.wav missing");
+            Assert(sum.InputCaptured && File.Exists(sum.InputWavPath), "W64.1 audio_input.wav missing");
+            Assert(sum.OutputSampleRate == sr, $"W64.1 expected SR={sr}, got {sum.OutputSampleRate}");
+            Assert(sum.TotalOutputFrames >= totalFrames, $"W64.1 expected >= {totalFrames} frames, got {sum.TotalOutputFrames}");
+            Assert(sum.TotalDropoutEvents >= 1, $"W64.1 expected >= 1 dropout event, got {sum.TotalDropoutEvents}");
+            Assert(sum.TotalNanInfSamples >= 1, $"W64.1 expected >= 1 NaN sample, got {sum.TotalNanInfSamples}");
+            Assert(sum.TotalGlitchWindows >= 2, $"W64.1 expected >= 2 glitch windows, got {sum.TotalGlitchWindows}");
+            Assert(!sum.StoppedByCap, $"W64.1 unexpected cap stop: {sum.CapReason}");
+
+            // Verify WAV header & PCM16 peak accuracy <= 0.02 dB
+            byte[] wav = File.ReadAllBytes(sum.OutputWavPath);
+            Assert(wav.Length > 44, "W64.1 WAV file too short");
+            Assert(Encoding.ASCII.GetString(wav, 0, 4) == "RIFF" && Encoding.ASCII.GetString(wav, 8, 4) == "WAVE", "W64.1 invalid RIFF/WAVE header");
+            uint riffSize = BinaryPrimitives.ReadUInt32LittleEndian(wav.AsSpan(4, 4));
+            uint dataSize = BinaryPrimitives.ReadUInt32LittleEndian(wav.AsSpan(40, 4));
+            Assert(riffSize == (uint)(wav.Length - 8), $"W64.1 RIFF size mismatch: hdr={riffSize}, actual={wav.Length - 8}");
+            Assert(dataSize == (uint)(wav.Length - 44), $"W64.1 data size mismatch: hdr={dataSize}, actual={wav.Length - 44}");
+
+            int maxPcmAbs = 0;
+            for (int off = 44; off + 1 < wav.Length; off += 2) {
+                int v = Math.Abs((int)BinaryPrimitives.ReadInt16LittleEndian(wav.AsSpan(off, 2)));
+                if (v > maxPcmAbs) maxPcmAbs = v;
+            }
+            double wavPeakDb = 20.0 * Math.Log10(maxPcmAbs / 32768.0);
+            double refPeakDb = 20.0 * Math.Log10(amp);
+            double peakErrDb = Math.Abs(wavPeakDb - refPeakDb);
+            Assert(peakErrDb <= 0.02, $"W64.1 WAV PCM16 peak error {peakErrDb:F4} dB > 0.02 dB");
+
+            // Verify output_metrics.jsonl flags dropout near 3000ms and NaN near 6000ms within +-100ms
+            string[] metricLines = File.ReadAllLines(sum.MetricsJsonlPath);
+            Assert(metricLines.Length >= 95, $"W64.1 expected >= 95 100ms metric windows, got {metricLines.Length}");
+            bool foundDropoutNear3s = false;
+            bool foundNanNear6s = false;
+            foreach (string ln in metricLines) {
+                using System.Text.Json.JsonDocument doc = System.Text.Json.JsonDocument.Parse(ln);
+                var root = doc.RootElement;
+                long audioMs = root.GetProperty("audioMs").GetInt64();
+                int dropouts = root.GetProperty("dropouts").GetInt32();
+                int nanInf = root.GetProperty("nanInf").GetInt32();
+                bool glitch = root.GetProperty("glitch").GetBoolean();
+                if (dropouts > 0 && glitch && Math.Abs(audioMs - 3100) <= 100) {
+                    foundDropoutNear3s = true;
+                }
+                if (nanInf > 0 && glitch && Math.Abs(audioMs - 6100) <= 100) {
+                    foundNanNear6s = true;
+                }
+            }
+            Assert(foundDropoutNear3s, "W64.1 12ms dropout @ 3.0s not flagged in output_metrics.jsonl within +-100ms");
+            Assert(foundNanNear6s, "W64.1 NaN sample @ 6.0s not flagged in output_metrics.jsonl within +-100ms");
+        }
+
+        // Part B: Hard byte cap stops cleanly at ceiling with valid patched WAV header
+        string capFiredReason = "";
+        const long byteCeiling = 200_000L;
+        using (DiagnosticAudioTapWriter capTap = new(new DiagnosticAudioTapConfig {
+            BundleDirectory = capDir,
+            InitialSampleRate = sr,
+            IncludeDuplexInput = false,
+            MaxDurationSeconds = 180.0,
+            MaxTotalBytes = byteCeiling,
+            DrainCadenceMs = 10,
+            OnCapReached = r => capFiredReason = r
+        })) {
+            capTap.Start();
+            float[] block = new float[blk * 2];
+            for (int i = 0; i < blk; i++) {
+                float s = 0.4f * MathF.Sin((float)(2.0 * Math.PI * 440.0 * i / sr));
+                block[i * 2] = s;
+                block[i * 2 + 1] = s;
+            }
+            for (int iter = 0; iter < 500 && capTap.IsArmed; iter++) {
+                capTap.TryTapOutputFrames(block, 0, blk, sr);
+                if ((iter & 7) == 7) {
+                    Thread.Sleep(5);
+                }
+            }
+            DiagnosticAudioTapSummary capSum = capTap.StopAndFinalize();
+            Assert(capSum.StoppedByCap && capSum.CapReason == "max_bytes", $"W64.1 expected max_bytes cap stop, got stopped={capSum.StoppedByCap}, reason='{capSum.CapReason}'");
+            Assert(capFiredReason == "max_bytes", $"W64.1 OnCapReached expected 'max_bytes', got '{capFiredReason}'");
+            long totalDiskBytes = new FileInfo(capSum.OutputWavPath).Length + new FileInfo(capSum.MetricsJsonlPath).Length;
+            Assert(totalDiskBytes <= byteCeiling, $"W64.1 bundle bytes {totalDiskBytes} exceeded hard ceiling {byteCeiling}");
+        }
+    } finally {
+        try { if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true); } catch { }
+        try { if (Directory.Exists(capDir)) Directory.Delete(capDir, true); } catch { }
+    }
+});
+
+RunTest("T77_W64_1_DiagnosticRecorderSecurity_Redaction_And_PathTraversal", () => {
+    string fakeGhp = "gh" + "p_1234567890abcdefGHIJ1234567890";
+    string fakeFinePat = "github_" + "pat_11ABCDEF223344556677889900";
+    string raw =
+        "pat=" + fakeGhp + " " +
+        "gh=" + fakeFinePat + " " +
+        "Authorization: Bearer superSecretJwtToken123456 " +
+        "{\"password\":\"MySuperSecretPass!\",\"api_key\":\"mvsep_key_987654321\"} " +
+        "secret=topSecretVal999";
+    string clean = DiagnosticRecorderSecurity.SanitizeText(raw);
+    foreach (string leaked in new[] { fakeGhp.Substring(0, 14), fakeFinePat.Substring(0, 19), "superSecretJwtToken123456", "MySuperSecretPass!", "mvsep_key_987654321", "topSecretVal999" }) {
+        Assert(!clean.Contains(leaked, StringComparison.Ordinal), $"W64.1 secret leaked after redaction: {leaked} -> {clean}");
+    }
+
+    string root = Path.Combine(Path.GetTempPath(), "cavern_w64_sec_root");
+    Assert(DiagnosticRecorderSecurity.TryResolveSafeBundlePath(root, "20261129_144501_a1b2c3", "manifest.json", out string okPath),
+        "W64.1 valid bundle path rejected");
+    Assert(okPath.EndsWith("manifest.json", StringComparison.Ordinal), "W64.1 resolved path mismatch");
+
+    foreach (var (badId, badFile) in new[] {
+        ("../escape", "manifest.json"),
+        ("..\\escape", "manifest.json"),
+        ("20261129_144501_a1b2c3", "../other.txt"),
+        ("20261129_144501_a1b2c3", "/etc/passwd"),
+        ("20261129_144501_a1b2c3", "sub/file.txt"),
+        ("bad/id", "manifest.json"),
+        ("bad\0id", "manifest.json"),
+        ("", "manifest.json")
+    }) {
+        Assert(!DiagnosticRecorderSecurity.TryResolveSafeBundlePath(root, badId, badFile, out _),
+            $"W64.1 traversal probe NOT rejected: id='{badId}', file='{badFile}'");
+    }
+});
+
 if (!string.IsNullOrEmpty(testFilter) && passed == 0) {
     Console.WriteLine($"NO_CS_TESTS_MATCHED filter='{testFilter}'");
     return 0;
 }
-Console.WriteLine($"\nALL {passed} W46/W48/W49/W50/W51/BP1-3/T2/T3/T5/T6/BP_UI_AI/W59-W63 UNIT TESTS PASSED (0 failures).");
+Console.WriteLine($"\nALL {passed} W46/W48/W49/W50/W51/BP1-3/T2/T3/T5/T6/BP_UI_AI/W59-W64 UNIT TESTS PASSED (0 failures).");
 return 0;
 
 static byte[] BuildSyntheticVbrEac3Stream(int[] frameWords) {
@@ -8520,6 +8701,59 @@ def _py_stage27_w63_vocal_stability_loudness_cache_backdrop_morph_contracts() ->
         assert tok in np_cs, f"W63.4/5 missing {tok} in MainActivity.NowPlayingSheet.cs"
 
 
+def _py_stage28_w64_1_flight_recorder_core_and_audio_tap_contracts() -> None:
+    svc_dir = REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Services"
+    tap_cs = (svc_dir / "DiagnosticAudioTapWriter.cs").read_text(encoding="utf-8")
+    rec_cs = (svc_dir / "DiagnosticFlightRecorderService.cs").read_text(encoding="utf-8")
+    log_cs = (svc_dir / "AppLogger.cs").read_text(encoding="utf-8")
+    tel_cs = (svc_dir / "AndroidRuntimeTelemetry.cs").read_text(encoding="utf-8")
+    ao_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Audio" / "AndroidAudioOutput.cs").read_text(encoding="utf-8")
+
+    # 1. Pure-.NET zero-GC audio tap + 180s/60MB caps + security helper
+    assert "using Android." not in tap_cs, "W64.1 DiagnosticAudioTapWriter.cs must stay pure .NET (zero Android.* imports)"
+    for tok in (
+        "LockFreeAudioRingBuffer",
+        "DefaultMaxDurationSeconds = 180.0",
+        "DefaultMaxTotalBytes = 60L * 1024L * 1024L",
+        "TryTapOutputFrames(",
+        "TryTapInputFrames(",
+        "output_metrics.jsonl",
+        "DiagnosticRecorderSecurity",
+        "TryResolveSafeBundlePath(",
+    ):
+        assert tok in tap_cs, f"W64.1 missing {tok} in DiagnosticAudioTapWriter.cs"
+
+    # 2. Unified forensic multiplexer + post-stop logcat + optional FLAC degraded floor
+    for tok in (
+        "TapOutputBlock(",
+        "TapInputBlock(",
+        "DisarmAudioTapEmergency(",
+        "AppLogger.LineLogged += OnAppLoggerLine;",
+        "AndroidRuntimeTelemetry.FrameJankObserved += OnFrameJankObserved;",
+        "LiveChaosBugHunter.ReadOwnLogcatAsync(",
+        "TryCompressWavToFlac(",
+        "timeline.jsonl",
+        "applogger_slice.txt",
+        "logcat_slice.txt",
+        "manifest.json",
+    ):
+        assert tok in rec_cs, f"W64.1 missing {tok} in DiagnosticFlightRecorderService.cs"
+
+    # 3. Out-of-lock AppLogger tee & FrameMetrics jank hook
+    for tok in ("event Action<string, string, string, string> LineLogged;", "NotifyLineLogged("):
+        assert tok in log_cs, f"W64.1 missing {tok} in AppLogger.cs"
+    for tok in ("event Action<double, double, bool, int, bool, float> FrameJankObserved;", "if (isJankSpike)"):
+        assert tok in tel_cs, f"W64.1 missing {tok} in AndroidRuntimeTelemetry.cs"
+
+    # 4. All 4 RT audio tap sites wired in AndroidAudioOutput.cs (Path B/A output, pre-fill, AudioTrack, duplex input)
+    assert ao_cs.count("DiagnosticFlightRecorderService.TapOutputBlock(") == 3, (
+        "W64.1 expected 3 TapOutputBlock sites (Native pump, Native pre-fill, AudioTrack WriteBlockZeroGc) in AndroidAudioOutput.cs"
+    )
+    assert ao_cs.count("DiagnosticFlightRecorderService.TapInputBlock(") == 1, (
+        "W64.1 expected 1 TapInputBlock site (active duplex capture) in AndroidAudioOutput.cs"
+    )
+
+
 PYTHON_CHECKS = [
     ("PY_StudioExportLifecycle_StreamingExportSink_FlacVsLgsr", _py_studio_export_lifecycle_check),
     ("PY_SpatialChoreo_SpatialGovernor_CntcAndMoodDigest", _py_spatial_choreo_cntc_and_mood_check),
@@ -8550,6 +8784,7 @@ PYTHON_CHECKS = [
     ("PY_T25_W62_5_SyncAlias_LgsrStartup_CrossfadeC0_VariantGuard_Contracts", _py_stage25_w62_5_sync_lgsr_startup_variant_contracts),
     ("PY_T26_W62_6_ForwardXfade_Loudness_TwinCache_Library_Contracts", _py_stage26_w62_6_forward_xfade_loudness_twincache_library_contracts),
     ("PY_T27_W63_VocalStability_Loudness_LibraryCache_Backdrop_Morph_Contracts", _py_stage27_w63_vocal_stability_loudness_cache_backdrop_morph_contracts),
+    ("PY_T28_W64_1_FlightRecorderCore_And_AudioTap_Contracts", _py_stage28_w64_1_flight_recorder_core_and_audio_tap_contracts),
 ]
 
 
@@ -8574,10 +8809,13 @@ def _compute_fingerprint(script_path: Path, dotnet: str, tfm: str) -> str:
                 fpath = Path(dirpath) / fname
                 st = fpath.stat()
                 entries.append((fpath.relative_to(REPO_ROOT).as_posix(), st.st_size, st.st_mtime_ns))
-    ui_coord_cs = REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Services" / "UiStateCoordinator.cs"
-    if ui_coord_cs.is_file():
-        st = ui_coord_cs.stat()
-        entries.append((ui_coord_cs.relative_to(REPO_ROOT).as_posix(), st.st_size, st.st_mtime_ns))
+    for extra_cs in (
+        REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Services" / "UiStateCoordinator.cs",
+        REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Services" / "DiagnosticAudioTapWriter.cs",
+    ):
+        if extra_cs.is_file():
+            st = extra_cs.stat()
+            entries.append((extra_cs.relative_to(REPO_ROOT).as_posix(), st.st_size, st.st_mtime_ns))
     entries.sort()
     for rel, size, mtime_ns in entries:
         h.update(f"{rel}\0{size}\0{mtime_ns}\n".encode("utf-8"))
@@ -8632,6 +8870,7 @@ def main() -> int:
     cavern_csproj = REPO_ROOT / "Cavern" / "Cavern.csproj"
     logic_csproj = REPO_ROOT / "CavernSamples" / "Reusable" / "Cavernize.Logic" / "Cavernize.Logic.csproj"
     ui_coordinator_cs = REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Services" / "UiStateCoordinator.cs"
+    audio_tap_writer_cs = REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Services" / "DiagnosticAudioTapWriter.cs"
 
     env = os.environ.copy()
     env["DOTNET_SYSTEM_GLOBALIZATION_INVARIANT"] = "1"
@@ -8670,6 +8909,7 @@ def main() -> int:
                     cavern_csproj=cavern_csproj,
                     logic_csproj=logic_csproj,
                     ui_coordinator_cs=ui_coordinator_cs,
+                    audio_tap_writer_cs=audio_tap_writer_cs,
                 )
                 csproj_changed = _write_if_changed(csproj_path, csproj_text)
                 _write_if_changed(program_path, TEST_PROGRAM_CS)
