@@ -204,19 +204,25 @@ namespace Cavern.Restoration {
                     macroCandidates[cIdx],
                     macroConf,
                     minConfidenceGate,
-                    windowCount);
+                    windowCount,
+                    out float candEnvCorr);
                 float candCoverage = candResult.ValidWindowCount / (float)Math.Max(1, candResult.TotalWindowCount);
-                float candScore = candResult.Confidence * (0.55f + 0.45f * candCoverage);
+                float envFactor = 0.72f + 0.28f * candEnvCorr;
+                float candScore = candResult.Confidence * (0.35f + 0.65f * candCoverage) * envFactor;
                 if (candResult.IsSynced) {
                     bool better = !bestOverall.IsSynced ||
-                        candScore > bestScore + 0.025f ||
-                        (Math.Abs(candScore - bestScore) <= 0.025f &&
-                         Math.Abs(candResult.BaseOffsetSamples) < Math.Abs(bestOverall.BaseOffsetSamples));
+                        candScore > bestScore + 0.03f ||
+                        (Math.Abs(candScore - bestScore) <= 0.03f &&
+                         (candResult.ValidWindowCount > bestOverall.ValidWindowCount + 1 ||
+                          (Math.Abs(candResult.ValidWindowCount - bestOverall.ValidWindowCount) <= 1 &&
+                           Math.Abs(candResult.BaseOffsetSamples) < Math.Abs(bestOverall.BaseOffsetSamples))));
                     if (better) {
                         bestOverall = candResult;
                         bestScore = candScore;
                     }
-                } else if (!bestOverall.IsSynced && candResult.Confidence > bestOverall.Confidence) {
+                } else if (!bestOverall.IsSynced &&
+                           (candScore > bestScore + 0.01f ||
+                            (Math.Abs(candScore - bestScore) <= 0.01f && candResult.Confidence > bestOverall.Confidence))) {
                     bestOverall = candResult;
                     bestScore = candScore;
                 }
@@ -231,7 +237,9 @@ namespace Cavern.Restoration {
             long macroOffset,
             float macroConf,
             float minConfidenceGate,
-            int windowCount) {
+            int windowCount,
+            out float broadbandEnvelopeCorr) {
+            broadbandEnvelopeCorr = 0f;
             // Stage 2: Sliding-window GCC-PHAT across overlapping track span
             long overlapStart = Math.Max(0L, -macroOffset);
             long overlapEnd = Math.Min((long)atmosMono.Length, losslessMono.Length - macroOffset);
@@ -383,14 +391,27 @@ namespace Cavern.Restoration {
                 }
             }
 
-            // Combined confidence in [0; 1] weighted by active-window coverage to reject 1-window beat aliases
-            float consistencyBonus = Math.Clamp(1f - residualStd * 2f, 0f, 1f);
+            // Evaluate broadband log-RMS energy envelope correlation across the full overlapping span
+            // so periodic 4/4 kick aliases (which mismatch phrase/vocal energy contours) cannot outscore true lock.
+            broadbandEnvelopeCorr = ComputeBroadbandEnvelopeCorrelation(atmosMono, losslessMono, sr, (long)Math.Round(intercept));
+
+            // Strict multi-window consensus invariant: never allow a 1-window (or 2-of-12) lucky beat alias
+            // with artificially zero regression residual to pass IsSynced or poison cross-variant swap cache.
+            int minRequiredInliers = activeWindowCount >= 5 ? 3 : (activeWindowCount >= 3 ? 2 : 1);
+            bool meetsConsensus = inliers >= minRequiredInliers;
+
+            // Combined confidence in [0; 1] weighted by active-window coverage & broadband envelope confirmation
+            float consistencyBonus = inliers >= 2 ? Math.Clamp(1f - residualStd * 2f, 0f, 1f) : 0f;
+            float envConfirm = 0.82f + 0.18f * broadbandEnvelopeCorr;
             float finalConfidence = Math.Clamp(
-                avgInlierConf * (0.40f + 0.40f * effectiveConsensus + 0.20f * consistencyBonus),
+                avgInlierConf * (0.32f + 0.48f * effectiveConsensus + 0.20f * consistencyBonus) * envConfirm,
                 0f,
                 1f);
-            if (activeWindowCount >= 4 && inliers < 2) {
-                finalConfidence *= 0.45f;
+            if (!meetsConsensus) {
+                finalConfidence = MathF.Min(finalConfidence * 0.35f, MathF.Max(0.05f, minConfidenceGate * 0.65f));
+            } else if (activeWindowCount >= 6 && Math.Abs(intercept) > sr * 2.0 && broadbandEnvelopeCorr < 0.35f) {
+                // Multi-second shift with weak broadband envelope correlation is almost certainly a periodic beat alias
+                finalConfidence *= 0.60f;
             }
 
             return new SubSampleSyncResult {
@@ -401,8 +422,60 @@ namespace Cavern.Restoration {
                 ValidWindowCount = inliers,
                 TotalWindowCount = activeWindowCount > 0 ? activeWindowCount : numWindows,
                 ResidualStdSamples = residualStd,
-                IsSynced = finalConfidence >= minConfidenceGate
+                IsSynced = meetsConsensus && finalConfidence >= minConfidenceGate
             };
+        }
+
+        static float ComputeBroadbandEnvelopeCorrelation(float[] atmosMono, float[] losslessMono, int sr, long offsetSamples) {
+            long startA = Math.Max(0L, -offsetSamples);
+            long endA = Math.Min((long)atmosMono.Length, losslessMono.Length - offsetSamples);
+            long overlap = endA - startA;
+            int hop = Math.Max(256, sr / 50); // 20 ms broadband energy frames
+            int frames = (int)Math.Min(3000L, overlap / hop);
+            if (frames < 12) {
+                return 0.5f;
+            }
+
+            double sumA = 0.0;
+            double sumB = 0.0;
+            float[] envA = new float[frames];
+            float[] envB = new float[frames];
+            for (int f = 0; f < frames; f++) {
+                int idxA = (int)(startA + (long)f * hop);
+                int idxB = (int)(idxA + offsetSamples);
+                double sqA = 0.0;
+                double sqB = 0.0;
+                for (int i = 0; i < hop; i++) {
+                    float va = atmosMono[idxA + i];
+                    float vb = losslessMono[idxB + i];
+                    sqA += va * va;
+                    sqB += vb * vb;
+                }
+                float la = MathF.Log(1f + 25f * MathF.Sqrt((float)(sqA / hop)));
+                float lb = MathF.Log(1f + 25f * MathF.Sqrt((float)(sqB / hop)));
+                envA[f] = la;
+                envB[f] = lb;
+                sumA += la;
+                sumB += lb;
+            }
+
+            double meanA = sumA / frames;
+            double meanB = sumB / frames;
+            double num = 0.0;
+            double denA = 0.0;
+            double denB = 0.0;
+            for (int f = 0; f < frames; f++) {
+                double da = envA[f] - meanA;
+                double db = envB[f] - meanB;
+                num += da * db;
+                denA += da * da;
+                denB += db * db;
+            }
+            double denom = Math.Sqrt(denA * denB);
+            if (denom <= 1e-12) {
+                return 0.5f;
+            }
+            return (float)Math.Clamp(num / denom, 0.0, 1.0);
         }
 
         /// <summary>
@@ -521,9 +594,15 @@ namespace Cavern.Restoration {
                 }
             }
 
+            // Reserve tight ±0.5 s studio lead-in peak + up to 3 local ±2.5 s peaks before filling global ±15 s peaks
+            // so periodic 1-bar DAW kick loops never crowd out the true encoder/studio master offset.
+            int tightLagFrames = Math.Min(maxLagFrames, (int)Math.Ceiling(0.5 * sampleRate / hop));
+            if (targetCount >= 4 && tightLagFrames > 0) {
+                CollectTopPeaks(tightLagFrames, 1);
+            }
             int localLagFrames = Math.Min(maxLagFrames, (int)Math.Ceiling(2.5 * sampleRate / hop));
             if (targetCount >= 4 && localLagFrames > 0) {
-                CollectTopPeaks(localLagFrames, Math.Min(3, targetCount - 1));
+                CollectTopPeaks(localLagFrames, Math.Min(3, targetCount - found));
             }
             CollectTopPeaks(maxLagFrames, targetCount - found);
 

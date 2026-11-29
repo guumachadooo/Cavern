@@ -186,6 +186,7 @@ public sealed partial class AndroidAudioOutput : IDisposable {
     bool activeIsFloat32 = true;
     bool activeIsLowLatency;
     int activeFramesPerWrite = LowLatencyFramesPerWrite;
+    int activeLegacyBufferFrames;
     int activeHalBurstFrames = 128;
     int adaptiveWatermarkBoostFrames;
     int lastObservedNativeXRuns;
@@ -568,8 +569,16 @@ public sealed partial class AndroidAudioOutput : IDisposable {
             int epochBeforeWrite = Volatile.Read(ref flushEpoch);
             int framesToRequest = activeFramesPerWrite;
             if (needStartPlay && audioTrack != null) {
-                // Pre-fill 2 blocks into stopped AudioTrack before Play() so USB/HAL never starts dry
-                for (int pre = 0; pre < 2 && running; pre++) {
+                // W62.5: Pre-fill ~36 ms (capped at 75% of track buffer) before Play() so cold Atmos JOC/JIT/UI bursts never starve LowLatency HAL
+                int targetPreFillFrames = (int)(activeSampleRate * 0.036);
+                int safeCapFrames = activeLegacyBufferFrames > 0
+                    ? Math.Max(framesToRequest * 2, (activeLegacyBufferFrames * 3) / 4)
+                    : framesToRequest * 6;
+                int preFillBlocks = Math.Clamp(
+                    (Math.Min(targetPreFillFrames, safeCapFrames) + framesToRequest - 1) / Math.Max(1, framesToRequest),
+                    2,
+                    8);
+                for (int pre = 0; pre < preFillBlocks && running; pre++) {
                     int preFrames = RenderBlockInstrumented(framesToRequest, siteIndex: 0);
                     if (preFrames <= 0 || Volatile.Read(ref flushEpoch) != epochBeforeWrite) {
                         break;
@@ -1180,11 +1189,11 @@ public sealed partial class AndroidAudioOutput : IDisposable {
                 return false;
             }
 
-            // Guarantee >= 55 ms on USB DAC / Balanced fallback (>= 28 ms on LowLatency) & >= 2x HAL minimum
+            // Guarantee >= 55 ms on USB DAC / Balanced fallback (>= 48 ms on LowLatency music playback) & >= 2x HAL minimum
             int minDurationFrames = (useLowLatency && activeTransport != AudioDeviceTransport.UsbDac)
-                ? (int)(sampleRate * 0.028)
+                ? (int)(sampleRate * 0.048)
                 : (int)(sampleRate * 0.055);
-            int desiredFrames = Math.Max(burstFrames * (useLowLatency ? 4 : 6), minDurationFrames);
+            int desiredFrames = Math.Max(burstFrames * (useLowLatency ? 6 : 6), minDurationFrames);
             int desiredBytes = desiredFrames * bytesPerFrame;
             int bufBytes = Math.Max(minBytes * 2, desiredBytes);
 
@@ -1213,6 +1222,7 @@ public sealed partial class AndroidAudioOutput : IDisposable {
                 ? built.PerformanceMode == AudioTrackPerformanceMode.LowLatency
                 : false;
             activeFramesPerWrite = activeIsLowLatency ? LowLatencyFramesPerWrite : BalancedFramesPerWrite;
+            activeLegacyBufferFrames = bufBytes / Math.Max(1, bytesPerFrame);
             return true;
         } catch (Exception ex) {
             AppLogger.Warn($"AudioTrack build fallback (SR={sampleRate}, Float32={useFloat32}, LowLat={useLowLatency}): {ex.Message}");

@@ -5831,6 +5831,157 @@ RunTest("T67_W62_4_LockFreeTelemetry_FastWavSeek_And_ConfigNoOp", () => {
     }
 });
 
+// ---------- Test 68: W62.5 Multi-Window Consensus & Envelope Verification Rejects 1-Window Alias ----------
+RunTest("T68_W62_5_SubSampleSync_MultiWindowConsensus_RejectsOneWindowAlias", () => {
+    const int sr = 48000;
+    const int len = sr * 18;
+    const double trueOffset = -5361.6; // -111.7 ms
+
+    // Case A: Unrelated tracks that happen to share one identical 1.5s intro burst shifted by +3.0s
+    // Must be REJECTED (IsSynced == false) because 1-window match cannot satisfy multi-window consensus.
+    float[] aOnly = new float[len];
+    float[] bOnly = new float[len];
+    Random r1 = new(1101);
+    Random r2 = new(2202);
+    for (int i = 0; i < len; i++) {
+        aOnly[i] = (float)((r1.NextDouble() * 2.0 - 1.0) * 0.25);
+        bOnly[i] = (float)((r2.NextDouble() * 2.0 - 1.0) * 0.25);
+    }
+    int burstStart = sr * 2;
+    int burstLen = (int)(sr * 1.2);
+    int fakeShift = sr * 3;
+    for (int i = 0; i < burstLen; i++) {
+        float s = (float)(0.5 * Math.Sin(2.0 * Math.PI * (310.0 + 90.0 * Math.Sin(i * 0.0005)) * i / sr) + (r1.NextDouble() * 2.0 - 1.0) * 0.2);
+        aOnly[burstStart + i] = s;
+        bOnly[burstStart + fakeShift + i] = s;
+    }
+    Cavern.Restoration.SubSampleSyncResult fakeRes = Cavern.Restoration.SubSampleSyncEngine.Align(
+        aOnly, bOnly, sr, maxMacroSearchSeconds: 15f, minConfidenceGate: 0.35f, windowCount: 12);
+    Assert(!fakeRes.IsSynced, $"Expected unrelated 1-window burst alias to be rejected, got synced=true off={fakeRes.BaseOffsetSamples:0.0} conf={fakeRes.Confidence:0.00} win={fakeRes.ValidWindowCount}/{fakeRes.TotalWindowCount}");
+
+    // Case B: True offset at -111.7 ms with heavy 4/4 periodic kick + distinct broadband envelope
+    float[] refSig = new float[len];
+    Random r3 = new(3303);
+    for (int i = 0; i < len; i++) {
+        double t = i / (double)sr;
+        double env = 0.20 + 0.70 * Math.Max(0.0, Math.Sin(2.0 * Math.PI * 0.13 * t + 0.4));
+        double beat = (i % (sr / 2)) / (double)sr;
+        double kick = beat < 0.07 ? Math.Exp(-beat * 50.0) * Math.Sin(2.0 * Math.PI * 65.0 * beat) : 0.0;
+        double body = env * (0.30 * Math.Sin(2.0 * Math.PI * (220.0 + 140.0 * Math.Sin(0.41 * t)) * t) + 0.18 * (r3.NextDouble() * 2.0 - 1.0));
+        refSig[i] = (float)Math.Clamp(0.45 * kick + body, -0.95, 0.95);
+    }
+    float[] atmSig = new float[len];
+    for (int i = 0; i < len; i++) {
+        double pos = i + trueOffset;
+        if (pos < 1 || pos >= len - 2) continue;
+        int idx = (int)Math.Floor(pos);
+        double frac = pos - idx;
+        atmSig[i] = (float)((refSig[idx] * (1.0 - frac) + refSig[idx + 1] * frac) * 0.85);
+    }
+    Cavern.Restoration.SubSampleSyncResult trueRes = Cavern.Restoration.SubSampleSyncEngine.Align(
+        atmSig, refSig, sr, maxMacroSearchSeconds: 15f, minConfidenceGate: 0.35f, windowCount: 12);
+    Assert(trueRes.IsSynced && Math.Abs(trueRes.BaseOffsetSamples - trueOffset) <= 1.5 && trueRes.ValidWindowCount >= 5,
+        $"Expected true lock at {trueOffset:0.0} with >=5 windows, got synced={trueRes.IsSynced} off={trueRes.BaseOffsetSamples:0.0} conf={trueRes.Confidence:0.00} win={trueRes.ValidWindowCount}/{trueRes.TotalWindowCount}");
+});
+
+// ---------- Test 69: W62.5 LGSR Clickless Zero-Silence Dry-to-WOLA Startup Priming ----------
+RunTest("T69_W62_5_Lgsr_ZeroSilenceDryToWolaStartup", () => {
+    const int sr = 48000;
+    const int block = 256;
+    Cavern.Restoration.LgsrSpectralFusionEngine engine = new(sr, 2);
+    engine.Reset();
+    engine.IsEnabled = true;
+    engine.FusionStrength = 0.85f;
+    float[] l = new float[block];
+    float[] r = new float[block];
+    float[][] bus = [l, r];
+    bool[] isLfe = [false, false];
+    float[] panRight = [-1f, 1f];
+    float[] refL = new float[block];
+    float[] refR = new float[block];
+    float minBlockRms = float.MaxValue;
+    float maxStep = 0f;
+    float prevL = 0f;
+    bool havePrev = false;
+
+    for (int b = 0; b < 16; b++) {
+        for (int i = 0; i < block; i++) {
+            int n = b * block + i;
+            float s = 0.45f * MathF.Sin(2f * MathF.PI * 440f * n / sr);
+            l[i] = s;
+            r[i] = s;
+            refL[i] = s;
+            refR[i] = s;
+        }
+        engine.ProcessPreHrtfBusInPlace(bus, isLfe, panRight, 2, block, refL, refR, 0.9f);
+        double sumSq = 0;
+        for (int i = 0; i < block; i++) {
+            Assert(float.IsFinite(l[i]) && float.IsFinite(r[i]), $"Non-finite LGSR startup sample at block={b}, i={i}");
+            sumSq += l[i] * l[i];
+            if (havePrev) {
+                float step = MathF.Abs(l[i] - prevL);
+                if (step > maxStep) maxStep = step;
+            }
+            prevL = l[i];
+            havePrev = true;
+        }
+        float rms = MathF.Sqrt((float)(sumSq / block));
+        if (rms < minBlockRms) minBlockRms = rms;
+    }
+    Assert(minBlockRms > 0.25f, $"W62.5 LGSR startup had silence dropout: minBlockRms={minBlockRms:0.0000}");
+    Assert(maxStep < 0.20f, $"W62.5 LGSR startup had audible click step={maxStep:0.0000}");
+});
+
+// ---------- Test 70: W62.5 HotSwap C0-Continuous Live-Edge Micro-Crossfade ----------
+RunTest("T70_W62_5_HotSwap_C0ContinuousLiveEdgeCrossfade", () => {
+    string wavPath = Path.Combine(Path.GetTempPath(), $"cavern_w62_5_xfade_{Guid.NewGuid():N}.wav");
+    try {
+        const int sr = 48000;
+        const int frames = sr * 2;
+        byte[] wav = new byte[44 + frames * 4];
+        Encoding.ASCII.GetBytes("RIFF").CopyTo(wav, 0);
+        BinaryPrimitives.WriteInt32LittleEndian(wav.AsSpan(4, 4), wav.Length - 8);
+        Encoding.ASCII.GetBytes("WAVEfmt ").CopyTo(wav, 8);
+        BinaryPrimitives.WriteInt32LittleEndian(wav.AsSpan(16, 4), 16);
+        BinaryPrimitives.WriteInt16LittleEndian(wav.AsSpan(20, 2), 1);
+        BinaryPrimitives.WriteInt16LittleEndian(wav.AsSpan(22, 2), 2);
+        BinaryPrimitives.WriteInt32LittleEndian(wav.AsSpan(24, 4), sr);
+        BinaryPrimitives.WriteInt32LittleEndian(wav.AsSpan(28, 4), sr * 4);
+        BinaryPrimitives.WriteInt16LittleEndian(wav.AsSpan(32, 2), 4);
+        BinaryPrimitives.WriteInt16LittleEndian(wav.AsSpan(34, 2), 16);
+        Encoding.ASCII.GetBytes("data").CopyTo(wav, 36);
+        BinaryPrimitives.WriteInt32LittleEndian(wav.AsSpan(40, 4), frames * 4);
+        for (int i = 0; i < frames; i++) {
+            short s = (short)(Math.Sin(2.0 * Math.PI * 440.0 * i / sr) * 14000.0);
+            BinaryPrimitives.WriteInt16LittleEndian(wav.AsSpan(44 + i * 4, 2), s);
+            BinaryPrimitives.WriteInt16LittleEndian(wav.AsSpan(44 + i * 4 + 2, 2), s);
+        }
+        File.WriteAllBytes(wavPath, wav);
+
+        using AudioFile afA = new(wavPath);
+        using AudioFile afB = new(wavPath);
+        using RealtimePlayerEngine engine = new();
+        engine.Load(afA.Tracks[0], new UpmixingSettings(false), new RenderingSettings());
+        engine.IsPlaying = true;
+        float[] blk = new float[512];
+        for (int b = 0; b < 8; b++) {
+            Assert(engine.RenderNextInterleavedBlock(blk, 256) == 256, "Pre-swap render failed");
+        }
+        float lastL = blk[510];
+        float lastR = blk[511];
+        engine.HotSwapTrackSeamless(
+            afB.Tracks[0], engine.CurrentSeconds, new UpmixingSettings(false), new RenderingSettings(),
+            useLiveCursor: true);
+        Assert(engine.RenderNextInterleavedBlock(blk, 256) == 256, "Post-swap render failed");
+        float jumpL = MathF.Abs(blk[0] - lastL);
+        float jumpR = MathF.Abs(blk[1] - lastR);
+        Assert(jumpL < 1e-4f && jumpR < 1e-4f,
+            $"W62.5 HotSwap broke C0 edge continuity: |dL|={jumpL:E3}, |dR|={jumpR:E3}");
+    } finally {
+        try { if (File.Exists(wavPath)) File.Delete(wavPath); } catch { }
+    }
+});
+
 if (!string.IsNullOrEmpty(testFilter) && passed == 0) {
     Console.WriteLine($"NO_CS_TESTS_MATCHED filter='{testFilter}'");
     return 0;
@@ -7831,8 +7982,8 @@ def _py_stage24_w62_sync_lgsr_library_contracts() -> None:
     for tok in ("SetSourceTrackSampleRate(", "TryReadRateMatchedReferenceLocked(", "EnsureFusionSampleRateLocked("):
         assert tok in stage_cs, f"W62.2 missing {tok} in LgsrStageProcessor.cs"
     rpe_cs = (REPO_ROOT / "CavernSamples" / "Reusable" / "Cavernize.Logic" / "Rendering" / "RealtimePlayerEngine.cs").read_text(encoding="utf-8")
-    assert "int crossfadeHoldFrames;" in rpe_cs and "ArmCrossfadeLocked(holdFrames)" in rpe_cs, (
-        "W62.2 missing clickless WOLA warmup crossfadeHoldFrames in RealtimePlayerEngine.cs"
+    assert "int crossfadeHoldFrames;" in rpe_cs and "StartupBlendSamples" in lgsr_cs, (
+        "W62.2/W62.5 missing clickless WOLA warmup crossfadeHoldFrames / StartupBlendSamples"
     )
 
     # W62.3: Library tab cold-start load, empty-cache auto-scan & ReqPermissions handler
@@ -7847,6 +7998,34 @@ def _py_stage24_w62_sync_lgsr_library_contracts() -> None:
     assert "if (loadCacheFromDisk && loadedSnap == null && librarySnapshot == null" in lib_cs, (
         "W62.3 missing empty-cache auto-scan in MainActivity.PlayerMusic.Library.cs"
     )
+
+
+def _py_stage25_w62_5_sync_lgsr_startup_variant_contracts() -> None:
+    # Bug #1 & #2: Multi-window consensus + broadband envelope verification + adaptive 20s->58s probe + variant guard
+    sync_cs = (REPO_ROOT / "Cavern" / "Restoration" / "SubSampleSyncEngine.cs").read_text(encoding="utf-8")
+    for tok in ("ComputeBroadbandEnvelopeCorrelation(", "minRequiredInliers", "candCoverage", "tightLagFrames"):
+        assert tok in sync_cs, f"W62.5 missing {tok} in SubSampleSyncEngine.cs"
+    twin_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Services" / "LosslessTwinDiscoveryService.cs").read_text(encoding="utf-8")
+    for tok in ("ExtendedAtmosProbeSeconds", "ExtendedSwapProbeSeconds", "rejected implausible multi-second"):
+        assert tok in twin_cs, f"W62.5 missing {tok} in LosslessTwinDiscoveryService.cs"
+    lib_svc_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Services" / "MediaLibraryService.cs").read_text(encoding="utf-8")
+    for tok in ("AreTrackVersionsCompatible(", "ExtractDistinctVersionQualifier("):
+        assert tok in lib_svc_cs, f"W62.5 missing {tok} in MediaLibraryService.cs"
+    nw_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.NeuralWorkflows.cs").read_text(encoding="utf-8")
+    assert "implausible multi-second low-confidence beat alias" in nw_cs, (
+        "W62.5 missing CacheCrossVariantAlignment plausibility guard in MainActivity.NeuralWorkflows.cs"
+    )
+
+    # Bug #3: Clickless LGSR dry->WOLA startup priming, C0-continuous live-edge crossfade, & 48ms AudioTrack cushion
+    lgsr_cs = (REPO_ROOT / "Cavern" / "Restoration" / "LgsrSpectralFusionEngine.cs").read_text(encoding="utf-8")
+    for tok in ("StartupBlendSamples", "startupBlendPos", "hopsSinceReset >= 2"):
+        assert tok in lgsr_cs, f"W62.5 missing {tok} in LgsrSpectralFusionEngine.cs"
+    stream_cs = (REPO_ROOT / "CavernSamples" / "Reusable" / "Cavernize.Logic" / "Rendering" / "RealtimePlayerEngine.Streaming.cs").read_text(encoding="utf-8")
+    for tok in ("edgeL = lastOutputRing", "MathF.Exp(-s * invTau)", "MathF.Cos(MathF.PI * t)"):
+        assert tok in stream_cs, f"W62.5 missing live-edge C0 crossfade token '{tok}' in RealtimePlayerEngine.Streaming.cs"
+    ao_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Audio" / "AndroidAudioOutput.cs").read_text(encoding="utf-8")
+    for tok in ("activeLegacyBufferFrames", "0.048", "0.036"):
+        assert tok in ao_cs, f"W62.5 missing {tok} in AndroidAudioOutput.cs"
 
 
 PYTHON_CHECKS = [
@@ -7876,6 +8055,7 @@ PYTHON_CHECKS = [
     ("PY_T22_W61_5_ZeroFbo120Hz_OffUiCleanup_ModalCap_XRunPause_Contracts", _py_stage22_w61_5_zero_fbo_120hz_offui_modal_xrun_contracts),
     ("PY_T23_W61_6_ZeroGcEac3_LgsrChunked_120HzUiGpu_Contracts", _py_stage23_w61_6_zero_gc_eac3_lgsr_120hz_contracts),
     ("PY_T24_W62_FlacAtmosSync_LgsrGlitch_LibraryStartup_Contracts", _py_stage24_w62_sync_lgsr_library_contracts),
+    ("PY_T25_W62_5_SyncAlias_LgsrStartup_CrossfadeC0_VariantGuard_Contracts", _py_stage25_w62_5_sync_lgsr_startup_variant_contracts),
 ]
 
 

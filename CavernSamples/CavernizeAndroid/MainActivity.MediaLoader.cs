@@ -546,7 +546,12 @@ public partial class MainActivity {
 
                 string targetResolvedPath = meta?.SourceMediaPath ?? targetPath;
                 bool sameSong = prevMetaSnap != null &&
-                    (string.Equals(prevTitle, meta?.Title, StringComparison.OrdinalIgnoreCase) || string.IsNullOrWhiteSpace(meta?.Title));
+                    (string.Equals(prevTitle, meta?.Title, StringComparison.OrdinalIgnoreCase) ||
+                     string.IsNullOrWhiteSpace(meta?.Title) ||
+                     string.Equals(
+                         ResolveCanonicalSongKey(prevTitle, prevPathSnap),
+                         ResolveCanonicalSongKey(meta?.Title, targetResolvedPath),
+                         StringComparison.OrdinalIgnoreCase));
 
                 // W62.1: Resolve exact sub-sample Atmos <-> Lossless master offset & ppm drift so swaps never jump or lose beat sync
                 double timelineOffsetSamples = 0.0;
@@ -706,7 +711,7 @@ public partial class MainActivity {
                     SyncPlaybackUi(playerEngine.IsPlaying, playerEngine.CurrentSeconds, playerEngine.TotalSeconds);
                     SyncNeuralReferenceOffsetForActiveTrack(readyTrack);
                     if (!(playerEngine?.NeuralStage?.HasPlayableSeparatedStems ?? false)) {
-                        TryAutoBindCachedNeuralStemsAsync(readyTrack, startupDelayMs: wasPlaying ? 350 : 0);
+                        TryAutoBindCachedNeuralStemsAsync(readyTrack, startupDelayMs: wasPlaying ? 1500 : 0);
                     }
                     StartLosslessTwinDiscoveryAsync(readyTrack, startupDelayMs: wasPlaying ? 4500 : 1200);
                     NotifyUiDomainChanged(

@@ -110,9 +110,11 @@ namespace Cavern.Restoration {
         float smoothAtmosEnergy = 1e-6f;
         float smoothFlacEnergy = 1e-6f;
         float smoothClipGuardGain = 1f;
+        const int StartupBlendSamples = 256; // 5.33 ms smooth dry->WOLA handoff once 2 priming hops finish
         int consecutiveFlacClipL;
         int consecutiveFlacClipR;
         int hopsSinceReset;
+        int startupBlendPos;
 
         int configuredChannels;
         int inFill;
@@ -208,6 +210,7 @@ namespace Cavern.Restoration {
         public void Reset() {
             inFill = 0;
             hopsSinceReset = 0;
+            startupBlendPos = 0;
             for (int c = 0; c < MaxBusChannels; c++) {
                 Array.Clear(prevIn[c], 0, HopSize);
                 Array.Clear(currIn[c], 0, HopSize);
@@ -278,13 +281,28 @@ namespace Cavern.Restoration {
 
             for (int s = 0; s < sampleCount; s++) {
                 int pos = inFill;
+                bool wolaPrimed = hopsSinceReset >= 2;
+                float wet = 0f;
+                if (wolaPrimed) {
+                    if (startupBlendPos < StartupBlendSamples) {
+                        startupBlendPos++;
+                        wet = 0.5f * (1f - MathF.Cos(MathF.PI * startupBlendPos / StartupBlendSamples));
+                    } else {
+                        wet = 1f;
+                    }
+                }
+
                 for (int c = 0; c < chCount; c++) {
                     if (isLfe != null && c < isLfe.Length && isLfe[c]) {
                         continue;
                     }
                     float x = busChannels[c][s];
                     currIn[c][pos] = x;
-                    busChannels[c][s] = readyOut[c][pos];
+                    if (wolaPrimed) {
+                        busChannels[c][s] = wet >= 1f
+                            ? readyOut[c][pos]
+                            : (x * (1f - wet) + readyOut[c][pos] * wet);
+                    }
                 }
                 currRefL[pos] = refLeft[s];
                 currRefR[pos] = refRight[s];

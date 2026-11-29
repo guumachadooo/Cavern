@@ -657,7 +657,9 @@ public sealed partial class RealtimePlayerEngine {
                             gainIn = 0f;
                             gainOut = 1f;
                         } else {
-                            float t = (step - crossfadeHoldFrames + 1f) / fadeSpan;
+                            float t = fadeSpan > 1
+                                ? (step - crossfadeHoldFrames) / (float)(fadeSpan - 1)
+                                : 1f;
                             gainIn = 0.5f * (1f - MathF.Cos(MathF.PI * t));
                             gainOut = 1f - gainIn;
                         }
@@ -772,18 +774,29 @@ public sealed partial class RealtimePlayerEngine {
         if (!hasRenderedAudio) {
             return;
         }
+        // W62.5: Live-edge C0-continuous micro-crossfade (~10 ms) instead of replaying 32 ms of past ring
+        // audio backward from t-32ms (which created both a hard sample jump at t and a 32 ms double-beat stutter).
+        int sr = OutputSampleRate >= 8000 ? OutputSampleRate : Listener.DefaultSampleRate;
+        int fadeFrames = Math.Clamp((int)Math.Round(sr * 0.010), 256, crossfadeFrames);
         int clampedHold = Math.Clamp(holdOutFrames, 0, Math.Max(0, crossfadeFrames - 256));
-        for (int s = 0; s < crossfadeFrames; s++) {
-            int ringIdx = lastOutputRingWrite - crossfadeFrames + s;
-            if (ringIdx < 0) {
-                ringIdx += crossfadeFrames;
-            }
-            fadeOutSnapshot[s * 2] = lastOutputRing[ringIdx * 2];
-            fadeOutSnapshot[s * 2 + 1] = lastOutputRing[ringIdx * 2 + 1];
+        int totalFrames = Math.Min(crossfadeFrames, clampedHold + fadeFrames);
+
+        int lastIdx = lastOutputRingWrite - 1;
+        if (lastIdx < 0) {
+            lastIdx += crossfadeFrames;
+        }
+        float edgeL = lastOutputRing[lastIdx * 2];
+        float edgeR = lastOutputRing[lastIdx * 2 + 1];
+        float invTau = 1f / MathF.Max(24f, fadeFrames * 0.22f);
+
+        for (int s = 0; s < totalFrames; s++) {
+            float env = MathF.Exp(-s * invTau);
+            fadeOutSnapshot[s * 2] = edgeL * env;
+            fadeOutSnapshot[s * 2 + 1] = edgeR * env;
         }
         crossfadeHoldFrames = clampedHold;
-        crossfadeTotal = crossfadeFrames;
-        crossfadeRemaining = crossfadeFrames;
+        crossfadeTotal = totalFrames;
+        crossfadeRemaining = totalFrames;
     }
 
     static bool MatchesSeparatedTrack(NeuralSeparatedTrack sep, CavernizeTrack track) {

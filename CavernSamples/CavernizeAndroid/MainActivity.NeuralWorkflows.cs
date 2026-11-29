@@ -71,11 +71,22 @@ public partial class MainActivity {
     }
 
     void CacheCrossVariantAlignment(string canonKey, double offsetSamples, double driftPpm, int sampleRate, float confidence) {
-        if (string.IsNullOrEmpty(canonKey)) {
+        if (string.IsNullOrEmpty(canonKey) || !double.IsFinite(offsetSamples) || !double.IsFinite(driftPpm)) {
             return;
         }
         int safeSr = sampleRate >= 8000 ? sampleRate : 48000;
+        // W62.5: Never poison session cross-variant cache with an implausible multi-second low-confidence beat alias
+        if (Math.Abs(offsetSamples) > safeSr * 2.5 && confidence < 0.65f) {
+            return;
+        }
         lock (crossVariantOffsetLock) {
+            if (crossVariantOffsetByCanonicalSong.TryGetValue(canonKey, out var existing) &&
+                Math.Abs(existing.OffsetSamples) <= safeSr * 1.5 &&
+                existing.Confidence >= 0.55f &&
+                Math.Abs(offsetSamples) > safeSr * 2.0 &&
+                confidence < existing.Confidence + 0.10f) {
+                return;
+            }
             crossVariantOffsetByCanonicalSong[canonKey] = (offsetSamples, driftPpm, safeSr, confidence);
         }
     }
@@ -202,10 +213,13 @@ public partial class MainActivity {
         playerEngine.LgsrStage.SetActiveTrackLosslessStatus(alreadyLossless);
 
         // Detach stale lossless twin immediately while discovering the twin for the new track
+        // W62.5: Only acquire renderLock for BindLosslessReference(null) when a twin/LGSR was actually bound
         lastLgsrSyncedPath = "";
         Cavernize.Logic.Spatial.UniversalLosslessTwinProvider previous = activeLosslessTwin;
         activeLosslessTwin = null;
-        playerEngine.BindLosslessReference(null);
+        if (previous != null || playerEngine.LgsrStage.IsActivelyRestoring) {
+            playerEngine.BindLosslessReference(null);
+        }
         previous?.Dispose();
 
         playerEngine.ApplyLgsrConfig(lgsrCfg);

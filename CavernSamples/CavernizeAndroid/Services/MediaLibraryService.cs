@@ -719,6 +719,52 @@ public static partial class MediaLibraryService {
         return NormalizeAlnum(s);
     }
 
+    static string ExtractDistinctVersionQualifier(string title) {
+        if (string.IsNullOrWhiteSpace(title)) return "";
+        StringBuilder sb = new();
+        int idx = 0;
+        while (idx < title.Length) {
+            int open = title.IndexOf('(', idx);
+            if (open < 0) break;
+            int close = title.IndexOf(')', open + 1);
+            if (close < 0) break;
+            string inner = title.Substring(open + 1, close - open - 1);
+            string stripped = EditionAudioSuffixRegex().Replace($"({inner})", " ");
+            string norm = NormalizeAlnum(stripped);
+            if (!string.IsNullOrEmpty(norm) &&
+                norm is not ("explicit" or "clean" or "album version" or "single version" or "remaster" or "remastered")) {
+                if (sb.Length > 0) sb.Append(' ');
+                sb.Append(norm);
+            }
+            idx = close + 1;
+        }
+        return sb.ToString();
+    }
+
+    /// <summary>
+    /// Verifies that two candidate items represent the same recording/edit before merging or switching variants
+    /// (prevents e.g. Track 22 "(feat. More Lana Del Rey)" 230s from matching Track 04 "(feat. Lana Del Rey)" 256s).
+    /// </summary>
+    internal static bool AreTrackVersionsCompatible(LibraryTrackItem a, LibraryTrackItem b) {
+        if (a == null || b == null) return true;
+        if (a.TrackNumber > 0 && b.TrackNumber > 0 && a.TrackNumber != b.TrackNumber) {
+            return false;
+        }
+        if (a.DiscNumber > 0 && b.DiscNumber > 0 && a.DiscNumber != b.DiscNumber) {
+            return false;
+        }
+        if (a.DurationMs > 0 && b.DurationMs > 0 && Math.Abs(a.DurationMs - b.DurationMs) > 8000) {
+            return false;
+        }
+        string qA = ExtractDistinctVersionQualifier(a.Title);
+        string qB = ExtractDistinctVersionQualifier(b.Title);
+        if (!string.IsNullOrEmpty(qA) && !string.IsNullOrEmpty(qB) &&
+            !string.Equals(qA, qB, StringComparison.OrdinalIgnoreCase)) {
+            return false;
+        }
+        return true;
+    }
+
     public static string GetVariantShortLabel(LibraryTrackItem item) {
         if (item == null) return "";
         if (item.IsSpatial) {
@@ -805,9 +851,7 @@ public static partial class MediaLibraryService {
                 for (int i = 0; i < candidates.Count; i++) {
                     var cand = candidates[i];
                     LibraryTrackItem p = cand.Group.Primary;
-                    bool trackCompatible = item.TrackNumber <= 0 || p.TrackNumber <= 0 || item.TrackNumber == p.TrackNumber;
-                    bool discCompatible = item.DiscNumber <= 0 || p.DiscNumber <= 0 || item.DiscNumber == p.DiscNumber;
-                    if (!trackCompatible || !discCompatible) continue;
+                    if (!AreTrackVersionsCompatible(item, p)) continue;
 
                     if (string.Equals(itemKey, cand.Key, StringComparison.OrdinalIgnoreCase)) {
                         targetGroup = cand.Group;
@@ -930,9 +974,17 @@ public static partial class MediaLibraryService {
         if (isCurrentStem) return current != null ? [current] : [];
 
         string targetFolder = current?.FolderPath ?? (!IsUriString(filePath) ? IOPath.GetDirectoryName(filePath) : "");
+        string fallbackQualifier = current == null ? ExtractDistinctVersionQualifier(title) : "";
         List<LibraryTrackItem> matches = snap.Tracks.Where(t => {
             if (StemFragmentRegex().IsMatch(GetTrackStemName(t))) return false;
             if (CanonicalTrackBaseTitle(t.Title) != targetTitle) return false;
+            if (current != null && !AreTrackVersionsCompatible(current, t)) return false;
+            if (current == null && !string.IsNullOrEmpty(fallbackQualifier)) {
+                string candQ = ExtractDistinctVersionQualifier(t.Title);
+                if (!string.IsNullOrEmpty(candQ) && !string.Equals(fallbackQualifier, candQ, StringComparison.OrdinalIgnoreCase)) {
+                    return false;
+                }
+            }
 
             string tAlbum = CanonicalAlbumBase(t.Album);
             string tArtist = NormalizeAlnum(t.EffectiveAlbumArtist);

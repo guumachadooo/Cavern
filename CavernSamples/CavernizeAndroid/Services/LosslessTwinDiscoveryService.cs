@@ -30,7 +30,8 @@ public static partial class LosslessTwinDiscoveryService {
     [GeneratedRegex(@"(?<![a-z0-9])(?:dolby[\s._-]*atmos|atmos|lossless|hi[\s._-]*res|flac|e[\s._-]*ac[\s._-]*3|eac3|24[\s._-]*bit|16[\s._-]*bit|96[\s._-]*khz|48[\s._-]*khz|44\.?1[\s._-]*khz|192[\s._-]*khz)(?![a-z0-9])", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
     private static partial Regex NormalizeStripTokenRegex();
 
-    const double AtmosProbeSeconds = 18.0;
+    const double AtmosProbeSeconds = 20.0;
+    const double ExtendedAtmosProbeSeconds = 58.0;
     const int MaxDecodedTwinFrames = 48000 * 60 * 18; // Cap at ~18 min stereo (~414 MB float32 upper guard; typical song ~50 MB)
 
     /// <summary>
@@ -142,14 +143,16 @@ public static partial class LosslessTwinDiscoveryService {
 
             int targetSr = activeTrack != null && activeTrack.SampleRate >= 8000 ? activeTrack.SampleRate : 48000;
 
-            // Decode a lightweight 24 s mono probe from the active lossy Atmos bitstream without touching live playback.
-            // Prefer activeTrack.Path / RawBitstreamPath first so Cavern native reader achieves 0.000-sample priming parity.
+            // Decode a lightweight 20 s mono probe first; if repetitive intro prevents high-consensus lock
+            // (e.g. 1-bar loop intros like Lavender Haze / Maroon), expand lazily to 58 s without weakening thresholds.
             float[] atmosProbe = DecodeActiveTrackMonoProbe(effectiveCtx, activeTrack, activeMediaPath, targetSr, AtmosProbeSeconds, safeFfmpeg, ct);
             if (atmosProbe == null || atmosProbe.Length < SubSampleSyncEngine.GccFftSize) {
                 AppLogger.Warn($"W09 LGSR: unable to extract mono sync probe for '{IOPath.GetFileName(activeMediaPath ?? "")}'.");
                 provider.SetState(LosslessTwinVerificationState.BypassedLowConfidence);
                 return provider;
             }
+            float[] extendedAtmosProbe = null;
+            bool triedExtendedProbe = false;
 
             for (int i = 0; i < candidates.Count; i++) {
                 ct.ThrowIfCancellationRequested();
@@ -191,12 +194,59 @@ public static partial class LosslessTwinDiscoveryService {
                     losslessSampleRate: twinSr,
                     minConfidenceGate: safeCfg.MinSyncConfidence);
 
+                // W62.5: Adaptive two-pass probe expansion when intro periodicity yields low consensus or suspicious >2s shift
+                bool needsExtendedPass = !synced ||
+                    provider.SyncResult.ValidWindowCount < 4 ||
+                    provider.SyncResult.Confidence < MathF.Max(safeCfg.MinSyncConfidence + 0.15f, 0.55f) ||
+                    Math.Abs(provider.SyncResult.BaseOffsetSamples) > targetSr * 2.0;
+                if (needsExtendedPass && twinL.Length > (int)(twinSr * (AtmosProbeSeconds + 4.0))) {
+                    if (!triedExtendedProbe) {
+                        triedExtendedProbe = true;
+                        ct.ThrowIfCancellationRequested();
+                        extendedAtmosProbe = DecodeActiveTrackMonoProbe(
+                            effectiveCtx, activeTrack, activeMediaPath, targetSr, ExtendedAtmosProbeSeconds, safeFfmpeg, ct);
+                    }
+                    if (extendedAtmosProbe != null && extendedAtmosProbe.Length > atmosProbe.Length + targetSr * 4) {
+                        UniversalLosslessTwinProvider extProvider = new();
+                        bool extSynced = extProvider.InitializeAndSync(
+                            meta,
+                            extendedAtmosProbe,
+                            atmosProbeStartSample: 0L,
+                            atmosSampleRate: targetSr,
+                            losslessLeft: twinL,
+                            losslessRight: twinR,
+                            losslessSampleRate: twinSr,
+                            minConfidenceGate: safeCfg.MinSyncConfidence);
+                        if (extSynced &&
+                            (!synced ||
+                             extProvider.SyncResult.ValidWindowCount > provider.SyncResult.ValidWindowCount ||
+                             extProvider.SyncResult.Confidence > provider.SyncResult.Confidence + 0.03f ||
+                             Math.Abs(provider.SyncResult.BaseOffsetSamples) > targetSr * 2.0)) {
+                            provider.Dispose();
+                            provider = extProvider;
+                            synced = true;
+                        } else {
+                            extProvider.Dispose();
+                        }
+                    }
+                }
+
+                if (synced &&
+                    Math.Abs(provider.SyncResult.BaseOffsetSamples) > targetSr * 2.5 &&
+                    (provider.SyncResult.ValidWindowCount < 5 || provider.SyncResult.Confidence < 0.65f)) {
+                    AppLogger.Warn(
+                        $"W62.5 LGSR rejected implausible multi-second twin '{meta.FileName}': " +
+                        $"offset={provider.SyncResult.BaseOffsetSamples * 1000.0 / targetSr:0.0} ms, " +
+                        $"conf={provider.SyncResult.Confidence:0.00}, win={provider.SyncResult.ValidWindowCount}/{provider.SyncResult.TotalWindowCount}.");
+                    synced = false;
+                }
+
                 if (synced) {
                     SubSampleSyncResult sr = provider.SyncResult;
                     AppLogger.Info(
                         $"W09 LGSR synced '{meta.FileName}' ({meta.FormatSummary}): " +
                         $"offset={sr.BaseOffsetSamples:0.00} samp ({sr.BaseOffsetSamples * 1000.0 / targetSr:0.00} ms), " +
-                        $"drift={sr.DriftPpm:+0.00;-0.00;0.00} ppm, conf={sr.Confidence:0.00}.");
+                        $"drift={sr.DriftPpm:+0.00;-0.00;0.00} ppm, conf={sr.Confidence:0.00}, win={sr.ValidWindowCount}/{sr.TotalWindowCount}.");
                     return provider;
                 }
             }
@@ -232,7 +282,8 @@ public static partial class LosslessTwinDiscoveryService {
             ct.ThrowIfCancellationRequested();
             Context effectiveCtx = ctx ?? Android.App.Application.Context;
             string safeFfmpeg = ResolveSafeFfmpegPath(effectiveCtx, ffmpegPath);
-            const double SwapProbeSeconds = 16.0;
+            const double SwapProbeSeconds = 20.0;
+            const double ExtendedSwapProbeSeconds = 56.0;
 
             float[] atmosProbe = DecodeActiveTrackMonoProbe(
                 effectiveCtx, atmosTrack, atmosMediaPath, syncSampleRate, SwapProbeSeconds, safeFfmpeg, ct);
@@ -252,8 +303,48 @@ public static partial class LosslessTwinDiscoveryService {
                 losslessProbe,
                 syncSampleRate,
                 SubSampleSyncEngine.DefaultMaxMacroSearchSeconds,
-                minConfidenceGate: 0.30f);
-            if (!res.IsSynced) {
+                minConfidenceGate: 0.35f);
+
+            // W62.5: If intro periodicity yields low consensus or suspicious >2s shift, expand to 56s before accepting
+            bool needExtended = !res.IsSynced ||
+                res.ValidWindowCount < 4 ||
+                res.Confidence < 0.55f ||
+                Math.Abs(res.BaseOffsetSamples) > syncSampleRate * 2.0;
+            if (needExtended) {
+                ct.ThrowIfCancellationRequested();
+                float[] extAtmos = DecodeActiveTrackMonoProbe(
+                    effectiveCtx, atmosTrack, atmosMediaPath, syncSampleRate, ExtendedSwapProbeSeconds, safeFfmpeg, ct);
+                ct.ThrowIfCancellationRequested();
+                float[] extLossless = DecodeActiveTrackMonoProbe(
+                    effectiveCtx, losslessTrack, losslessMediaPath, syncSampleRate, ExtendedSwapProbeSeconds, safeFfmpeg, ct);
+                if (extAtmos != null && extLossless != null &&
+                    extAtmos.Length > atmosProbe.Length + syncSampleRate * 4 &&
+                    extLossless.Length > losslessProbe.Length + syncSampleRate * 4) {
+                    SubSampleSyncResult extRes = SubSampleSyncEngine.Align(
+                        extAtmos,
+                        extLossless,
+                        syncSampleRate,
+                        SubSampleSyncEngine.DefaultMaxMacroSearchSeconds,
+                        minConfidenceGate: 0.35f);
+                    if (extRes.IsSynced &&
+                        (!res.IsSynced ||
+                         extRes.ValidWindowCount > res.ValidWindowCount ||
+                         extRes.Confidence > res.Confidence + 0.03f ||
+                         Math.Abs(res.BaseOffsetSamples) > syncSampleRate * 2.0)) {
+                        res = extRes;
+                    }
+                }
+            }
+
+            int minWindows = res.TotalWindowCount >= 5 ? 3 : (res.TotalWindowCount >= 3 ? 2 : 1);
+            if (!res.IsSynced || res.ValidWindowCount < minWindows) {
+                return false;
+            }
+            if (Math.Abs(res.BaseOffsetSamples) > syncSampleRate * 2.5 &&
+                (res.ValidWindowCount < 5 || res.Confidence < 0.65f)) {
+                AppLogger.Warn(
+                    $"W62.5 TryComputeCrossVariantSync rejected implausible multi-second offset " +
+                    $"{res.BaseOffsetSamples * 1000.0 / syncSampleRate:0.0} ms (conf={res.Confidence:0.00}, win={res.ValidWindowCount}/{res.TotalWindowCount}).");
                 return false;
             }
             syncResult = res;

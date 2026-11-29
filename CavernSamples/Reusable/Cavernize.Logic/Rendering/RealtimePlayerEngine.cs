@@ -910,9 +910,11 @@ public sealed partial class RealtimePlayerEngine : IDisposable {
             lgsrStage.BindLosslessReference(provider);
             sceneHub.BindLosslessReference(provider);
             bool nowActive = lgsrStage.IsActivelyRestoring && !lgsrBypassed;
-            if (wasActive != nowActive && IsPlaying && hasRenderedAudio) {
-                int holdFrames = nowActive ? lgsrStage.ActiveLatencySamples : 0;
-                ArmCrossfadeLocked(holdFrames);
+            if (!wasActive && nowActive) {
+                // W62.5: LgsrSpectralFusionEngine self-primes dry->WOLA with zero silence/dropout; no playback stutter needed.
+                lgsrStage.Reset();
+            } else if (wasActive && !nowActive && IsPlaying && hasRenderedAudio) {
+                ArmCrossfadeLocked();
             }
             sceneHub.NeuralDiagnostics = neuralStemStage.BuildDiagnosticsSnapshot();
             sceneHub.LgsrDiagnostics = lgsrStage.BuildDiagnosticsSnapshot();
@@ -965,14 +967,13 @@ public sealed partial class RealtimePlayerEngine : IDisposable {
         set {
             lock (renderLock) {
                 if (lgsrBypassed != value) {
+                    bool wasActive = lgsrStage.IsActivelyRestoring && !lgsrBypassed;
                     lgsrBypassed = value;
                     sceneHub.LgsrBypassed = value;
                     if (!value) {
                         lgsrStage.Reset();
-                    }
-                    if (IsPlaying && hasRenderedAudio) {
-                        int holdFrames = (!value && lgsrStage.IsActivelyRestoring) ? lgsrStage.ActiveLatencySamples : 0;
-                        ArmCrossfadeLocked(holdFrames);
+                    } else if (wasActive && IsPlaying && hasRenderedAudio) {
+                        ArmCrossfadeLocked();
                     }
                 }
             }
@@ -1174,10 +1175,8 @@ public sealed partial class RealtimePlayerEngine : IDisposable {
             bool nowActive = lgsrStage.IsActivelyRestoring && !lgsrBypassed;
             if (!wasActive && nowActive) {
                 lgsrStage.Reset();
-            }
-            if (wasActive != nowActive && IsPlaying && hasRenderedAudio) {
-                int holdFrames = nowActive ? lgsrStage.ActiveLatencySamples : 0;
-                ArmCrossfadeLocked(holdFrames);
+            } else if (wasActive && !nowActive && IsPlaying && hasRenderedAudio) {
+                ArmCrossfadeLocked();
             }
             sceneHub.LgsrDiagnostics = lgsrStage.BuildDiagnosticsSnapshot();
         }
