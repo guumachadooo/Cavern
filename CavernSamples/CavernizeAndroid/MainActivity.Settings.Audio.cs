@@ -506,6 +506,7 @@ public partial class MainActivity {
 
     int lastLoudnessMeterHash;
     bool hasLoudnessMeterHash;
+    long lastLoudnessRecordedMs;
 
     void RefreshLiveLoudnessMeterUi() {
         if (uiDestroyed || store == null) {
@@ -525,6 +526,20 @@ public partial class MainActivity {
         }
         hasLoudnessMeterHash = true;
         lastLoudnessMeterHash = curHash;
+        if (DiagnosticFlightRecorderService.IsRecording) {
+            long nowMs = SystemClock.ElapsedRealtime();
+            if (nowMs - lastLoudnessRecordedMs >= 1000L) {
+                lastLoudnessRecordedMs = nowMs;
+                string mVal = float.IsNaN(diag.MomentaryLufs) ? "nan" : $"{diag.MomentaryLufs:0.0}";
+                string sVal = float.IsNaN(diag.ShortTermLufs) ? "nan" : $"{diag.ShortTermLufs:0.0}";
+                string iVal = float.IsNaN(diag.IntegratedLufs) ? "nan" : $"{diag.IntegratedLufs:0.0}";
+                string dnVal = float.IsNaN(diag.DialnormLufs) ? "none" : $"{diag.DialnormLufs:0.0}";
+                DiagnosticFlightRecorderService.RecordEvent(
+                    "loudness",
+                    "DSP",
+                    $"M={mVal} S={sVal} I={iVal} TP={diag.TruePeakDbtp:0.0} GR={diag.LimiterGainReductionDb:0.0} DN={dnVal} normMode={store.LoudnessNormModeIndex}");
+            }
+        }
 
         if (loudnessMeterText != null) {
             bool hasSignal = !float.IsNaN(diag.MomentaryLufs) || !float.IsNaN(diag.IntegratedLufs);

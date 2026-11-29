@@ -550,6 +550,28 @@ public static partial class LiveDiagnosticBridgeService {
                     }
                     return (true, JsonSerializer.Serialize(new { count = results.Count, results }, new JsonSerializerOptions { WriteIndented = true }));
                 }
+                case BridgeCommandOpcode.RecordingsList: {
+                    List<FlightRecordingManifest> list = await Task.Run(() => DiagnosticFlightRecorderService.ListRecordings(context), ct).ConfigureAwait(false);
+                    FlightRecorderLiveStatus live = DiagnosticFlightRecorderService.GetLiveStatus();
+                    return (true, JsonSerializer.Serialize(new {
+                        count = list.Count,
+                        live = new {
+                            state = live.State.ToString(),
+                            activeRecordingId = live.ActiveRecordingId,
+                            elapsedSeconds = live.ElapsedSeconds,
+                            eventCount = live.EventCount,
+                            bookmarkCount = live.BookmarkCount,
+                            jankCount = live.JankCount,
+                            glitchCount = live.GlitchCount,
+                            errorCount = live.ErrorCount,
+                            estimatedBytes = live.EstimatedBytes
+                        },
+                        recordings = list
+                    }, new JsonSerializerOptions { WriteIndented = true }));
+                }
+                case BridgeCommandOpcode.RecordingGet: {
+                    return await ExecuteRecordingGetAsync(context, store, argsEl, ct).ConfigureAwait(false);
+                }
                 default:
                     return (false, $"Command '{cmd}' is not implemented.");
             }
@@ -917,6 +939,202 @@ public static partial class LiveDiagnosticBridgeService {
             exitReasons = AndroidRuntimeTelemetry.ReadHistoricalExitReasons(context, 3),
             utc = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture)
         }, new JsonSerializerOptions { WriteIndented = true });
+    }
+
+    static async Task<(bool ok, string output)> ExecuteRecordingGetAsync(
+        Context context,
+        AppSettingsStore store,
+        JsonElement argsEl,
+        CancellationToken ct) {
+        string reqId = GetArgString(argsEl, "id", "").Trim();
+        string reqName = GetArgString(argsEl, "name", "").Trim();
+        bool includeSummary = GetArgBool(argsEl, "includeSummary", true);
+        string includeFile = GetArgString(argsEl, "includeFile", "").Trim();
+        bool uploadAudioBlob = GetArgBool(argsEl, "uploadAudioBlob", false);
+        bool includeInputAudio = GetArgBool(argsEl, "includeInputAudio", false);
+        int maxChars = GetArgInt(argsEl, "maxChars", 48_000, 200, 90_000);
+
+        List<FlightRecordingManifest> all = await Task.Run(() => DiagnosticFlightRecorderService.ListRecordings(context), ct).ConfigureAwait(false);
+        if (all.Count == 0) {
+            return (false, "No saved bug recordings found on device.");
+        }
+
+        FlightRecordingManifest target = null;
+        if (!string.IsNullOrEmpty(reqId) && !string.Equals(reqId, "latest", StringComparison.OrdinalIgnoreCase)) {
+            target = all.FirstOrDefault(r => string.Equals(r.Id, reqId, StringComparison.OrdinalIgnoreCase));
+        }
+        if (target == null && !string.IsNullOrEmpty(reqName)) {
+            target = all.FirstOrDefault(r => !string.IsNullOrEmpty(r.Name) && r.Name.Contains(reqName, StringComparison.OrdinalIgnoreCase));
+        }
+        if (target == null && !string.IsNullOrEmpty(reqId) && !string.Equals(reqId, "latest", StringComparison.OrdinalIgnoreCase)) {
+            // Also allow fuzzy match on name when caller passes a descriptive name in `id`
+            target = all.FirstOrDefault(r => !string.IsNullOrEmpty(r.Name) && r.Name.Contains(reqId, StringComparison.OrdinalIgnoreCase));
+        }
+        if (target == null && (string.IsNullOrEmpty(reqId) || string.Equals(reqId, "latest", StringComparison.OrdinalIgnoreCase)) && string.IsNullOrEmpty(reqName)) {
+            target = all[0];
+        }
+        if (target == null) {
+            return (false, $"Bug recording not found for id='{reqId}' name='{reqName}'. Call 'recordings_list' to list saved recordings.");
+        }
+
+        string summaryText = "";
+        if (includeSummary) {
+            summaryText = await Task.Run(
+                () => DiagnosticFlightRecorderService.BuildRecordingSummaryText(target.Id, maxChars, context),
+                ct).ConfigureAwait(false);
+        }
+
+        string fileContent = null;
+        string fileError = null;
+        if (!string.IsNullOrEmpty(includeFile)) {
+            if (!DiagnosticFlightRecorderService.TryGetBundleFilePath(target.Id, includeFile, out string safePath, context)) {
+                fileError = $"Requested file '{includeFile}' not found or outside confined bundle.";
+            } else {
+                string ext = Path.GetExtension(safePath).ToLowerInvariant();
+                if (ext is ".wav" or ".flac" or ".zip") {
+                    fileError = $"File '{includeFile}' is binary; pass uploadAudioBlob=true to fetch audio via Cloudflare /v1/blob/*.";
+                } else {
+                    fileContent = await Task.Run(() => {
+                        string txt = File.ReadAllText(safePath);
+                        if (txt.Length > maxChars) {
+                            txt = txt[^maxChars..];
+                        }
+                        return DiagnosticRecorderSecurity.SanitizeText(txt);
+                    }, ct).ConfigureAwait(false);
+                }
+            }
+        }
+
+        object audioBlobResult = null;
+        object inputAudioBlobResult = null;
+        if (uploadAudioBlob) {
+            if (!string.IsNullOrEmpty(target.AudioOutputFile) &&
+                DiagnosticFlightRecorderService.TryGetBundleFilePath(target.Id, target.AudioOutputFile, out string outAudioPath, context)) {
+                audioBlobResult = await UploadBinaryFileToCloudflareBlobAsync(store, target.Id, target.AudioOutputFile, outAudioPath, ct).ConfigureAwait(false);
+            }
+            if (includeInputAudio &&
+                !string.IsNullOrEmpty(target.AudioInputFile) &&
+                DiagnosticFlightRecorderService.TryGetBundleFilePath(target.Id, target.AudioInputFile, out string inAudioPath, context)) {
+                inputAudioBlobResult = await UploadBinaryFileToCloudflareBlobAsync(store, target.Id, target.AudioInputFile, inAudioPath, ct).ConfigureAwait(false);
+            }
+        }
+
+        return (true, JsonSerializer.Serialize(new {
+            manifest = target,
+            summary = includeSummary ? summaryText : null,
+            requestedFile = string.IsNullOrEmpty(includeFile) ? null : includeFile,
+            fileContent,
+            fileError,
+            audioBlob = audioBlobResult,
+            inputAudioBlob = inputAudioBlobResult
+        }, new JsonSerializerOptions { WriteIndented = true }));
+    }
+
+    static async Task<object> UploadBinaryFileToCloudflareBlobAsync(
+        AppSettingsStore store,
+        string recordingId,
+        string fileName,
+        string fullPath,
+        CancellationToken ct) {
+        try {
+            if (store == null || !TryNormalizeRelayUrl(store.LiveRelayUrl, out string relayUrl)) {
+                return new { ok = false, fileName, error = "Cloudflare relay URL not configured." };
+            }
+            string pairSecret = GetPairSecretHexForInternalAuth(store);
+            if (string.IsNullOrWhiteSpace(pairSecret)) {
+                return new { ok = false, fileName, error = "Live Bridge pairing secret not configured." };
+            }
+            FileInfo fi = new(fullPath);
+            if (!fi.Exists || fi.Length <= 0) {
+                return new { ok = false, fileName, error = "Audio file is empty or missing." };
+            }
+
+            const int RawChunkBytes = 320 * 1024; // ~437 KB base64 per chunk (<1 MB Worker body cap; <=64 chunks = ~20.4 MB)
+            const int MaxBlobChunks = 64;
+            int totalChunks = (int)((fi.Length + RawChunkBytes - 1) / RawChunkBytes);
+            if (totalChunks < 1 || totalChunks > MaxBlobChunks) {
+                return new {
+                    ok = false,
+                    fileName,
+                    bytes = fi.Length,
+                    error = $"Audio file ({fi.Length / (1024 * 1024.0):0.0} MB) exceeds Cloudflare 64-chunk blob limit (~20 MB)."
+                };
+            }
+
+            string devHash = ComputeDeviceHash(pairSecret);
+            string agentKey = ComputeAgentKey(pairSecret);
+            string randHex = Convert.ToHexString(RandomNumberGenerator.GetBytes(6)).ToLowerInvariant();
+            string blobId = $"fr_{DateTimeOffset.UtcNow.ToUnixTimeSeconds()}_{randHex}";
+
+            byte[] buf = new byte[RawChunkBytes];
+            using IncrementalHash rawHasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            using IncrementalHash b64Hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            using FileStream fs = new(fullPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+
+            for (int idx = 0; idx < totalChunks; idx++) {
+                int toRead = (int)Math.Min(RawChunkBytes, fi.Length - fs.Position);
+                int readTotal = 0;
+                while (readTotal < toRead) {
+                    int n = await fs.ReadAsync(buf.AsMemory(readTotal, toRead - readTotal), ct).ConfigureAwait(false);
+                    if (n <= 0) {
+                        break;
+                    }
+                    readTotal += n;
+                }
+                rawHasher.AppendData(buf, 0, readTotal);
+                string b64 = Convert.ToBase64String(buf, 0, readTotal);
+                byte[] b64Utf8 = System.Text.Encoding.ASCII.GetBytes(b64);
+                b64Hasher.AppendData(b64Utf8);
+
+                string chunkJson = JsonSerializer.Serialize(new { blobId, index = idx, data = b64 });
+                using HttpRequestMessage req = new(HttpMethod.Post, $"{relayUrl}/v1/blob/chunk");
+                req.Headers.Add("X-Device-Hash", devHash);
+                req.Headers.Add("X-Agent-Key", agentKey);
+                req.Content = new StringContent(chunkJson, System.Text.Encoding.UTF8, "application/json");
+                using HttpResponseMessage resp = await http.SendAsync(req, ct).ConfigureAwait(false);
+                if (!resp.IsSuccessStatusCode) {
+                    string errBody = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+                    return new { ok = false, fileName, error = $"Blob chunk {idx} HTTP {(int)resp.StatusCode}: {Truncate(errBody, 240)}" };
+                }
+            }
+
+            string sha256Raw = Convert.ToHexString(rawHasher.GetHashAndReset()).ToLowerInvariant();
+            string sha256B64 = Convert.ToHexString(b64Hasher.GetHashAndReset()).ToLowerInvariant();
+            string commitJson = JsonSerializer.Serialize(new {
+                blobId,
+                totalChunks,
+                sha256 = sha256B64,
+                bytes = fi.Length,
+                meta = new {
+                    kind = "flight_recording_audio",
+                    encoding = "base64",
+                    recordingId,
+                    fileName,
+                    sha256Raw
+                }
+            });
+            using HttpRequestMessage commitReq = new(HttpMethod.Post, $"{relayUrl}/v1/blob/commit");
+            commitReq.Headers.Add("X-Device-Hash", devHash);
+            commitReq.Headers.Add("X-Agent-Key", agentKey);
+            commitReq.Content = new StringContent(commitJson, System.Text.Encoding.UTF8, "application/json");
+            using HttpResponseMessage commitResp = await http.SendAsync(commitReq, ct).ConfigureAwait(false);
+            if (!commitResp.IsSuccessStatusCode) {
+                string errBody = await commitResp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+                return new { ok = false, fileName, error = $"Blob commit HTTP {(int)commitResp.StatusCode}: {Truncate(errBody, 240)}" };
+            }
+
+            return new {
+                ok = true,
+                blobId,
+                fileName,
+                totalChunks,
+                bytes = fi.Length,
+                sha256Raw,
+                encoding = "base64"
+            };
+        } catch (Exception ex) {
+            return new { ok = false, fileName, error = $"Audio blob upload failed: {ex.Message}" };
+        }
     }
 
 }

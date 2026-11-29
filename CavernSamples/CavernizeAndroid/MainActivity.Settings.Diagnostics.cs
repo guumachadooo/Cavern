@@ -116,9 +116,42 @@ public partial class MainActivity {
         omniBtns.AddView(omniAdvancedBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WrapContent, 1f));
         logCard.AddView(omniBtns);
 
+        AddDivider(logCard);
+        LinearLayout recHeader = HRow();
+        TextView recTitle = Label(S["FlightRecSectionTitle"], 13f, ColText);
+        recTitle.SetTypeface(null, TypefaceStyle.Bold);
+        recHeader.AddView(recTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WrapContent, 1f));
+        recHeader.AddView(CreateInlineHelpBtn(S["FlightRecHelpTitle"], S["FlightRecHelpBody"]));
+        logCard.AddView(recHeader);
+
+        floatingRecorderStatusText = Label("", 11.5f, OneUiTheme.TextSub);
+        floatingRecorderStatusText.SetPadding(0, Dp(2), 0, Dp(6));
+        logCard.AddView(floatingRecorderStatusText);
+
+        floatingRecorderEnableSwitch = AddSwitchRow(
+            logCard,
+            S["FlightRecEnableSwitch"],
+            store.FloatingRecorderEnabled,
+            v => {
+                store.FloatingRecorderEnabled = v;
+                floatingRecorderOverlay?.SetEnabled(v);
+                RefreshFlightRecorderUi();
+            });
+        floatingRecorderDuplexSwitch = AddSwitchRow(
+            logCard,
+            S["FlightRecIncludeDuplexSwitch"],
+            store.FloatingRecorderIncludeDuplexInput,
+            v => store.FloatingRecorderIncludeDuplexInput = v);
+
+        LinearLayout recBtns = HRow();
+        recBtns.SetPadding(0, Dp(4), 0, 0);
+        floatingRecorderManageBtn = PillButton(S["FlightRecManageBtn"], ShowSavedRecordingsManagerModal, active: true);
+        recBtns.AddView(floatingRecorderManageBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WrapContent, 1f));
+        logCard.AddView(recBtns);
+
         RefreshLogSummaryLabel();
         diagnosticsDeveloperCardRef = logCard;
-        RegisterSettingsCard(logCard, categoryIndex: 5, isProOnly: true, "diagnostics logs error debug export clear cloud github upload sync crash checkup selfcheck ultra audit ui test pairwise bridge live cloudflare relay hub telemetry biometric fingerprint wake standby omniagent ipc");
+        RegisterSettingsCard(logCard, categoryIndex: 5, isProOnly: true, "diagnostics logs error debug export clear cloud github upload sync crash checkup selfcheck ultra audit ui test pairwise bridge live cloudflare relay hub telemetry biometric fingerprint wake standby omniagent ipc recorder bug flight floating pill capture audio timeline bookmark");
 
     }
 
@@ -133,6 +166,7 @@ public partial class MainActivity {
                 AppLogger.SessionErrorCount,
                 AppLogger.SessionWarnCount);
         }
+        RefreshFlightRecorderUi();
         if (cloudLogStatusText != null && store != null) {
             bool useCf = CloudLogSyncService.ShouldUseCloudflare(store);
             bool ready = CloudLogSyncService.IsUploadReady(store);
@@ -902,6 +936,201 @@ public partial class MainActivity {
             },
             negativeText: S["CancelBtn"],
             onHelp: () => ShowModalGuidedHelp(S["CloudLogHelpTitle"], S["CloudLogHelpBody"], OneUiIconType.Logs));
+    }
+
+    void RefreshFlightRecorderUi() {
+        if (uiDestroyed || store == null) {
+            return;
+        }
+        if (floatingRecorderEnableSwitch != null && floatingRecorderEnableSwitch.Checked != store.FloatingRecorderEnabled) {
+            floatingRecorderEnableSwitch.Checked = store.FloatingRecorderEnabled;
+        }
+        if (floatingRecorderDuplexSwitch != null && floatingRecorderDuplexSwitch.Checked != store.FloatingRecorderIncludeDuplexInput) {
+            floatingRecorderDuplexSwitch.Checked = store.FloatingRecorderIncludeDuplexInput;
+        }
+
+        FlightRecorderLiveStatus live = DiagnosticFlightRecorderService.GetLiveStatus();
+        if (floatingRecorderStatusText != null) {
+            if (live.State == FlightRecorderState.Recording) {
+                int totalSec = Math.Max(0, (int)Math.Floor(live.ElapsedSeconds));
+                string mmss = $"{totalSec / 60:00}:{totalSec % 60:00}";
+                floatingRecorderStatusText.Text = string.Format(
+                    S["FlightRecStatusRecordingFmt"],
+                    mmss,
+                    live.EventCount,
+                    live.BookmarkCount);
+                floatingRecorderStatusText.SetTextColor(OneUiTheme.FunctionalRed);
+            } else {
+                int shownCount = Math.Max(0, cachedFlightRecCount);
+                string pillState = store.FloatingRecorderEnabled ? S["StatusOnTag"] : S["StatusOffTag"];
+                floatingRecorderStatusText.Text = string.Format(S["FlightRecStatusIdleFmt"], shownCount, pillState);
+                floatingRecorderStatusText.SetTextColor(store.FloatingRecorderEnabled ? OneUiTheme.FunctionalGreen : OneUiTheme.TextSub);
+            }
+        }
+
+        int myGen = Interlocked.Increment(ref flightRecRefreshGen);
+        _ = Task.Run(() => {
+            int count = DiagnosticFlightRecorderService.ListRecordings(this).Count;
+            if (uiDestroyed || myGen != Volatile.Read(ref flightRecRefreshGen)) {
+                return;
+            }
+            bool changed = count != cachedFlightRecCount;
+            cachedFlightRecCount = count;
+            if (changed && !uiDestroyed) {
+                RunOnUiThread(() => {
+                    if (uiDestroyed || floatingRecorderStatusText == null || store == null) {
+                        return;
+                    }
+                    if (!DiagnosticFlightRecorderService.IsRecording) {
+                        string pillState = store.FloatingRecorderEnabled ? S["StatusOnTag"] : S["StatusOffTag"];
+                        floatingRecorderStatusText.Text = string.Format(S["FlightRecStatusIdleFmt"], count, pillState);
+                    }
+                });
+            }
+        });
+    }
+
+    void ShowSavedRecordingsManagerModal() {
+        if (uiDestroyed || store == null) {
+            return;
+        }
+        LinearLayout body = new(this) { Orientation = Orientation.Vertical };
+        LinearLayout listHost = new(this) { Orientation = Orientation.Vertical };
+        TextView loadingTv = Label(S["LibraryLoadingCached"], 12f, OneUiTheme.TextSub);
+        loadingTv.SetPadding(0, Dp(6), 0, Dp(6));
+        listHost.AddView(loadingTv);
+        body.AddView(listHost);
+
+        void ReloadList() {
+            _ = Task.Run(() => {
+                List<FlightRecordingManifest> items = DiagnosticFlightRecorderService.ListRecordings(this);
+                cachedFlightRecCount = items.Count;
+                if (uiDestroyed) {
+                    return;
+                }
+                RunOnUiThread(() => {
+                    if (uiDestroyed) {
+                        return;
+                    }
+                    listHost.RemoveAllViews();
+                    if (items.Count == 0) {
+                        TextView emptyTv = Label(S["FlightRecEmptyListMsg"], 12.2f, OneUiTheme.TextSub);
+                        emptyTv.SetPadding(0, Dp(8), 0, Dp(8));
+                        listHost.AddView(emptyTv);
+                        RefreshFlightRecorderUi();
+                        return;
+                    }
+                    foreach (FlightRecordingManifest rec in items) {
+                        FlightRecordingManifest item = rec;
+                        LinearLayout rowCard = new(this) { Orientation = Orientation.Vertical };
+                        rowCard.SetPadding(Dp(12), Dp(10), Dp(12), Dp(10));
+                        rowCard.Background = OneUiTheme.CreateRoundedDrawable(
+                            this,
+                            OneUiTheme.SurfaceElevated,
+                            14f,
+                            OneUiTheme.BorderSubtle,
+                            1f);
+                        LinearLayout.LayoutParams rowLp = new(ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.WrapContent) {
+                            BottomMargin = Dp(8)
+                        };
+
+                        string titleText = string.IsNullOrWhiteSpace(item.Name) ? item.Id : item.Name;
+                        TextView nameTv = Label(titleText, 13.2f, ColText);
+                        nameTv.SetTypeface(null, TypefaceStyle.Bold);
+                        rowCard.AddView(nameTv);
+
+                        string when = item.CreatedUtc;
+                        if (DateTime.TryParse(item.CreatedUtc, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out DateTime utcDt)) {
+                            when = utcDt.ToLocalTime().ToString("dd/MM HH:mm", CultureInfo.InvariantCulture);
+                        }
+                        string audioTag = !string.IsNullOrEmpty(item.AudioOutputFile)
+                            ? $"{item.AudioSampleRate / 1000.0:0.#}kHz {(item.FlacCompressed ? "FLAC" : "WAV")}"
+                            : S["FlightRecAudioNone"];
+                        long sizeKb = Math.Max(1L, item.TotalBytes / 1024L);
+                        string metaText = $"{when} · {item.DurationSeconds:0.0}s · {audioTag} · {sizeKb} KB · {item.JankCount} jank · {item.GlitchWindows} glitch · {item.ErrorCount} err";
+                        TextView metaTv = Label(metaText, 11.2f, OneUiTheme.TextSub);
+                        metaTv.SetPadding(0, Dp(2), 0, Dp(6));
+                        rowCard.AddView(metaTv);
+
+                        if (!string.IsNullOrWhiteSpace(item.Notes)) {
+                            TextView notesTv = Label(item.Notes, 11.2f, OneUiTheme.TextMuted);
+                            notesTv.SetPadding(0, 0, 0, Dp(6));
+                            rowCard.AddView(notesTv);
+                        }
+
+                        LinearLayout btnRow = HRow();
+                        Button zipBtn = PillButton(S["FlightRecShareZipBtn"], () => {
+                            _ = Task.Run(async () => {
+                                string zipPath = null;
+                                string err = "";
+                                try {
+                                    zipPath = await DiagnosticFlightRecorderService.CreateShareableZipAsync(this, item.Id).ConfigureAwait(false);
+                                } catch (Exception ex) {
+                                    err = ex.Message;
+                                }
+                                if (!uiDestroyed) {
+                                    RunOnUiThread(() => {
+                                        if (!string.IsNullOrEmpty(zipPath)) {
+                                            ShareLocalFile(zipPath);
+                                        } else {
+                                            Toast.MakeText(this, string.Format(S["FlightRecZipFailToast"], string.IsNullOrEmpty(err) ? "empty archive" : err), ToastLength.Long).Show();
+                                        }
+                                    });
+                                }
+                            });
+                        }, active: true);
+                        Button uploadBtn = PillButton(S["FlightRecUploadBtn"], () => {
+                            Toast.MakeText(this, S["FlightRecUploadStartedToast"], ToastLength.Short).Show();
+                            _ = Task.Run(async () => {
+                                CloudLogSyncResult res = await CloudLogSyncService.UploadFlightRecordingSummaryAsync(this, store, item.Id).ConfigureAwait(false);
+                                if (!uiDestroyed) {
+                                    RunOnUiThread(() => {
+                                        Toast.MakeText(this, res.Message, ToastLength.Long).Show();
+                                        RefreshLogSummaryLabel();
+                                    });
+                                }
+                            });
+                        });
+                        Button delBtn = PillButton(S["FlightRecDeleteBtn"], () => {
+                            ConfirmDestructiveAction(
+                                S["FlightRecDeleteConfirmTitle"],
+                                string.Format(S["FlightRecDeleteConfirmMsgFmt"], titleText),
+                                () => {
+                                    _ = Task.Run(() => {
+                                        (bool deleted, _) = DiagnosticFlightRecorderService.DeleteRecording(item.Id);
+                                        if (!uiDestroyed) {
+                                            RunOnUiThread(() => {
+                                                if (deleted) {
+                                                    Toast.MakeText(this, S["FlightRecDeletedToast"], ToastLength.Short).Show();
+                                                }
+                                                ReloadList();
+                                            });
+                                        }
+                                    });
+                                },
+                                S["FlightRecDeleteBtn"]);
+                        });
+                        btnRow.AddView(zipBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WrapContent, 1f) { RightMargin = Dp(5) });
+                        btnRow.AddView(uploadBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WrapContent, 1f) { RightMargin = Dp(5) });
+                        btnRow.AddView(delBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WrapContent, 0.85f));
+                        rowCard.AddView(btnRow);
+
+                        listHost.AddView(rowCard, rowLp);
+                    }
+                    RefreshFlightRecorderUi();
+                });
+            });
+        }
+
+        ReloadList();
+        OneUiModalDialog.Show(
+            this,
+            S["FlightRecManageModalTitle"],
+            customContent: body,
+            icon: OneUiIconType.Logs,
+            iconBadgeColor: OneUiTheme.IconSystemInfo,
+            positiveText: S["OkBtn"],
+            onHelp: () => ShowModalGuidedHelp(S["FlightRecHelpTitle"], S["FlightRecHelpBody"], OneUiIconType.Logs));
     }
 
 }

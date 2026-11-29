@@ -50,14 +50,14 @@
 
 ## 4. Live Machine-Synced Inventory
 <!-- HUB:AUTO_START -->
-HUB_STATS|blueprints=14 (done=5, partial=6, active=1, deferred=2, superseded=0)|archived_done=12|min_score=100/100|open_conflicts=0|monoliths_gt2000=0
+HUB_STATS|blueprints=14 (done=5, partial=7, active=0, deferred=2, superseded=0)|archived_done=12|min_score=100/100|open_conflicts=0|monoliths_gt2000=0
 
 | Blueprint ID | Status | Score | Tier | H2+ Stubs | Hygiene / Lineage Note |
 | :--- | :---: | :---: | :---: | :---: | :--- |
 | `BP_AISTUDIO_ANTIGRAVITY_COMPAT_LAYER` | `DONE` | `100/100` | `T3` | `1` | - |
 | `BP_CLOUDFLARE_MULTI_AGENT_MESH` | `DEFERRED` | `100/100` | `T3` | `2` | Deferred to SAVED_IDEAS future backlog per user; prioritize CavernizeAndroid app work first |
 | `BP_ECOSYSTEM_COHERENCE_AND_SELF_GOVERNANCE` | `PARTIAL` | `100/100` | `T3` | `3` | ALL H1 Track A slices (`W56.1->W56.5`, `DFP v2.24.0`) DONE & verified: Zero-Accumulation Token-Tax & Side-Effe |
-| `BP_FLOATING_DIAGNOSTIC_FLIGHT_RECORDER` | `ACTIVE` | `100/100` | `T3` | `2` | - |
+| `BP_FLOATING_DIAGNOSTIC_FLIGHT_RECORDER` | `PARTIAL` | `100/100` | `T3` | `2` | W64.1-W64.5 implemented & CI-parity verified; pending post-APK live S25U QAS Q4 verification |
 | `BP_FULL_APP_SOTA_AUDIT` | `PARTIAL` | `100/100` | `T3` | `2` | W1-W3 DONE (T6); W4 monolith backlog updated to 5 files >2000L (added AndroidAudioOutput.cs 2157L); W5 speaker |
 | `BP_HORIZONTAL_FINE_GRAIN_ORCHESTRATION` | `DONE` | `100/100` | `T3` | `2` | W58.1-W58.6 DONE (DFP v2.25.0): flat zero-token horizontal run_workflow cubicles, AST guard, Termux PPK cap, 8 |
 | `BP_LEGACY_CAVERN_CORE_AND_SUITE_PARITY` | `DONE` | `100/100` | `T3` | `1` | ALL H1 slices (W57.1-W57.4) DONE & QA PASS (CRIT=0/HIGH=0); Track B S25U Scarlett sweep QA next |

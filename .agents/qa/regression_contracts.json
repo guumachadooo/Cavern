@@ -1251,6 +1251,50 @@
           "message": "scarlett_loopback_delta.py must enforce -45dB cable fault rejection, left-multiplied 2x2 deconvolution, and --compare-cables"
         }
       ]
+    },
+    {
+      "id": "REG-W64-FLIGHT-RECORDER-SAFETY",
+      "bug_ref": "BP-FLOATING-FLIGHT-RECORDER/W64.1-W64.5",
+      "title": "Enforce zero-permission in-app floating bug recorder invariants (zero SYSTEM_ALERT_WINDOW, out-of-lock AppLogger tee, path traversal confinement, 2-step delete confirm, and bridge opcodes)",
+      "domain": "infra-ops",
+      "severity": "CRITICAL",
+      "status": "frozen",
+      "immutable": true,
+      "mode": "offline",
+      "test_ref": "run_w46_unit_tests.py:T76-T78 + PY_T28-PY_T29",
+      "added_date": "2026-11-29",
+      "offline_checks": [
+        {
+          "kind": "file_forbids_regex",
+          "path": "CavernSamples/CavernizeAndroid/Properties/AndroidManifest.xml",
+          "pattern": "SYSTEM_ALERT_WINDOW",
+          "message": "AndroidManifest.xml must NEVER request SYSTEM_ALERT_WINDOW for the floating bug recorder"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Views/FloatingRecorderOverlayController.cs",
+          "pattern": "WindowManagerTypes\\.ApplicationSubPanel[\\s\\S]*?IsAttachedToWindow[\\s\\S]*?WindowToken",
+          "message": "FloatingRecorderOverlayController must promote over dialogs via guarded ApplicationSubPanel"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Services/DiagnosticAudioTapWriter.cs",
+          "pattern": "SanitizeText[\\s\\S]*?TryResolveSafeBundlePath[\\s\\S]*?TryTapOutputFrames",
+          "message": "DiagnosticAudioTapWriter must retain path confinement, redaction, and zero-GC RT audio tap"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Services/LiveDiagnosticBridgeService.cs",
+          "pattern": "RecordingsList\\s*=\\s*56[\\s\\S]*?RecordingGet\\s*=\\s*57",
+          "message": "LiveDiagnosticBridgeService must expose Tier-0 RecordingsList (56) and RecordingGet (57)"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/MainActivity.Settings.Diagnostics.cs",
+          "pattern": "ConfirmDestructiveAction[\\s\\S]*?DeleteRecording",
+          "message": "Deleting a saved bug recording must require 2-step ConfirmDestructiveAction"
+        }
+      ]
     }
   ]
 }

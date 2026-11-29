@@ -188,7 +188,9 @@ public static partial class LiveDiagnosticBridgeService {
         HotProbeStatus = 52,
         HotExec = 53,
         Pipeline = 54,
-        MutexSnapshot = 55
+        MutexSnapshot = 55,
+        RecordingsList = 56,
+        RecordingGet = 57
     }
 
     /// <summary>Canonical MainActivity bottom-navigation tab names synchronized with <c>.agents/federation.json</c>.</summary>
@@ -227,6 +229,8 @@ public static partial class LiveDiagnosticBridgeService {
         new(BridgeCommandOpcode.SoakSnapshot, "soak_snapshot", 0, "Capture Q3 dirty-state & resource soak snapshot (Total/Native PSS, managed GC, /proc/self/fd, OS threads, View count, dialogs, isOperationRunning)", "{forceGc?:bool}"),
         new(BridgeCommandOpcode.CortexProfiles, "cortex_profiles", 0, "Auto-characterize & export Phase-A Omniscient Cortex ComponentBehaviorProfile registry & conflict governance JSON", "{sampleRate?:16000..192000}"),
         new(BridgeCommandOpcode.MutexSnapshot, "mutex_snapshot", 0, "Capture atomic UI-thread mutual-exclusion, speaker/XTC/BRIR/upmix/MVSEP QA guard & invariant snapshot", "{}"),
+        new(BridgeCommandOpcode.RecordingsList, "recordings_list", 0, "List saved W64 floating diagnostic flight recordings + live recorder state", "{}"),
+        new(BridgeCommandOpcode.RecordingGet, "recording_get", 0, "Fetch a named bug recording manifest, redacted summary/file slice, and optional chunked Cloudflare audio blob", "{id?:string, name?:string, includeSummary?:bool, includeFile?:string, uploadAudioBlob?:bool, includeInputAudio?:bool, maxChars?:200..90000}"),
         new(BridgeCommandOpcode.Batch, "batch", 0, "Execute up to 15 sequential commands in one round-trip (enforces each command's tier)", "{commands:[{cmd:string, args?:object}]}"),
 
         // Tier 1: Interactive App Control, QA & Total-App Live Audit

@@ -96,6 +96,12 @@ public partial class MainActivity {
         if (!uiCoordinatorInitialized) {
             InitializeUiCoordinator();
         }
+        if (DiagnosticFlightRecorderService.IsRecording) {
+            DiagnosticFlightRecorderService.RecordEvent(
+                "state_diff",
+                "COORD",
+                $"domains={domains} immediate={immediate}");
+        }
         uiCoordinator.NotifyChanged(domains, immediate);
     }
 
@@ -207,6 +213,12 @@ public partial class MainActivity {
         }
         AutoEqService.SyncBinauralModeToEngine(store, playerEngine);
         ApplyArbitratedExternalizationAndBrirBypass();
+        if (DiagnosticFlightRecorderService.IsRecording) {
+            DiagnosticFlightRecorderService.RecordEvent(
+                "state_diff",
+                "SPATIAL",
+                $"headphoneVirtualizer={enabled} speakerRoute={IsActiveOutputSpeakerRoute()}");
+        }
         NotifyUiDomainChanged(
             UiStateDomain.SpatialOutput | UiStateDomain.Upmix | UiStateDomain.Room3D | UiStateDomain.Playback | UiStateDomain.Settings,
             immediate: true);
@@ -252,6 +264,12 @@ public partial class MainActivity {
             upmixingSettings.Cavernize = store.CavernizeUpmix;
         }
         _ = playerEngine?.ApplyUpmixingSettingsAsync(upmixingSettings);
+        if (DiagnosticFlightRecorderService.IsRecording) {
+            DiagnosticFlightRecorderService.RecordEvent(
+                "state_diff",
+                "UPMIX",
+                $"classicUpmix={clamped} matrix={store.MatrixUpmixing} cavernize={store.CavernizeUpmix}");
+        }
         NotifyUiDomainChanged(
             UiStateDomain.Upmix | UiStateDomain.Room3D | UiStateDomain.Playback | UiStateDomain.Settings,
             immediate: true);
@@ -277,6 +295,12 @@ public partial class MainActivity {
         store.NeuralSpatialUpmixModeIndex = clamped;
         _ = playerEngine?.ApplyNeuralConfigAsync(store.BuildNeuralAudioConfig());
         SyncNeuralRuntimeDiagnostics();
+        if (DiagnosticFlightRecorderService.IsRecording) {
+            DiagnosticFlightRecorderService.RecordEvent(
+                "state_diff",
+                "NEURAL",
+                $"neuralSpatialUpmix={clamped}");
+        }
         NotifyUiDomainChanged(
             UiStateDomain.Upmix | UiStateDomain.Neural | UiStateDomain.Room3D | UiStateDomain.Playback | UiStateDomain.Settings,
             immediate: true);

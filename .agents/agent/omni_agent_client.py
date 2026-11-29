@@ -1399,6 +1399,16 @@ def main() -> int:
     p_wd.add_argument("--probe-timeout", type=int, default=6, help="External IPC ANR timeout seconds (2..15)")
     p_wd.add_argument("--reset-baseline", action="store_true", help="Reset OmniAgent stored PID/session baseline")
 
+    sub.add_parser("recordings-list", help="List saved W64 floating diagnostic flight recordings from Cavernize")
+
+    p_rpull = sub.add_parser("recording-pull", help="Pull a named W64 bug recording (manifest, summary, optional file & lossless audio blob)")
+    p_rpull.add_argument("target", nargs="?", default="latest", help="Recording ID, partial name, or 'latest'")
+    p_rpull.add_argument("--out-dir", default="/tmp/cavern_recordings", help="Local directory to write pulled bundle files")
+    p_rpull.add_argument("--audio", action="store_true", help="Also upload and download captured post-DSP audio (FLAC/WAV) via Cloudflare /v1/blob/*")
+    p_rpull.add_argument("--include-input-audio", action="store_true", help="Also fetch captured duplex input audio if present")
+    p_rpull.add_argument("--file", dest="include_file", default="", help="Optional confined text file inside bundle (e.g. timeline.jsonl, logcat_slice.txt)")
+    p_rpull.add_argument("--keep-blob", action="store_true", help="Do not delete temporary Cloudflare audio blob after download")
+
     p_cp = sub.add_parser("checkpoint", help="Anti-Cancellation 3-tier Session Flight Recorder (forwards to flight_recorder.py)")
     p_cp.add_argument("fr_args", nargs=argparse.REMAINDER, help="Arguments passed directly to flight_recorder.py (init|save|pin|resume|recover|restore|status|close)")
 
@@ -1619,6 +1629,120 @@ def main() -> int:
         )
         print(json.dumps(res, indent=2, ensure_ascii=False))
         return 0 if res.get("ok") else 1
+
+    if args.action == "recordings-list":
+        payload = build_cavernize_cmd_payload("recordings_list", "{}", 0, args.timeout)
+        cav_chan = pick_cavernize_channel(relay, secret, args.channel, admin)
+        res = send_agent_command(
+            relay,
+            secret,
+            "cavernize_cmd",
+            payload,
+            channel=cav_chan,
+            admin_key=admin,
+            timeout_sec=max(45, args.timeout),
+        )
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+        return 0 if res.get("ok") else 1
+
+    if args.action == "recording-pull":
+        req_args: dict[str, Any] = {
+            "id": args.target,
+            "includeSummary": True,
+            "uploadAudioBlob": bool(args.audio),
+            "includeInputAudio": bool(args.include_input_audio),
+        }
+        if args.include_file:
+            req_args["includeFile"] = args.include_file
+        payload = build_cavernize_cmd_payload("recording_get", json.dumps(req_args), 0, max(90, args.timeout))
+        cav_chan = pick_cavernize_channel(relay, secret, args.channel, admin)
+        res = send_agent_command(
+            relay,
+            secret,
+            "cavernize_cmd",
+            payload,
+            channel=cav_chan,
+            admin_key=admin,
+            timeout_sec=max(120, args.timeout),
+        )
+        if not res.get("ok"):
+            print(json.dumps(res, indent=2, ensure_ascii=False))
+            return 1
+        raw_out = res.get("output") or res.get("body") or ""
+        try:
+            rec_data = json.loads(raw_out) if isinstance(raw_out, str) else raw_out
+        except Exception:
+            print(json.dumps({"ok": False, "error": "Malformed recording_get response", "raw": str(raw_out)[:400]}, indent=2))
+            return 1
+        manifest = rec_data.get("manifest") or {}
+        rec_id = str(manifest.get("Id") or manifest.get("id") or "unknown_rec")
+        out_root = Path(args.out_dir).expanduser().resolve() / rec_id
+        out_root.mkdir(parents=True, exist_ok=True)
+        saved_files: list[str] = []
+        manifest_path = out_root / "manifest.json"
+        manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False), encoding="utf-8")
+        saved_files.append(str(manifest_path))
+        if rec_data.get("summary"):
+            sum_path = out_root / "summary.txt"
+            sum_path.write_text(str(rec_data["summary"]), encoding="utf-8")
+            saved_files.append(str(sum_path))
+        if rec_data.get("requestedFile") and rec_data.get("fileContent") is not None:
+            safe_leaf = Path(str(rec_data["requestedFile"])).name
+            f_path = out_root / safe_leaf
+            f_path.write_text(str(rec_data["fileContent"]), encoding="utf-8")
+            saved_files.append(str(f_path))
+
+        def _fetch_raw_b64_blob(blob_info: Any) -> dict[str, Any] | None:
+            if not isinstance(blob_info, dict) or not blob_info.get("ok") or not blob_info.get("blobId"):
+                return blob_info if isinstance(blob_info, dict) else None
+            bid = str(blob_info["blobId"])
+            total = int(blob_info.get("totalChunks") or 0)
+            fname = Path(str(blob_info.get("fileName") or "audio_output.bin")).name
+            expected_raw_sha = str(blob_info.get("sha256Raw") or "")
+            headers = proto.derive_agent_headers(secret, channel="termux", admin_key=admin)
+            base_url = proto.validate_https_url(relay)
+            dest_file = out_root / fname
+            hasher = hashlib.sha256()
+            total_written = 0
+            with dest_file.open("wb") as fh:
+                for idx in range(total):
+                    st, ch_resp = proto.http_json(
+                        "GET",
+                        f"{base_url}/v1/blob/chunk?blobId={urllib.parse.quote(bid)}&index={idx}",
+                        headers,
+                        timeout=45,
+                    )
+                    if st >= 400 or not ch_resp.get("ok"):
+                        raise RuntimeError(f"Audio blob chunk {idx} fetch failed (HTTP {st}): {ch_resp}")
+                    raw_chunk = base64.b64decode(ch_resp["data"])
+                    fh.write(raw_chunk)
+                    hasher.update(raw_chunk)
+                    total_written += len(raw_chunk)
+            actual_sha = hasher.hexdigest()
+            if expected_raw_sha and actual_sha != expected_raw_sha:
+                raise ValueError(f"Audio SHA-256 mismatch for {fname}: {actual_sha} != {expected_raw_sha}")
+            if not args.keep_blob:
+                try:
+                    proto.http_json("DELETE", f"{base_url}/v1/blob/delete?blobId={urllib.parse.quote(bid)}", headers, timeout=15)
+                except Exception:
+                    pass
+            saved_files.append(str(dest_file))
+            return {"ok": True, "path": str(dest_file), "bytes": total_written, "sha256": actual_sha}
+
+        audio_saved = _fetch_raw_b64_blob(rec_data.get("audioBlob"))
+        input_saved = _fetch_raw_b64_blob(rec_data.get("inputAudioBlob"))
+        out_summary = {
+            "ok": True,
+            "recordingId": rec_id,
+            "name": manifest.get("Name") or manifest.get("name") or rec_id,
+            "outDir": str(out_root),
+            "savedFiles": saved_files,
+            "audio": audio_saved,
+            "inputAudio": input_saved,
+            "fileError": rec_data.get("fileError"),
+        }
+        print(json.dumps(out_summary, indent=2, ensure_ascii=False))
+        return 0
 
     channel = pick_channel(relay, secret, args.channel, admin)
     if args.action == "ping":

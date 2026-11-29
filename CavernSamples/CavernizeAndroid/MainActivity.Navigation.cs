@@ -289,6 +289,12 @@ public partial class MainActivity {
         }
         int prevTab = activeTab;
         activeTab = idx;
+        if (DiagnosticFlightRecorderService.IsRecording && prevTab != idx) {
+            DiagnosticFlightRecorderService.RecordEvent(
+                "tab_switch",
+                "NAV",
+                $"tab {prevTab} -> {idx} (startOffsetPx={startOffsetPx:0.0})");
+        }
         if (idx != 0) {
             musicVideoStage?.PauseVideoDecoderOnly();
         } else {

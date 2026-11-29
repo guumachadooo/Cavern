@@ -46,8 +46,8 @@ public sealed class SettingDescriptor {
 }
 
 public sealed partial class AppSettingsStore {
-    /// <summary>Deterministic SHA-256 hash over all 227 canonical setting descriptors.</summary>
-    public const string SettingsSchemaHash = "3bbe5b4fa00c821afd1b982d4e04a54651e588fd059b432517f6ff6fb0f41aec";
+    /// <summary>Deterministic SHA-256 hash over all 231 canonical setting descriptors.</summary>
+    public const string SettingsSchemaHash = "59cf1914117d41e3bcf48801171a0baffdc5ac892958c3565d3e137fcfece0a0";
 
     /// <summary>Canonical typed descriptors for all public <see cref="AppSettingsStore"/> properties.</summary>
     public static readonly SettingDescriptor[] SchemaDescriptors = [
@@ -98,6 +98,10 @@ public sealed partial class AppSettingsStore {
         new("FilterStudioBandsJson", "filterStudioBandsJson", SettingValueKind.String, "\"\"", false, true, static s => s.FilterStudioBandsJson = ""),
         new("FilterStudioEnabled", "filterStudioEnabled", SettingValueKind.Bool, "false", false, true, static s => s.FilterStudioEnabled = false),
         new("FilterStudioNyquistMatched", "filterStudioNyquistMatched", SettingValueKind.Bool, "true", false, true, static s => s.FilterStudioNyquistMatched = true),
+        new("FloatingRecorderEnabled", "floatingRecorderEnabled", SettingValueKind.Bool, "false", false, true, static s => s.FloatingRecorderEnabled = false),
+        new("FloatingRecorderIncludeDuplexInput", "floatingRecorderIncludeDuplexIn", SettingValueKind.Bool, "false", false, true, static s => s.FloatingRecorderIncludeDuplexInput = false),
+        new("FloatingRecorderPosXFrac", "floatingRecorderPosXFrac", SettingValueKind.Float, "1.0f", false, true, static s => s.FloatingRecorderPosXFrac = 1.0f),
+        new("FloatingRecorderPosYFrac", "floatingRecorderPosYFrac", SettingValueKind.Float, "0.24f", false, true, static s => s.FloatingRecorderPosYFrac = 0.24f),
         new("Force24Bit", "force24Bit", SettingValueKind.Bool, "false", false, true, static s => s.Force24Bit = false),
         new("HasMicVoiceprint", "", SettingValueKind.ReadOnly, "(read-only)", false, false, null),
         new("HeadTrackerSourceIndex", "headTrackerSourceIndex", SettingValueKind.Int, "(int)Cavernize.Logic.Spatial.HeadTrackerSourceKind.GalaxyBudsRfcomm", false, true, static s => s.HeadTrackerSourceIndex = (int)Cavernize.Logic.Spatial.HeadTrackerSourceKind.GalaxyBudsRfcomm),

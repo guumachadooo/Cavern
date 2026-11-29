@@ -1,0 +1,944 @@
+using System.Globalization;
+
+using Android.App;
+using Android.Content;
+using Android.Graphics;
+using Android.Graphics.Drawables;
+using Android.OS;
+using Android.Text;
+using Android.Views;
+using Android.Widget;
+
+using CavernizeAndroid.Language;
+using CavernizeAndroid.Services;
+using CavernizeAndroid.Theme;
+
+namespace CavernizeAndroid.Views;
+
+/// <summary>
+/// Zero-permission One UI 9 floating draggable diagnostic flight-recorder pill (W64.2).
+/// Anchors to <c>MainActivity.rootFrameHost</c> (GPU-only <c>TranslationX/Y</c> drag + edge snap, zero
+/// <c>RenderEffect</c> blur) and promotes dynamically onto active <see cref="OneUiModalDialog"/> windows
+/// via <see cref="WindowManagerTypes.ApplicationSubPanel"/> bound strictly to the dialog's attached
+/// <c>DecorView.WindowToken</c> (zero <c>SYSTEM_ALERT_WINDOW</c> permission, zero <c>BadTokenException</c>).
+/// </summary>
+public sealed class FloatingRecorderOverlayController : IDisposable {
+    const int TimerTickMs = 1000;
+    const float DragSlopDp = 8f;
+
+    readonly Activity activity;
+    readonly FrameLayout rootHost;
+    readonly AppSettingsStore store;
+    readonly Handler uiHandler;
+    readonly Func<FlightRecorderStartOptions> buildStartOptions;
+    readonly Action<string, string, Action, string> confirmDestructiveAction;
+    readonly Action onRecordingsChanged;
+
+    LinearLayout pillContainer;
+    View statusDot;
+    FrameLayout recStopBtn;
+    View recStopGlyph;
+    TextView timerText;
+    FrameLayout bookmarkBtn;
+    TextView bookmarkBadgeText;
+    View dividerView;
+
+    bool isEnabled;
+    bool isActivityResumed = true;
+    bool isDisposed;
+    bool isTimerRunning;
+    bool pulseBright = true;
+
+    // Anchor state: either inside rootHost (attachedDialog == null) or promoted as TYPE_APPLICATION_SUB_PANEL
+    Dialog attachedDialog;
+    WindowManagerLayoutParams subPanelParams;
+    Dialog suppressedNamingDialog;
+
+    // Safe screen insets in px
+    int insetLeftPx;
+    int insetTopPx;
+    int insetRightPx;
+    int insetBottomPx;
+
+    // Current clamped pill screen position in px (top-left of pill)
+    float currentX;
+    float currentY;
+    bool positionInitialized;
+
+    // Drag tracking
+    bool isDragging;
+    bool dragMoved;
+    float downRawX;
+    float downRawY;
+    float startDragX;
+    float startDragY;
+    float dragSlopPx;
+
+    // Post-stop naming guard
+    bool isStopping;
+
+    public bool IsEnabled => isEnabled;
+
+    public FloatingRecorderOverlayController(
+        Activity activity,
+        FrameLayout rootHost,
+        AppSettingsStore store,
+        Handler uiHandler,
+        Func<FlightRecorderStartOptions> buildStartOptions,
+        Action<string, string, Action, string> confirmDestructiveAction,
+        Action onRecordingsChanged) {
+        this.activity = activity ?? throw new ArgumentNullException(nameof(activity));
+        this.rootHost = rootHost ?? throw new ArgumentNullException(nameof(rootHost));
+        this.store = store ?? throw new ArgumentNullException(nameof(store));
+        this.uiHandler = uiHandler ?? new Handler(Looper.MainLooper);
+        this.buildStartOptions = buildStartOptions;
+        this.confirmDestructiveAction = confirmDestructiveAction;
+        this.onRecordingsChanged = onRecordingsChanged;
+        dragSlopPx = Math.Max(10f, OneUiTheme.Dp(activity, DragSlopDp));
+
+        BuildPillView();
+
+        OneUiModalDialog.DialogShown += OnOneUiDialogShown;
+        OneUiModalDialog.DialogDismissed += OnOneUiDialogDismissed;
+        DiagnosticFlightRecorderService.StateChanged += OnRecorderStateChanged;
+        DiagnosticFlightRecorderService.RecordingAutoStopped += OnRecordingAutoStopped;
+    }
+
+    int Dp(float dp) => OneUiTheme.Dp(activity, dp);
+
+    AndroidStrings S => AndroidStrings.Active;
+
+    public void UpdateInsets(int leftPx, int topPx, int rightPx, int bottomPx) {
+        insetLeftPx = Math.Max(0, leftPx);
+        insetTopPx = Math.Max(0, topPx);
+        insetRightPx = Math.Max(0, rightPx);
+        insetBottomPx = Math.Max(0, bottomPx);
+        if (isEnabled && !isDisposed) {
+            ApplyClampedPosition(animateSnap: false);
+        }
+    }
+
+    public void SetEnabled(bool enabled) {
+        if (isDisposed) {
+            return;
+        }
+        if (isEnabled == enabled) {
+            if (enabled) {
+                RefreshPillVisuals();
+            }
+            return;
+        }
+        isEnabled = enabled;
+        if (enabled) {
+            AttachToBestHost();
+            RefreshPillVisuals();
+            if (DiagnosticFlightRecorderService.IsRecording) {
+                StartTimerTick();
+            }
+        } else {
+            StopTimerTick();
+            DetachFromCurrentHost();
+        }
+    }
+
+    public void OnActivityResumed() {
+        isActivityResumed = true;
+        if (isEnabled && !isDisposed) {
+            AttachToBestHost();
+            RefreshPillVisuals();
+            if (DiagnosticFlightRecorderService.IsRecording) {
+                StartTimerTick();
+            }
+        }
+    }
+
+    public void OnActivityPaused() {
+        isActivityResumed = false;
+        StopTimerTick();
+        // Always detach sub-panel before Activity pauses so no window token leaks
+        if (attachedDialog != null) {
+            DetachSubPanelOnly();
+        }
+    }
+
+    /// <summary>Returns true if the touch event lands on the floating recorder pill so touch telemetry excludes self-taps.</summary>
+    public bool IsEventInsideOverlay(MotionEvent ev) {
+        if (ev == null || !isEnabled || pillContainer == null || pillContainer.Visibility != ViewStates.Visible || !pillContainer.IsAttachedToWindow) {
+            return false;
+        }
+        int[] loc = new int[2];
+        pillContainer.GetLocationOnScreen(loc);
+        float rx = ev.RawX;
+        float ry = ev.RawY;
+        return rx >= loc[0] && rx <= loc[0] + pillContainer.Width &&
+               ry >= loc[1] && ry <= loc[1] + pillContainer.Height;
+    }
+
+    /// <summary>Returns true if the given view is part of the floating recorder pill hierarchy.</summary>
+    public bool IsOverlayView(View v) {
+        if (v == null || pillContainer == null) {
+            return false;
+        }
+        View cur = v;
+        while (cur != null) {
+            if (ReferenceEquals(cur, pillContainer)) {
+                return true;
+            }
+            cur = cur.Parent as View;
+        }
+        return false;
+    }
+
+    void BuildPillView() {
+        pillContainer = new LinearLayout(activity) {
+            Orientation = Orientation.Horizontal,
+            BaselineAligned = false,
+            Clickable = true,
+            Focusable = false,
+            Elevation = Dp(28),
+            TranslationZ = Dp(28),
+            ContentDescription = "CavernizeFlightRecorderPill"
+        };
+        pillContainer.SetGravity(GravityFlags.CenterVertical);
+        pillContainer.SetPadding(Dp(8), Dp(6), Dp(10), Dp(6));
+        pillContainer.SetMinimumHeight(Dp(42));
+
+        // 1. Live recording status dot (grip indicator when idle, pulsing red dot when recording)
+        statusDot = new View(activity);
+        pillContainer.AddView(statusDot, new LinearLayout.LayoutParams(Dp(8), Dp(8)) {
+            RightMargin = Dp(6)
+        });
+
+        // 2. Record / Stop primary circular trigger button
+        recStopBtn = new FrameLayout(activity) {
+            Clickable = true,
+            Focusable = false,
+            ContentDescription = "RecordOrStop"
+        };
+        recStopGlyph = new View(activity);
+        recStopBtn.AddView(recStopGlyph, new FrameLayout.LayoutParams(Dp(12), Dp(12)) {
+            Gravity = GravityFlags.Center
+        });
+        pillContainer.AddView(recStopBtn, new LinearLayout.LayoutParams(Dp(30), Dp(30)) {
+            RightMargin = Dp(7)
+        });
+
+        // 3. Timer / REC label (1 Hz update while recording)
+        timerText = new TextView(activity) {
+            Text = S["FlightRecPillRec"],
+            TextSize = 12f
+        };
+        timerText.SetSingleLine(true);
+        timerText.SetIncludeFontPadding(false);
+        timerText.Typeface = Typeface.Monospace;
+        timerText.SetTextColor(OneUiTheme.TextPrimary);
+        pillContainer.AddView(timerText, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WrapContent, ViewGroup.LayoutParams.WrapContent));
+
+        // 4. Vertical divider + Bookmark button (visible only while actively recording)
+        dividerView = new View(activity) {
+            Visibility = ViewStates.Gone
+        };
+        dividerView.SetBackgroundColor(OneUiTheme.BorderSubtle);
+        pillContainer.AddView(dividerView, new LinearLayout.LayoutParams(Dp(1), Dp(18)) {
+            LeftMargin = Dp(8),
+            RightMargin = Dp(6)
+        });
+
+        bookmarkBtn = new FrameLayout(activity) {
+            Visibility = ViewStates.Gone,
+            Clickable = true,
+            Focusable = false,
+            ContentDescription = S["FlightRecBookmarkDesc"]
+        };
+        bookmarkBtn.Background = OneUiTheme.CreateRoundedDrawable(
+            activity,
+            OneUiTheme.WithAlpha(OneUiTheme.Primary, 64),
+            99f,
+            OneUiTheme.WithAlpha(OneUiTheme.PrimaryHigh, 150),
+            1f);
+        bookmarkBadgeText = new TextView(activity) {
+            Text = "#",
+            TextSize = 11f,
+            Gravity = GravityFlags.Center
+        };
+        bookmarkBadgeText.SetIncludeFontPadding(false);
+        bookmarkBadgeText.SetSingleLine(true);
+        bookmarkBadgeText.SetTextColor(OneUiTheme.TextPrimary);
+        bookmarkBadgeText.Typeface = OneUiTheme.GetAppleFontBold(activity);
+        bookmarkBtn.AddView(bookmarkBadgeText, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WrapContent, ViewGroup.LayoutParams.WrapContent) {
+            Gravity = GravityFlags.Center
+        });
+        pillContainer.AddView(bookmarkBtn, new LinearLayout.LayoutParams(Dp(28), Dp(28)));
+
+        // Unified drag-and-tap touch listener on container and child buttons so dragging works anywhere on the pill
+        DragAndTapListener containerTouch = new(this, TapTarget.Container);
+        DragAndTapListener recTouch = new(this, TapTarget.RecStop);
+        DragAndTapListener bmTouch = new(this, TapTarget.Bookmark);
+        pillContainer.SetOnTouchListener(containerTouch);
+        recStopBtn.SetOnTouchListener(recTouch);
+        bookmarkBtn.SetOnTouchListener(bmTouch);
+
+        RefreshPillVisuals();
+    }
+
+    enum TapTarget {
+        Container,
+        RecStop,
+        Bookmark
+    }
+
+    sealed class DragAndTapListener(FloatingRecorderOverlayController owner, TapTarget target)
+        : Java.Lang.Object, View.IOnTouchListener {
+        public bool OnTouch(View v, MotionEvent e) => owner.HandleTouch(target, v, e);
+    }
+
+    bool HandleTouch(TapTarget target, View v, MotionEvent e) {
+        if (e == null || isDisposed || pillContainer == null) {
+            return false;
+        }
+        switch (e.ActionMasked) {
+            case MotionEventActions.Down:
+                isDragging = true;
+                dragMoved = false;
+                downRawX = e.RawX;
+                downRawY = e.RawY;
+                startDragX = currentX;
+                startDragY = currentY;
+                pillContainer.Animate()?.Cancel();
+                pillContainer.ScaleX = 0.96f;
+                pillContainer.ScaleY = 0.96f;
+                return true;
+
+            case MotionEventActions.Move:
+                if (!isDragging) {
+                    return false;
+                }
+                float dx = e.RawX - downRawX;
+                float dy = e.RawY - downRawY;
+                if (!dragMoved && (dx * dx + dy * dy) >= (dragSlopPx * dragSlopPx)) {
+                    dragMoved = true;
+                }
+                if (dragMoved) {
+                    (float minX, float maxX, float minY, float maxY) = GetSafeBounds();
+                    currentX = Math.Clamp(startDragX + dx, minX, maxX);
+                    currentY = Math.Clamp(startDragY + dy, minY, maxY);
+                    ApplyPositionImmediate();
+                }
+                return true;
+
+            case MotionEventActions.Up:
+            case MotionEventActions.Cancel:
+                bool wasDrag = dragMoved;
+                isDragging = false;
+                dragMoved = false;
+                pillContainer.ScaleX = 1f;
+                pillContainer.ScaleY = 1f;
+                if (e.ActionMasked == MotionEventActions.Up) {
+                    if (wasDrag) {
+                        SnapToNearestEdgeAndPersist();
+                    } else {
+                        OnPillTap(target, v);
+                    }
+                } else if (wasDrag) {
+                    SnapToNearestEdgeAndPersist();
+                }
+                return true;
+
+            default:
+                return false;
+        }
+    }
+
+    void OnPillTap(TapTarget target, View v) {
+        if (isDisposed || isStopping) {
+            return;
+        }
+        try {
+            v?.PerformHapticFeedback(FeedbackConstants.ClockTick);
+        } catch {
+            // Best-effort haptic
+        }
+
+        FlightRecorderState state = DiagnosticFlightRecorderService.State;
+        if (target == TapTarget.Bookmark && state == FlightRecorderState.Recording) {
+            int count = DiagnosticFlightRecorderService.AddBookmark();
+            if (count > 0) {
+                bookmarkBadgeText.Text = $"#{count}";
+                Toast.MakeText(activity, string.Format(S["FlightRecBookmarkToastFmt"], count), ToastLength.Short).Show();
+            }
+            return;
+        }
+
+        if (state == FlightRecorderState.Idle) {
+            FlightRecorderStartOptions opts = buildStartOptions?.Invoke() ?? new FlightRecorderStartOptions {
+                IncludeDuplexInput = store.FloatingRecorderIncludeDuplexInput,
+                SettingsStore = store
+            };
+            (bool ok, _, string err) = DiagnosticFlightRecorderService.StartRecording(activity, opts);
+            if (ok) {
+                RefreshPillVisuals();
+                StartTimerTick();
+                Toast.MakeText(activity, S["FlightRecStartToast"], ToastLength.Short).Show();
+            } else {
+                Toast.MakeText(activity, string.Format(S["FlightRecStartErrFmt"], err), ToastLength.Long).Show();
+            }
+        } else if (state == FlightRecorderState.Recording) {
+            _ = StopAndPromptNamingAsync();
+        }
+    }
+
+    async Task StopAndPromptNamingAsync() {
+        if (isStopping || isDisposed) {
+            return;
+        }
+        isStopping = true;
+        StopTimerTick();
+        RefreshPillVisuals();
+        try {
+            FlightRecordingManifest manifest = await DiagnosticFlightRecorderService.StopRecordingAsync();
+            if (isDisposed || activity.IsFinishing || activity.IsDestroyed) {
+                return;
+            }
+            uiHandler.Post(() => {
+                isStopping = false;
+                RefreshPillVisuals();
+                if (manifest != null) {
+                    onRecordingsChanged?.Invoke();
+                    ShowPostStopNamingModal(manifest);
+                }
+            });
+        } catch (Exception ex) {
+            AppLogger.Warn("RECORDER", $"StopAndPromptNamingAsync: {ex.Message}");
+            uiHandler.Post(() => {
+                isStopping = false;
+                RefreshPillVisuals();
+            });
+        }
+    }
+
+    void OnRecordingAutoStopped(FlightRecordingManifest manifest) {
+        if (isDisposed || manifest == null) {
+            return;
+        }
+        uiHandler.Post(() => {
+            if (isDisposed || activity.IsFinishing || activity.IsDestroyed) {
+                return;
+            }
+            StopTimerTick();
+            RefreshPillVisuals();
+            onRecordingsChanged?.Invoke();
+            ShowPostStopNamingModal(manifest);
+        });
+    }
+
+    void OnRecorderStateChanged(FlightRecorderState state, string _) {
+        if (isDisposed) {
+            return;
+        }
+        uiHandler.Post(() => {
+            if (isDisposed) {
+                return;
+            }
+            RefreshPillVisuals();
+            if (state == FlightRecorderState.Recording && isEnabled && isActivityResumed) {
+                StartTimerTick();
+            } else if (state != FlightRecorderState.Recording) {
+                StopTimerTick();
+            }
+        });
+    }
+
+    void RefreshPillVisuals() {
+        if (isDisposed || pillContainer == null) {
+            return;
+        }
+        FlightRecorderState state = DiagnosticFlightRecorderService.State;
+        bool rec = state == FlightRecorderState.Recording;
+        bool fin = state == FlightRecorderState.Finalizing || isStopping;
+
+        Color borderCol = rec
+            ? OneUiTheme.WithAlpha(OneUiTheme.FunctionalRed, 225)
+            : OneUiTheme.WithAlpha(OneUiTheme.PrimaryHigh, 115);
+        Color bgCol = rec
+            ? Color.Argb(238, 38, 16, 20)
+            : Color.Argb(228, 22, 24, 32);
+        pillContainer.Background = OneUiTheme.CreateRoundedDrawable(activity, bgCol, OneUiTheme.PillCornerDp, borderCol, rec ? 1.5f : 1f);
+
+        Color dotCol = rec
+            ? OneUiTheme.FunctionalRed
+            : (fin ? OneUiTheme.FunctionalAmber : OneUiTheme.WithAlpha(OneUiTheme.FunctionalRed, 155));
+        statusDot.Background = OneUiTheme.CreateRoundedDrawable(activity, dotCol, 99f);
+        statusDot.Alpha = rec ? (pulseBright ? 1f : 0.32f) : 0.9f;
+
+        if (rec) {
+            recStopBtn.Background = OneUiTheme.CreateRoundedDrawable(activity, OneUiTheme.FunctionalRed, 99f);
+            recStopGlyph.Background = OneUiTheme.CreateRoundedDrawable(activity, Color.White, 2.5f);
+            if (recStopGlyph.LayoutParameters is FrameLayout.LayoutParams glp) {
+                int sq = Dp(10);
+                if (glp.Width != sq || glp.Height != sq) {
+                    glp.Width = sq;
+                    glp.Height = sq;
+                    recStopGlyph.LayoutParameters = glp;
+                }
+            }
+            FlightRecorderLiveStatus live = DiagnosticFlightRecorderService.GetLiveStatus();
+            int totalSec = Math.Max(0, (int)Math.Floor(live.ElapsedSeconds));
+            timerText.Text = $"{totalSec / 60:00}:{totalSec % 60:00}";
+            timerText.SetTextColor(Color.White);
+            dividerView.Visibility = ViewStates.Visible;
+            bookmarkBtn.Visibility = ViewStates.Visible;
+            bookmarkBadgeText.Text = live.BookmarkCount > 0 ? $"#{live.BookmarkCount}" : "#";
+        } else if (fin) {
+            recStopBtn.Background = OneUiTheme.CreateRoundedDrawable(activity, OneUiTheme.WithAlpha(OneUiTheme.FunctionalAmber, 210), 99f);
+            recStopGlyph.Background = OneUiTheme.CreateRoundedDrawable(activity, Color.White, 99f);
+            timerText.Text = S["FlightRecPillSaving"];
+            timerText.SetTextColor(OneUiTheme.FunctionalAmber);
+            dividerView.Visibility = ViewStates.Gone;
+            bookmarkBtn.Visibility = ViewStates.Gone;
+        } else {
+            recStopBtn.Background = OneUiTheme.CreateRoundedDrawable(activity, OneUiTheme.WithAlpha(OneUiTheme.FunctionalRed, 48), 99f, OneUiTheme.FunctionalRed, 1.4f);
+            recStopGlyph.Background = OneUiTheme.CreateRoundedDrawable(activity, OneUiTheme.FunctionalRed, 99f);
+            if (recStopGlyph.LayoutParameters is FrameLayout.LayoutParams glp) {
+                int dot = Dp(12);
+                if (glp.Width != dot || glp.Height != dot) {
+                    glp.Width = dot;
+                    glp.Height = dot;
+                    recStopGlyph.LayoutParameters = glp;
+                }
+            }
+            timerText.Text = S["FlightRecPillRec"];
+            timerText.SetTextColor(OneUiTheme.TextPrimary);
+            dividerView.Visibility = ViewStates.Gone;
+            bookmarkBtn.Visibility = ViewStates.Gone;
+        }
+
+        // Re-clamp once width changes (Idle <-> Recording)
+        if (isEnabled && pillContainer.IsAttachedToWindow) {
+            pillContainer.Post(() => {
+                if (!isDisposed && isEnabled) {
+                    ApplyClampedPosition(animateSnap: false);
+                }
+            });
+        }
+    }
+
+    void StartTimerTick() {
+        if (isTimerRunning || isDisposed) {
+            return;
+        }
+        isTimerRunning = true;
+        uiHandler.PostDelayed(OnTimerTick, TimerTickMs);
+    }
+
+    void StopTimerTick() {
+        isTimerRunning = false;
+        uiHandler.RemoveCallbacks(OnTimerTick);
+    }
+
+    void OnTimerTick() {
+        if (!isTimerRunning || isDisposed || !isEnabled || !isActivityResumed) {
+            isTimerRunning = false;
+            return;
+        }
+        if (!DiagnosticFlightRecorderService.IsRecording) {
+            isTimerRunning = false;
+            RefreshPillVisuals();
+            return;
+        }
+        pulseBright = !pulseBright;
+        FlightRecorderLiveStatus live = DiagnosticFlightRecorderService.GetLiveStatus();
+        int totalSec = Math.Max(0, (int)Math.Floor(live.ElapsedSeconds));
+        timerText.Text = $"{totalSec / 60:00}:{totalSec % 60:00}";
+        statusDot.Alpha = pulseBright ? 1f : 0.32f;
+        bookmarkBadgeText.Text = live.BookmarkCount > 0 ? $"#{live.BookmarkCount}" : "#";
+        uiHandler.PostDelayed(OnTimerTick, TimerTickMs);
+    }
+
+    void OnOneUiDialogShown(Dialog dialog) {
+        if (isDisposed || !isEnabled || !isActivityResumed || dialog == null) {
+            return;
+        }
+        if (ReferenceEquals(dialog, suppressedNamingDialog)) {
+            return;
+        }
+        uiHandler.Post(() => {
+            if (isDisposed || !isEnabled || !isActivityResumed || !dialog.IsShowing) {
+                return;
+            }
+            if (ReferenceEquals(dialog, suppressedNamingDialog)) {
+                return;
+            }
+            TryPromoteToDialogSubPanel(dialog);
+        });
+    }
+
+    void OnOneUiDialogDismissed(Dialog dialog) {
+        if (isDisposed) {
+            return;
+        }
+        if (ReferenceEquals(dialog, suppressedNamingDialog)) {
+            suppressedNamingDialog = null;
+        }
+        if (ReferenceEquals(attachedDialog, dialog)) {
+            uiHandler.Post(() => {
+                if (isDisposed) {
+                    return;
+                }
+                DetachSubPanelOnly();
+                if (isEnabled && isActivityResumed) {
+                    AttachToBestHost();
+                }
+            });
+        }
+    }
+
+    void AttachToBestHost() {
+        if (isDisposed || !isEnabled || pillContainer == null) {
+            return;
+        }
+        Dialog topDlg = OneUiModalDialog.GetTopActiveDialog();
+        if (topDlg != null && !ReferenceEquals(topDlg, suppressedNamingDialog) && TryPromoteToDialogSubPanel(topDlg)) {
+            return;
+        }
+        AttachToRootHost();
+    }
+
+    void AttachToRootHost() {
+        if (isDisposed || pillContainer == null) {
+            return;
+        }
+        DetachSubPanelOnly();
+        if (ReferenceEquals(pillContainer.Parent, rootHost)) {
+            pillContainer.Visibility = ViewStates.Visible;
+            pillContainer.BringToFront();
+            ApplyClampedPosition(animateSnap: false);
+            return;
+        }
+        RemoveFromViewParentIfAny();
+        FrameLayout.LayoutParams lp = new(ViewGroup.LayoutParams.WrapContent, ViewGroup.LayoutParams.WrapContent) {
+            Gravity = GravityFlags.Top | GravityFlags.Start
+        };
+        rootHost.AddView(pillContainer, lp);
+        pillContainer.Visibility = ViewStates.Visible;
+        pillContainer.BringToFront();
+        pillContainer.Post(() => {
+            if (!isDisposed && isEnabled) {
+                ApplyClampedPosition(animateSnap: false);
+            }
+        });
+    }
+
+    bool TryPromoteToDialogSubPanel(Dialog dialog) {
+        if (isDisposed || activity.IsFinishing || activity.IsDestroyed || dialog == null || !dialog.IsShowing) {
+            return false;
+        }
+        if (ReferenceEquals(attachedDialog, dialog) && pillContainer.IsAttachedToWindow) {
+            return true;
+        }
+        View decor = dialog.Window?.DecorView;
+        IBinder token = decor?.WindowToken;
+        if (decor == null || !decor.IsAttachedToWindow || token == null) {
+            return false;
+        }
+        IWindowManager wm = activity.WindowManager;
+        if (wm == null) {
+            return false;
+        }
+
+        DetachFromCurrentHost();
+        EnsurePositionInitialized();
+        (float minX, float maxX, float minY, float maxY) = GetSafeBounds();
+        currentX = Math.Clamp(currentX, minX, maxX);
+        currentY = Math.Clamp(currentY, minY, maxY);
+
+        WindowManagerLayoutParams lp = new(
+            ViewGroup.LayoutParams.WrapContent,
+            ViewGroup.LayoutParams.WrapContent,
+            WindowManagerTypes.ApplicationSubPanel,
+            WindowManagerFlags.NotFocusable | WindowManagerFlags.LayoutInScreen | WindowManagerFlags.HardwareAccelerated,
+            Format.Translucent) {
+            Gravity = GravityFlags.Top | GravityFlags.Start,
+            Token = token,
+            X = (int)Math.Round(currentX),
+            Y = (int)Math.Round(currentY)
+        };
+
+        try {
+            pillContainer.TranslationX = 0f;
+            pillContainer.TranslationY = 0f;
+            pillContainer.Visibility = ViewStates.Visible;
+            wm.AddView(pillContainer, lp);
+            attachedDialog = dialog;
+            subPanelParams = lp;
+            return true;
+        } catch (Exception ex) {
+            // KILL W64-WIN-03: Never crash on BadTokenException; fall back cleanly to MainActivity rootFrameHost
+            AppLogger.Warn("RECORDER", $"SubPanel attach fallback to rootHost: {ex.Message}");
+            attachedDialog = null;
+            subPanelParams = null;
+            AttachToRootHost();
+            return false;
+        }
+    }
+
+    void DetachFromCurrentHost() {
+        DetachSubPanelOnly();
+        RemoveFromViewParentIfAny();
+    }
+
+    void DetachSubPanelOnly() {
+        if (attachedDialog == null && subPanelParams == null) {
+            return;
+        }
+        attachedDialog = null;
+        subPanelParams = null;
+        if (pillContainer != null && pillContainer.IsAttachedToWindow && pillContainer.Parent == null) {
+            try {
+                activity.WindowManager?.RemoveViewImmediate(pillContainer);
+            } catch {
+                // Window already torn down
+            }
+        }
+    }
+
+    void RemoveFromViewParentIfAny() {
+        if (pillContainer?.Parent is ViewGroup vg) {
+            try {
+                vg.RemoveView(pillContainer);
+            } catch {
+                // Best-effort detach
+            }
+        }
+    }
+
+    void EnsurePositionInitialized() {
+        if (positionInitialized) {
+            return;
+        }
+        (float minX, float maxX, float minY, float maxY) = GetSafeBounds();
+        float xFrac = store.FloatingRecorderPosXFrac;
+        float yFrac = store.FloatingRecorderPosYFrac;
+        currentX = minX + Math.Clamp(xFrac, 0f, 1f) * Math.Max(0f, maxX - minX);
+        currentY = minY + Math.Clamp(yFrac, 0f, 1f) * Math.Max(0f, maxY - minY);
+        positionInitialized = true;
+    }
+
+    (float minX, float maxX, float minY, float maxY) GetSafeBounds() {
+        int screenW = rootHost.Width > 0 ? rootHost.Width : (activity.Resources?.DisplayMetrics?.WidthPixels ?? 1080);
+        int screenH = rootHost.Height > 0 ? rootHost.Height : (activity.Resources?.DisplayMetrics?.HeightPixels ?? 2340);
+        int pillW = pillContainer.Width > 0 ? pillContainer.Width : Dp(124);
+        int pillH = pillContainer.Height > 0 ? pillContainer.Height : Dp(44);
+        int pad = Dp(8);
+        float minX = insetLeftPx + pad;
+        float maxX = Math.Max(minX, screenW - insetRightPx - pillW - pad);
+        float minY = insetTopPx + pad;
+        float maxY = Math.Max(minY, screenH - insetBottomPx - pillH - Dp(14));
+        return (minX, maxX, minY, maxY);
+    }
+
+    void ApplyClampedPosition(bool animateSnap) {
+        if (pillContainer == null) {
+            return;
+        }
+        EnsurePositionInitialized();
+        (float minX, float maxX, float minY, float maxY) = GetSafeBounds();
+        currentX = Math.Clamp(currentX, minX, maxX);
+        currentY = Math.Clamp(currentY, minY, maxY);
+        if (animateSnap && attachedDialog == null) {
+            pillContainer.Animate()
+                .TranslationX(currentX)
+                .TranslationY(currentY)
+                .SetDuration(190)
+                .SetInterpolator(new Android.Views.Animations.PathInterpolator(0.22f, 1f, 0.36f, 1f))
+                .Start();
+        } else {
+            ApplyPositionImmediate();
+        }
+    }
+
+    void ApplyPositionImmediate() {
+        if (pillContainer == null) {
+            return;
+        }
+        if (attachedDialog != null && subPanelParams != null && pillContainer.IsAttachedToWindow) {
+            subPanelParams.X = (int)Math.Round(currentX);
+            subPanelParams.Y = (int)Math.Round(currentY);
+            try {
+                activity.WindowManager?.UpdateViewLayout(pillContainer, subPanelParams);
+            } catch {
+                // Ignore transient layout update errors while dialog is closing
+            }
+        } else {
+            pillContainer.TranslationX = currentX;
+            pillContainer.TranslationY = currentY;
+        }
+    }
+
+    void SnapToNearestEdgeAndPersist() {
+        (float minX, float maxX, float minY, float maxY) = GetSafeBounds();
+        float midX = (minX + maxX) * 0.5f;
+        currentX = currentX <= midX ? minX : maxX;
+        currentY = Math.Clamp(currentY, minY, maxY);
+
+        float spanX = Math.Max(1f, maxX - minX);
+        float spanY = Math.Max(1f, maxY - minY);
+        store.FloatingRecorderPosXFrac = Math.Clamp((currentX - minX) / spanX, 0f, 1f);
+        store.FloatingRecorderPosYFrac = Math.Clamp((currentY - minY) / spanY, 0.06f, 0.88f);
+        ApplyClampedPosition(animateSnap: true);
+    }
+
+    void ShowPostStopNamingModal(FlightRecordingManifest manifest) {
+        if (isDisposed || manifest == null || activity.IsFinishing || activity.IsDestroyed) {
+            return;
+        }
+
+        LinearLayout body = new(activity) { Orientation = Orientation.Vertical };
+        body.SetPadding(0, Dp(2), 0, Dp(4));
+
+        string audioTag = !string.IsNullOrEmpty(manifest.AudioOutputFile)
+            ? $"{manifest.AudioSampleRate / 1000.0:0.#}kHz {(manifest.FlacCompressed ? "FLAC" : "WAV")}"
+            : S["FlightRecAudioNone"];
+        string summaryLine = string.Format(
+            CultureInfo.InvariantCulture,
+            S["FlightRecNameSummaryFmt"],
+            manifest.DurationSeconds,
+            audioTag,
+            Math.Max(1L, manifest.TotalBytes / 1024L),
+            manifest.JankCount,
+            manifest.GlitchWindows,
+            manifest.ErrorCount);
+        TextView summaryTv = new(activity) {
+            Text = summaryLine,
+            TextSize = 11.5f
+        };
+        summaryTv.SetTextColor(OneUiTheme.PrimaryHigh);
+        summaryTv.Typeface = OneUiTheme.GetAppleFontBold(activity);
+        summaryTv.SetPadding(Dp(10), Dp(7), Dp(10), Dp(7));
+        summaryTv.Background = OneUiTheme.CreateRoundedDrawable(
+            activity,
+            OneUiTheme.WithAlpha(OneUiTheme.Primary, 36),
+            12f,
+            OneUiTheme.WithAlpha(OneUiTheme.Primary, 115),
+            1f);
+        body.AddView(summaryTv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.WrapContent) {
+            BottomMargin = Dp(8)
+        });
+
+        if (manifest.StoppedByCap && !string.IsNullOrEmpty(manifest.CapReason)) {
+            TextView capTv = new(activity) {
+                Text = string.Format(S["FlightRecAutoStopCapFmt"], manifest.CapReason),
+                TextSize = 11.2f
+            };
+            capTv.SetTextColor(OneUiTheme.FunctionalAmber);
+            capTv.SetPadding(0, 0, 0, Dp(8));
+            body.AddView(capTv);
+        }
+
+        TextView nameLbl = new(activity) {
+            Text = S["FlightRecNameInputLabel"],
+            TextSize = 12f
+        };
+        nameLbl.SetTextColor(OneUiTheme.TextSub);
+        nameLbl.SetPadding(0, Dp(2), 0, Dp(4));
+        body.AddView(nameLbl);
+
+        EditText nameInput = new(activity) {
+            Text = "",
+            Hint = S["FlightRecNameInputHint"],
+            TextSize = 13.5f,
+            InputType = InputTypes.ClassText | InputTypes.TextFlagCapSentences
+        };
+        nameInput.SetSingleLine(true);
+        nameInput.SetTextColor(OneUiTheme.TextPrimary);
+        nameInput.SetHintTextColor(OneUiTheme.TextMuted);
+        nameInput.SetPadding(Dp(12), Dp(10), Dp(12), Dp(10));
+        nameInput.Background = OneUiTheme.CreateRoundedDrawable(activity, OneUiTheme.SurfaceModalRow, 14f, OneUiTheme.BorderSubtle, 1f);
+        body.AddView(nameInput, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.WrapContent) {
+            BottomMargin = Dp(8)
+        });
+
+        TextView notesLbl = new(activity) {
+            Text = S["FlightRecNotesInputLabel"],
+            TextSize = 12f
+        };
+        notesLbl.SetTextColor(OneUiTheme.TextSub);
+        notesLbl.SetPadding(0, Dp(2), 0, Dp(4));
+        body.AddView(notesLbl);
+
+        EditText notesInput = new(activity) {
+            Text = "",
+            Hint = S["FlightRecNotesInputHint"],
+            TextSize = 12.5f,
+            InputType = InputTypes.ClassText | InputTypes.TextFlagMultiLine | InputTypes.TextFlagCapSentences
+        };
+        notesInput.SetMinLines(2);
+        notesInput.SetMaxLines(4);
+        notesInput.SetTextColor(OneUiTheme.TextPrimary);
+        notesInput.SetHintTextColor(OneUiTheme.TextMuted);
+        notesInput.SetPadding(Dp(12), Dp(9), Dp(12), Dp(9));
+        notesInput.Background = OneUiTheme.CreateRoundedDrawable(activity, OneUiTheme.SurfaceModalRow, 14f, OneUiTheme.BorderSubtle, 1f);
+        body.AddView(notesInput, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.WrapContent));
+
+        Dialog dlg = OneUiModalDialog.Show(
+            activity,
+            S["FlightRecNameModalTitle"],
+            customContent: body,
+            icon: OneUiIconType.Logs,
+            iconBadgeColor: OneUiTheme.FunctionalRed,
+            positiveText: S["FlightRecSaveBtn"],
+            onPositive: () => {
+                string rawTitle = nameInput.Text?.Trim() ?? "";
+                string rawNotes = notesInput.Text?.Trim() ?? "";
+                string finalTitle = string.IsNullOrWhiteSpace(rawTitle) ? manifest.Name : rawTitle;
+                _ = Task.Run(() => {
+                    (bool ok, FlightRecordingManifest updated, _) =
+                        DiagnosticFlightRecorderService.RenameRecording(manifest.Id, finalTitle, rawNotes);
+                    uiHandler.Post(() => {
+                        if (isDisposed) {
+                            return;
+                        }
+                        onRecordingsChanged?.Invoke();
+                        Toast.MakeText(
+                            activity,
+                            string.Format(S["FlightRecSavedToastFmt"], ok && updated != null ? updated.Name : finalTitle),
+                            ToastLength.Short).Show();
+                    });
+                });
+            },
+            negativeText: S["FlightRecDiscardBtn"],
+            onNegative: () => {
+                // Rule #15: Mandatory 2-step confirmation before destructive discard
+                confirmDestructiveAction?.Invoke(
+                    S["FlightRecDiscardConfirmTitle"],
+                    S["FlightRecDiscardConfirmMsg"],
+                    () => {
+                        _ = Task.Run(() => {
+                            DiagnosticFlightRecorderService.DeleteRecording(manifest.Id);
+                            uiHandler.Post(() => {
+                                if (isDisposed) {
+                                    return;
+                                }
+                                onRecordingsChanged?.Invoke();
+                                Toast.MakeText(activity, S["FlightRecDiscardedToast"], ToastLength.Short).Show();
+                            });
+                        });
+                    },
+                    S["FlightRecDiscardBtn"]);
+            },
+            cancelable: false);
+        suppressedNamingDialog = dlg;
+    }
+
+    public void Dispose() {
+        if (isDisposed) {
+            return;
+        }
+        isDisposed = true;
+        StopTimerTick();
+        OneUiModalDialog.DialogShown -= OnOneUiDialogShown;
+        OneUiModalDialog.DialogDismissed -= OnOneUiDialogDismissed;
+        DiagnosticFlightRecorderService.StateChanged -= OnRecorderStateChanged;
+        DiagnosticFlightRecorderService.RecordingAutoStopped -= OnRecordingAutoStopped;
+        DetachFromCurrentHost();
+    }
+}

@@ -197,6 +197,7 @@ public partial class MainActivity {
 
     void RenderLibraryView() {
         if (libraryListHost == null) return;
+        long recStartTs = DiagnosticFlightRecorderService.IsRecording ? System.Diagnostics.Stopwatch.GetTimestamp() : 0L;
         CancelLibraryRenderPump();
         int myRenderGen = ++libraryRenderGeneration;
         libraryListHost.RemoveAllViews();
@@ -316,6 +317,14 @@ public partial class MainActivity {
 
         if (cacheMetadataMatches) {
             libraryStatusText.Text = FormatRootTabStatusText(libraryCategory, cachedTab.ItemCount, cacheTag);
+            if (recStartTs != 0L) {
+                double elapsedMs = (System.Diagnostics.Stopwatch.GetTimestamp() - recStartTs) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+                string safeQ = hasQuery ? DiagnosticRecorderSecurity.SanitizeText(q.Length > 24 ? q[..24] : q) : "";
+                DiagnosticFlightRecorderService.RecordEvent(
+                    "lib_search",
+                    "LIBRARY",
+                    $"cat={libraryCategory} qLen={q.Length} q='{safeQ}' matches={cachedTab.ItemCount} cacheHit=true ms={elapsedMs:0.00}");
+            }
             if (cachedTab.Container.Parent is ViewGroup oldParent) {
                 oldParent.RemoveView(cachedTab.Container);
             }
@@ -354,6 +363,14 @@ public partial class MainActivity {
             libraryCategory, q, loadedPath, prefFmt, prefsMatchIndex, hasAnyActiveFilter, hasQuery);
         cachedLibraryTabViews[tabIdx] = tabCacheEntry;
         libraryStatusText.Text = FormatRootTabStatusText(libraryCategory, tabCacheEntry.ItemCount, cacheTag);
+        if (recStartTs != 0L) {
+            double elapsedMs = (System.Diagnostics.Stopwatch.GetTimestamp() - recStartTs) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+            string safeQ = hasQuery ? DiagnosticRecorderSecurity.SanitizeText(q.Length > 24 ? q[..24] : q) : "";
+            DiagnosticFlightRecorderService.RecordEvent(
+                "lib_search",
+                "LIBRARY",
+                $"cat={libraryCategory} qLen={q.Length} q='{safeQ}' matches={tabCacheEntry.ItemCount} cacheHit=false ms={elapsedMs:0.00}");
+        }
         libraryListHost.AddView(tabCacheEntry.Container, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.WrapContent));
 

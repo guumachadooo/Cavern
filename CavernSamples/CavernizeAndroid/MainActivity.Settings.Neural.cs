@@ -1456,6 +1456,12 @@ AddDivider(slot2bCard);
         }
         hasLgsrUiHash = true;
         lastLgsrUiHash = curHash;
+        if (DiagnosticFlightRecorderService.IsRecording) {
+            DiagnosticFlightRecorderService.RecordEvent(
+                "lgsr",
+                "LGSR",
+                $"state={diag.State} bypassed={byp} offsetMs={diag.SyncOffsetMs:0.00} coh={diag.AverageCoherence:0.00} driftPpm={diag.DriftPpm:0.0} cplHz={diag.CouplingStartHz:0} spxHz={diag.SpxStartHz:0}");
+        }
 
         if (store != null) {
             if (lgsrEnabledSwitch != null && lgsrEnabledSwitch.Checked != store.LgsrEnabled) {

@@ -1886,6 +1886,27 @@ public sealed partial class AppSettingsStore {
         set => Edit().PutString("quickEqBandsJson", value ?? "").Apply();
     }
 
+    // W64.2: Floating In-App Diagnostic Flight Recorder
+    public bool FloatingRecorderEnabled {
+        get => prefs.GetBoolean("floatingRecorderEnabled", false);
+        set => Edit().PutBoolean("floatingRecorderEnabled", value).Apply();
+    }
+
+    public bool FloatingRecorderIncludeDuplexInput {
+        get => prefs.GetBoolean("floatingRecorderIncludeDuplexIn", false);
+        set => Edit().PutBoolean("floatingRecorderIncludeDuplexIn", value).Apply();
+    }
+
+    public float FloatingRecorderPosXFrac {
+        get => Math.Clamp(prefs.GetFloat("floatingRecorderPosXFrac", 1.0f), 0f, 1f);
+        set => Edit().PutFloat("floatingRecorderPosXFrac", Math.Clamp(value, 0f, 1f)).Apply();
+    }
+
+    public float FloatingRecorderPosYFrac {
+        get => Math.Clamp(prefs.GetFloat("floatingRecorderPosYFrac", 0.24f), 0.06f, 0.88f);
+        set => Edit().PutFloat("floatingRecorderPosYFrac", Math.Clamp(value, 0.06f, 0.88f)).Apply();
+    }
+
     ISharedPreferencesEditor Edit() => prefs.Edit();
 
     public void ApplyGlobals() {

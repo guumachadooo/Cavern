@@ -8754,6 +8754,85 @@ def _py_stage28_w64_1_flight_recorder_core_and_audio_tap_contracts() -> None:
     )
 
 
+def _py_stage29_w64_2_to_w64_5_overlay_hooks_ui_bridge_contracts() -> None:
+    """W64.2-W64.5: Zero-permission floating overlay, user/DSP hooks, Diagnostics UI + 4-lang L10n, and Bridge/CLI puller."""
+    android_root = REPO_ROOT / "CavernSamples" / "CavernizeAndroid"
+    manifest_xml = (android_root / "Properties" / "AndroidManifest.xml").read_text(encoding="utf-8")
+    assert "SYSTEM_ALERT_WINDOW" not in manifest_xml, "W64.2 forbidden SYSTEM_ALERT_WINDOW in AndroidManifest.xml"
+    assert "AudioPlaybackCapture" not in manifest_xml, "W64.2 forbidden AudioPlaybackCapture in AndroidManifest.xml"
+
+    ov_cs = (android_root / "Views" / "FloatingRecorderOverlayController.cs").read_text(encoding="utf-8")
+    for tok in (
+        "WindowManagerTypes.ApplicationSubPanel",
+        "IsAttachedToWindow",
+        "WindowToken",
+        "BadTokenException",
+        "IsEventInsideOverlay(",
+        "ShowPostStopNamingModal(",
+        "confirmDestructiveAction?.Invoke",
+        "OneUiModalDialog.DialogShown",
+        "OneUiModalDialog.DialogDismissed",
+    ):
+        assert tok in ov_cs, f"W64.2 missing {tok} in FloatingRecorderOverlayController.cs"
+    assert "TYPE_APPLICATION_OVERLAY" not in ov_cs and "ApplicationOverlay" not in ov_cs, (
+        "W64.2 overlay must NEVER use TYPE_APPLICATION_OVERLAY"
+    )
+    assert "SetRenderEffect" not in ov_cs, "W64.2 H1 violation: overlay must not use per-frame RenderEffect blur"
+
+    comp_cs = (android_root / "Views" / "OneUiComponents.cs").read_text(encoding="utf-8")
+    for tok in ("event Action<Dialog> DialogShown;", "event Action<Dialog> DialogDismissed;", "GetTopActiveDialog()"):
+        assert tok in comp_cs, f"W64.2 missing {tok} in OneUiComponents.cs"
+
+    main_cs = (android_root / "MainActivity.cs").read_text(encoding="utf-8")
+    for tok in ("floatingRecorderOverlay", "DispatchTouchEvent(", "DispatchKeyEvent(", "IsPasswordEditText(", "IsEventInsideOverlay("):
+        assert tok in main_cs, f"W64.2/3 missing {tok} in MainActivity.cs"
+
+    # W64.3 zero-cost instrumentation hooks
+    hook_checks = [
+        ("MainActivity.Navigation.cs", '"tab_switch"'),
+        ("MainActivity.NowPlayingSheet.cs", '"ui_morph"'),
+        ("MainActivity.PlayerMusic.LibraryViews.cs", '"lib_search"'),
+        ("MainActivity.MediaLoader.cs", '"variant_hotswap"'),
+        ("MainActivity.MediaLoader.cs", '"track_switch"'),
+        ("MainActivity.Settings.Audio.cs", '"loudness"'),
+        ("MainActivity.Settings.Neural.cs", '"lgsr"'),
+        ("MainActivity.Coordinator.cs", '"state_diff"'),
+    ]
+    for fname, marker in hook_checks:
+        src = (android_root / fname).read_text(encoding="utf-8")
+        assert marker in src and "DiagnosticFlightRecorderService.IsRecording" in src, (
+            f"W64.3 missing {marker} guarded by IsRecording in {fname}"
+        )
+
+    # W64.4 Diagnostics UI + 2-step delete + 4-lang L10n parity + <2000L monolith cap
+    diag_cs = (android_root / "MainActivity.Settings.Diagnostics.cs").read_text(encoding="utf-8")
+    for tok in ("FlightRecSectionTitle", "RefreshFlightRecorderUi()", "ShowSavedRecordingsManagerModal()", "ConfirmDestructiveAction", "UploadFlightRecordingSummaryAsync"):
+        assert tok in diag_cs, f"W64.4 missing {tok} in MainActivity.Settings.Diagnostics.cs"
+
+    required_keys = (
+        "FlightRecSectionTitle", "FlightRecEnableSwitch", "FlightRecManageBtn",
+        "FlightRecNameModalTitle", "FlightRecDiscardConfirmTitle", "FlightRecDeleteConfirmTitle",
+        "FlightRecShareZipBtn", "FlightRecUploadBtn", "FlightRecDeleteBtn",
+    )
+    for lang_file in ("AndroidStrings.cs", "AndroidStrings.PtBr.cs", "AndroidStrings.Hu.cs", "AndroidStrings.Zh.cs"):
+        lsrc = (android_root / "Language" / lang_file).read_text(encoding="utf-8")
+        assert len(lsrc.splitlines()) <= 2000, f"W64.4 {lang_file} exceeds 2000L monolith limit ({len(lsrc.splitlines())}L)"
+        for k in required_keys:
+            assert f'"{k}"' in lsrc, f"W64.4 missing key {k} in {lang_file}"
+
+    # W64.5 Cloud sync, Bridge opcodes 56 & 57, audio blob upload, CLI puller
+    cloud_cs = (android_root / "Services" / "CloudLogSyncService.cs").read_text(encoding="utf-8")
+    assert "UploadFlightRecordingSummaryAsync(" in cloud_cs, "W64.5 missing UploadFlightRecordingSummaryAsync"
+    bridge_cs = (android_root / "Services" / "LiveDiagnosticBridgeService.cs").read_text(encoding="utf-8")
+    assert "RecordingsList = 56" in bridge_cs and "RecordingGet = 57" in bridge_cs, "W64.5 missing opcodes 56/57"
+    cmds_cs = (android_root / "Services" / "LiveDiagnosticBridgeService.Commands.cs").read_text(encoding="utf-8")
+    for tok in ("BridgeCommandOpcode.RecordingsList", "BridgeCommandOpcode.RecordingGet", "UploadBinaryFileToCloudflareBlobAsync", "/v1/blob/chunk", "/v1/blob/commit"):
+        assert tok in cmds_cs, f"W64.5 missing {tok} in LiveDiagnosticBridgeService.Commands.cs"
+    client_py = (REPO_ROOT / ".agents" / "agent" / "omni_agent_client.py").read_text(encoding="utf-8")
+    for tok in ('"recordings-list"', '"recording-pull"', '"recordings_list"', '"recording_get"', "/v1/blob/chunk"):
+        assert tok in client_py, f"W64.5 missing {tok} in omni_agent_client.py"
+
+
 PYTHON_CHECKS = [
     ("PY_StudioExportLifecycle_StreamingExportSink_FlacVsLgsr", _py_studio_export_lifecycle_check),
     ("PY_SpatialChoreo_SpatialGovernor_CntcAndMoodDigest", _py_spatial_choreo_cntc_and_mood_check),
@@ -8785,6 +8864,7 @@ PYTHON_CHECKS = [
     ("PY_T26_W62_6_ForwardXfade_Loudness_TwinCache_Library_Contracts", _py_stage26_w62_6_forward_xfade_loudness_twincache_library_contracts),
     ("PY_T27_W63_VocalStability_Loudness_LibraryCache_Backdrop_Morph_Contracts", _py_stage27_w63_vocal_stability_loudness_cache_backdrop_morph_contracts),
     ("PY_T28_W64_1_FlightRecorderCore_And_AudioTap_Contracts", _py_stage28_w64_1_flight_recorder_core_and_audio_tap_contracts),
+    ("PY_T29_W64_2_To_W64_5_Overlay_Hooks_Ui_L10n_Bridge_Contracts", _py_stage29_w64_2_to_w64_5_overlay_hooks_ui_bridge_contracts),
 ]
 
 

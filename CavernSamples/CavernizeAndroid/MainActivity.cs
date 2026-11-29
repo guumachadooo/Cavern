@@ -203,6 +203,10 @@ public partial class MainActivity : Activity, ICavernizeApp {
     volatile bool isRunningUiSelfAudit;
     SystemVolumeBroadcastReceiver systemVolumeReceiver;
     SystemVolumeContentObserver systemVolumeObserver;
+    FloatingRecorderOverlayController floatingRecorderOverlay;
+    readonly int[] touchHitLocBuf = new int[2];
+    float lastRecordedTouchDownX;
+    float lastRecordedTouchDownY;
 
     // Dynamic One UI 9 Color Tokens (automatically adapt to system Wallpaper Palette on API 31+)
     static Color ColBg => OneUiTheme.BgScreen;
@@ -483,6 +487,7 @@ public partial class MainActivity : Activity, ICavernizeApp {
         base.OnResume();
         isActivityResumed = true;
         ResumeTelemetryTimer();
+        floatingRecorderOverlay?.OnActivityResumed();
         LiveDiagnosticBridgeService.StartDirectAgentBridge(this, store);
         SyncUiFromSystemMediaVolume(updateEngine: true);
         if (!string.IsNullOrEmpty(pendingInstallApkPath) &&
@@ -494,12 +499,122 @@ public partial class MainActivity : Activity, ICavernizeApp {
         }
     }
 
+    public override bool DispatchTouchEvent(MotionEvent ev) {
+        if (ev != null && DiagnosticFlightRecorderService.IsRecording) {
+            MotionEventActions act = ev.ActionMasked;
+            if ((act == MotionEventActions.Down || act == MotionEventActions.Up) &&
+                !(floatingRecorderOverlay?.IsEventInsideOverlay(ev) ?? false)) {
+                RecordSafeUiTouchEvent(ev, act);
+            }
+        }
+        return base.DispatchTouchEvent(ev);
+    }
+
     public override bool DispatchKeyEvent(KeyEvent e) {
         bool handled = base.DispatchKeyEvent(e);
         if (e != null && (e.KeyCode == Keycode.VolumeUp || e.KeyCode == Keycode.VolumeDown || e.KeyCode == Keycode.VolumeMute)) {
             uiHandler?.Post(() => SyncUiFromSystemMediaVolume(updateEngine: true));
         }
+        if (e != null && e.Action == KeyEventActions.Down && DiagnosticFlightRecorderService.IsRecording) {
+            if (e.KeyCode is Keycode.VolumeUp or Keycode.VolumeDown or Keycode.VolumeMute or Keycode.Back
+                or Keycode.MediaPlayPause or Keycode.MediaNext or Keycode.MediaPrevious or Keycode.Enter or Keycode.Search) {
+                DiagnosticFlightRecorderService.RecordEvent(
+                    "key",
+                    "UI",
+                    $"Key={e.KeyCode} screen={DescribeCurrentUiScreen()} handled={handled}");
+            }
+        }
         return handled;
+    }
+
+    string DescribeCurrentUiScreen() {
+        if (isNowPlayingSheetOpen) {
+            string sub = activeNowPlayingSubView switch {
+                1 => "Lyrics",
+                2 => "Stage3D",
+                _ => "Cover"
+            };
+            return $"NowPlaying/{sub}";
+        }
+        return activeTab switch {
+            0 => $"Library(sub={libraryCategory},qLen={librarySearchQuery?.Length ?? 0})",
+            1 => "Sound",
+            2 => "Export",
+            _ => $"Tab{activeTab}"
+        };
+    }
+
+    static bool IsPasswordEditText(View v) {
+        if (v is not EditText et) {
+            return false;
+        }
+        Android.Text.InputTypes variation = et.InputType & Android.Text.InputTypes.MaskVariation;
+        return variation == Android.Text.InputTypes.TextVariationPassword ||
+               variation == Android.Text.InputTypes.TextVariationVisiblePassword ||
+               variation == Android.Text.InputTypes.TextVariationWebPassword ||
+               variation == Android.Text.InputTypes.NumberVariationPassword ||
+               et.TransformationMethod is Android.Text.Method.PasswordTransformationMethod;
+    }
+
+    View FindDeepestHitView(View root, float rawX, float rawY, int depth) {
+        if (root == null || root.Visibility != ViewStates.Visible || depth > 24) {
+            return null;
+        }
+        if (floatingRecorderOverlay != null && floatingRecorderOverlay.IsOverlayView(root)) {
+            return null;
+        }
+        root.GetLocationOnScreen(touchHitLocBuf);
+        int left = touchHitLocBuf[0];
+        int top = touchHitLocBuf[1];
+        if (rawX < left || rawX > left + root.Width || rawY < top || rawY > top + root.Height) {
+            return null;
+        }
+        if (root is ViewGroup vg) {
+            for (int i = vg.ChildCount - 1; i >= 0; i--) {
+                View hit = FindDeepestHitView(vg.GetChildAt(i), rawX, rawY, depth + 1);
+                if (hit != null) {
+                    return hit;
+                }
+            }
+        }
+        return root;
+    }
+
+    void RecordSafeUiTouchEvent(MotionEvent ev, MotionEventActions act) {
+        try {
+            if (act == MotionEventActions.Down) {
+                lastRecordedTouchDownX = ev.RawX;
+                lastRecordedTouchDownY = ev.RawY;
+                View hit = FindDeepestHitView(rootFrameHost, ev.RawX, ev.RawY, 0);
+                string viewType = hit?.GetType().Name ?? "Root";
+                string label;
+                if (IsPasswordEditText(hit)) {
+                    label = "[REDACTED_PASSWORD_INPUT]";
+                } else {
+                    string rawLabel = hit?.ContentDescription;
+                    if (string.IsNullOrWhiteSpace(rawLabel) && hit is TextView tv && !IsPasswordEditText(tv)) {
+                        rawLabel = tv.Text;
+                    }
+                    rawLabel = DiagnosticRecorderSecurity.SanitizeText(rawLabel ?? "").Replace('\n', ' ').Trim();
+                    label = rawLabel.Length > 64 ? rawLabel[..64] : rawLabel;
+                }
+                DiagnosticFlightRecorderService.RecordEvent(
+                    "touch",
+                    "UI",
+                    $"DOWN ({ev.RawX:0},{ev.RawY:0}) target={viewType} label='{label}' screen={DescribeCurrentUiScreen()}");
+            } else if (act == MotionEventActions.Up) {
+                float dx = ev.RawX - lastRecordedTouchDownX;
+                float dy = ev.RawY - lastRecordedTouchDownY;
+                if ((dx * dx + dy * dy) >= 576f) {
+                    DiagnosticFlightRecorderService.RecordEvent(
+                        "gesture",
+                        "UI",
+                        $"DRAG_END dx={dx:0} dy={dy:0} screen={DescribeCurrentUiScreen()}");
+                }
+            }
+        } catch {
+            // Never disrupt touch dispatch
+        }
     }
 
     void RegisterSystemVolumeListeners() {
@@ -567,6 +682,7 @@ public partial class MainActivity : Activity, ICavernizeApp {
     protected override void OnPause() {
         isActivityResumed = false;
         PauseTelemetryTimer();
+        floatingRecorderOverlay?.OnActivityPaused();
         base.OnPause();
     }
 
@@ -578,6 +694,8 @@ public partial class MainActivity : Activity, ICavernizeApp {
     protected override void OnDestroy() {
         uiDestroyed = true;
         PauseTelemetryTimer();
+        floatingRecorderOverlay?.Dispose();
+        floatingRecorderOverlay = null;
         RecordActiveTrackMeasuredLoudnessIfValid();
         UnregisterSystemVolumeListeners();
         try { nextTrackLoudnessCts?.Cancel(); } catch { }
@@ -836,6 +954,29 @@ public partial class MainActivity : Activity, ICavernizeApp {
         navFrostedHost.Post(() => navFrostedHost?.ScheduleDeferredBlur(220));
         RefreshAllUiState();
         SyncFilterStudioAndToolsFromStore();
+
+        // W64.2: Zero-permission draggable floating diagnostic flight-recorder pill (opt-in via Settings -> Diagnostics)
+        floatingRecorderOverlay?.Dispose();
+        floatingRecorderOverlay = new FloatingRecorderOverlayController(
+            this,
+            rootFrame,
+            store,
+            uiHandler,
+            () => new FlightRecorderStartOptions {
+                IncludeDuplexInput = store?.FloatingRecorderIncludeDuplexInput == true,
+                CompressAudioToFlac = true,
+                SettingsStore = store,
+                AudioOutput = audioOutput,
+                InitialScreen = DescribeCurrentUiScreen()
+            },
+            ConfirmDestructiveAction,
+            () => {
+                if (!uiDestroyed) {
+                    RunOnUiThread(RefreshFlightRecorderUi);
+                }
+            });
+        floatingRecorderOverlay.UpdateInsets(insetLeftPx, insetTopPx, insetRightPx, insetBarsBottomPx);
+        floatingRecorderOverlay.SetEnabled(store.FloatingRecorderEnabled);
     }
 
     sealed class RootInsetsListener(Action<WindowInsets> onApply) : Java.Lang.Object, View.IOnApplyWindowInsetsListener {
@@ -1004,6 +1145,7 @@ public partial class MainActivity : Activity, ICavernizeApp {
                 }
             }
         }
+        floatingRecorderOverlay?.UpdateInsets(insetLeftPx, insetTopPx, insetRightPx, scrollBottom);
     }
 
     bool HasInternalBackStep() =>

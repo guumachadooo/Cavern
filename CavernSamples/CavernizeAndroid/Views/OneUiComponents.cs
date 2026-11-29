@@ -218,6 +218,12 @@ public static class OneUiModalDialog {
     static readonly object activeDialogsLock = new();
     static readonly ConditionalWeakTable<Dialog, HelpActionState> helpStates = new();
 
+    /// <summary>Raised on the UI thread after a <see cref="OneUiModalDialog"/> is shown and attached.</summary>
+    public static event Action<Dialog> DialogShown;
+
+    /// <summary>Raised when a tracked <see cref="OneUiModalDialog"/> is dismissed or detached.</summary>
+    public static event Action<Dialog> DialogDismissed;
+
     public static IReadOnlyList<Dialog> GetActiveDialogs() {
         List<Dialog> live = [];
         lock (activeDialogsLock) {
@@ -230,6 +236,18 @@ public static class OneUiModalDialog {
             }
         }
         return live;
+    }
+
+    public static Dialog GetTopActiveDialog() {
+        lock (activeDialogsLock) {
+            for (int i = activeDialogs.Count - 1; i >= 0; i--) {
+                if (activeDialogs[i].TryGetTarget(out Dialog d) && d != null && d.IsShowing) {
+                    return d;
+                }
+                activeDialogs.RemoveAt(i);
+            }
+        }
+        return null;
     }
 
     public static int DismissAllActiveDialogs() {
@@ -258,11 +276,22 @@ public static class OneUiModalDialog {
     }
 
     static void UnregisterActiveDialog(Dialog dialog) {
+        bool removed = false;
         lock (activeDialogsLock) {
             for (int i = activeDialogs.Count - 1; i >= 0; i--) {
                 if (!activeDialogs[i].TryGetTarget(out Dialog existing) || existing == null || ReferenceEquals(existing, dialog)) {
+                    if (ReferenceEquals(existing, dialog)) {
+                        removed = true;
+                    }
                     activeDialogs.RemoveAt(i);
                 }
+            }
+        }
+        if (removed) {
+            try {
+                DialogDismissed?.Invoke(dialog);
+            } catch {
+                // Never disrupt dialog dismissal
             }
         }
     }
@@ -445,6 +474,15 @@ public static class OneUiModalDialog {
         frame.ViewDetachedFromWindow += (_, _) => UnregisterActiveDialog(dialog);
 
         dialog.Show();
+        frame.Post(() => {
+            if (dialog.IsShowing) {
+                try {
+                    DialogShown?.Invoke(dialog);
+                } catch {
+                    // Never disrupt dialog presentation
+                }
+            }
+        });
         card.Alpha = 0f;
         card.ScaleX = OneUiTheme.QsEditRestScale;
         card.ScaleY = OneUiTheme.QsEditRestScale;

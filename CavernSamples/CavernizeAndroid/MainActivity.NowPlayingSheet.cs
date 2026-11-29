@@ -1,9 +1,11 @@
 using Android.Animation;
 using Android.Graphics;
+using Android.OS;
 using Android.Text;
 using Android.Views;
 using Android.Widget;
 
+using CavernizeAndroid.Services;
 using CavernizeAndroid.Theme;
 using CavernizeAndroid.Views;
 
@@ -653,12 +655,24 @@ public partial class MainActivity {
     /// Animates sheet bounds/translation/scale/alpha, dynamic ViewOutlineProvider corner radius (22dp -> 0dp),
     /// inverse mini-player transform, and shared hero artwork scale/translation with zero RequestLayout calls.
     /// </summary>
+    long lastMorphRecordedMs;
+
     void ApplyNowPlayingMorphProgress(float progress) {
         if (uiDestroyed || nowPlayingSheetHost == null) {
             return;
         }
         float p = Math.Clamp(progress, 0f, 1f);
         nowPlayingMorphProgress = p;
+        if (DiagnosticFlightRecorderService.IsRecording) {
+            long nowMs = SystemClock.ElapsedRealtime();
+            if (p <= 0.01f || p >= 0.99f || nowMs - lastMorphRecordedMs >= 250L) {
+                lastMorphRecordedMs = nowMs;
+                DiagnosticFlightRecorderService.RecordEvent(
+                    "ui_morph",
+                    "SHEET",
+                    $"nowPlaying morph p={p:0.00} open={isNowPlayingSheetOpen} sub={activeNowPlayingSubView}");
+            }
+        }
 
         float sheetW = nowPlayingSheetHost.Width > 0
             ? nowPlayingSheetHost.Width
@@ -763,6 +777,12 @@ public partial class MainActivity {
         if (!wasOpen) {
             RefreshMusicPlayerUi();
         }
+        if (DiagnosticFlightRecorderService.IsRecording) {
+            DiagnosticFlightRecorderService.RecordEvent(
+                "sheet_open",
+                "SHEET",
+                $"OpenNowPlayingSheet sub={subViewIndex} startP={startProgress:0.00} wasOpen={wasOpen}");
+        }
         SelectNowPlayingSubView(Math.Clamp(subViewIndex, 0, 2));
 
         if (librarySearchInput != null) {
@@ -801,6 +821,12 @@ public partial class MainActivity {
         musicVideoStage?.PauseVideoDecoderOnly();
 
         float startP = fromProgress ?? (nowPlayingMorphProgress > 0.01f ? nowPlayingMorphProgress : 1f);
+        if (DiagnosticFlightRecorderService.IsRecording) {
+            DiagnosticFlightRecorderService.RecordEvent(
+                "sheet_close",
+                "SHEET",
+                $"CloseNowPlayingSheet fromP={startP:0.00}");
+        }
         long dur = (long)Math.Max(130, 260f * Math.Clamp(startP, 0.25f, 1f));
         AnimateNowPlayingMorphTo(0f, startP, dur, hideSheetOnEnd: true);
 
@@ -809,7 +835,14 @@ public partial class MainActivity {
     }
 
     void SelectNowPlayingSubView(int subViewIndex) {
+        int prevSub = activeNowPlayingSubView;
         activeNowPlayingSubView = Math.Clamp(subViewIndex, 0, 2);
+        if (DiagnosticFlightRecorderService.IsRecording && prevSub != activeNowPlayingSubView) {
+            DiagnosticFlightRecorderService.RecordEvent(
+                "sheet_subview",
+                "SHEET",
+                $"subview {prevSub} -> {activeNowPlayingSubView}");
+        }
         UpdateNowPlayingSubViewPillsUi();
 
         bool showStage3d = activeNowPlayingSubView == 2;

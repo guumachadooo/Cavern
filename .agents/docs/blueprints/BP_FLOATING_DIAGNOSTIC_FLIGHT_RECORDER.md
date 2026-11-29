@@ -3,7 +3,8 @@
 > STYLE|lossless symbolic telegraphic EN ONLY (`!articles/copulas/filler`, ops `-> | && || ! w/ w/o`, verbatim paths/symbols).
 
 ## 0. Meta & Lineage
-BP_META|id=BP_FLOATING_DIAGNOSTIC_FLIGHT_RECORDER|format=full|domain_vec=ux-product:1.00,software:0.90,dsp-hw:0.80,security:0.60|door=1-way|tier=T3|status=ACTIVE|h1_wave=W64
+BP_META|id=BP_FLOATING_DIAGNOSTIC_FLIGHT_RECORDER|format=full|domain_vec=ux-product:1.00,software:0.90,dsp-hw:0.80,security:0.60|door=1-way|tier=T3|status=PARTIAL|h1_wave=W64
+HYGIENE_NOTE|W64.1-W64.5 implemented & CI-parity verified; pending post-APK live S25U QAS Q4 verification
 PARENT_ADR|BP_QA_V3_CHAOS_HEADROOM_AND_SCARLETT_DELTA|BP_ECOSYSTEM_COHERENCE_AND_SELF_GOVERNANCE|BP_TRACKB_LIVE_QA_REMEDIATION|BP_V4_REFORM_SPATIAL_AI_ONEUI9
 - `ux-product`: 1-toggle opt-in in `Settings -> Diagnostics`; draggable edge-snapped One UI 9 floating pill above all tabs, `NowPlayingSheet`, & `OneUiModalDialog` windows w/ `Record` / `Stop` / `Bookmark` + post-stop Bug-Name modal; `<=0.15ms` UI overhead & `100%` 4-lang l10n parity.
 - `dsp-hw`: zero-GC, zero-lock SPSC post-DSP PCM output tap (`AndroidAudioOutput.cs` before Path B `libusb` / Path A `AAudio` / `AudioTrack`) + optional active duplex input tap reusing `Cavern/ProAudio/LockFreeAudioRingBuffer.cs`, plus per-100ms LUFS/peak/dropout envelope (`<0.05ms/blk`, `0 B` RT GC).

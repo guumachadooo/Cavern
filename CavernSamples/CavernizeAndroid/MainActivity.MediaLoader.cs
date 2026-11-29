@@ -663,8 +663,20 @@ public partial class MainActivity {
                             armLgsrStandbyDelay: armStandby);
                         lastLoudnessMeasuredPath = targetResolvedPath ?? "";
                         swapped = true;
+                        if (DiagnosticFlightRecorderService.IsRecording) {
+                            DiagnosticFlightRecorderService.RecordEvent(
+                                "variant_hotswap",
+                                "AUDIO",
+                                $"ok=true codec={readyTrack.Codec} sr={readyTrack.SampleRate} sameSong={sameSong} liveSec={liveSec:0.00} offsetSamples={timelineOffsetSamples:0.0} driftPpm={timelineDriftPpm:0.0} primedLufs={targetPrimedLufs:0.0} twin={(preboundTwin != null)} standby={armStandby}");
+                        }
                     } catch (Exception swapEx) {
                         AppLogger.Warn($"HotSwapTrackSeamless fallback: {swapEx.Message}");
+                        if (DiagnosticFlightRecorderService.IsRecording) {
+                            DiagnosticFlightRecorderService.RecordEvent(
+                                "variant_hotswap",
+                                "AUDIO",
+                                $"ok=false codec={readyTrack.Codec} sr={readyTrack.SampleRate} err={DiagnosticRecorderSecurity.SanitizeText(swapEx.Message)}");
+                        }
                         swapped = false;
                     }
                 }
@@ -1126,6 +1138,12 @@ public partial class MainActivity {
 
         bool shouldAutoPlay = pendingAutoPlayAfterLoad;
         pendingAutoPlayAfterLoad = false;
+        if (DiagnosticFlightRecorderService.IsRecording) {
+            DiagnosticFlightRecorderService.RecordEvent(
+                "track_switch",
+                "AUDIO",
+                $"codec={selectedTrack.Codec} sr={selectedTrack.SampleRate} supported={selectedTrack.Supported} autoPlay={shouldAutoPlay} hdr='{DiagnosticRecorderSecurity.SanitizeText(selectedTrack.FormatHeader ?? "")}'");
+        }
 
         if (selectedTrack.Codec == Codec.TrueHD) {
             AppLogger.Info($"Selected TrueHD track: {selectedTrack.FormatHeader}");

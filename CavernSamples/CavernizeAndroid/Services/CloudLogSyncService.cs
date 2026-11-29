@@ -484,6 +484,54 @@ public static class CloudLogSyncService {
             .ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// Uploads a named <see cref="DiagnosticFlightRecorderService"/> bundle summary, manifest, and timeline tail
+    /// to Cloudflare Unified Hub (<c>/v1/telemetry/upload</c>) with automatic secret redaction.
+    /// </summary>
+    public static async Task<CloudLogSyncResult> UploadFlightRecordingSummaryAsync(
+        Context context,
+        AppSettingsStore store,
+        string recordingId,
+        CancellationToken ct = default) {
+        if (store == null || string.IsNullOrWhiteSpace(recordingId)) {
+            return new CloudLogSyncResult { Success = false, Message = "Missing recording ID." };
+        }
+        FlightRecordingManifest manifest = DiagnosticFlightRecorderService
+            .ListRecordings(context)
+            .FirstOrDefault(r => string.Equals(r.Id, recordingId, StringComparison.OrdinalIgnoreCase));
+        if (manifest == null) {
+            return new CloudLogSyncResult { Success = false, Message = $"Recording '{recordingId}' not found." };
+        }
+        string summaryMd = DiagnosticFlightRecorderService.BuildRecordingSummaryText(manifest.Id, 80_000, context);
+        Dictionary<string, string> artifacts = new() {
+            ["flight_recording_summary"] = DiagnosticRecorderSecurity.SanitizeText(summaryMd),
+            ["flight_recording_manifest"] = DiagnosticRecorderSecurity.SanitizeText(JsonSerializer.Serialize(manifest))
+        };
+        if (DiagnosticFlightRecorderService.TryGetBundleFilePath(manifest.Id, "timeline.jsonl", out string tlPath, context)) {
+            try {
+                string rawTl = File.ReadAllText(tlPath);
+                if (rawTl.Length > 64_000) {
+                    rawTl = rawTl[^64_000..];
+                }
+                artifacts["flight_recording_timeline"] = DiagnosticRecorderSecurity.SanitizeText(rawTl);
+            } catch {
+                // Summary already includes timeline highlights
+            }
+        }
+        string verdict = manifest.ErrorCount > 0 || manifest.FrozenCount > 0
+            ? "FAIL"
+            : (manifest.JankCount > 0 || manifest.GlitchWindows > 0 || manifest.WarnCount > 0 ? "WARN" : "PASS");
+        string headline = $"FlightRec '{manifest.Name}' ({manifest.Id}, {manifest.DurationSeconds:0.0}s, jank={manifest.JankCount}, glitch={manifest.GlitchWindows}, err={manifest.ErrorCount})";
+        return await UploadBundleToCloudflareAsync(
+            context,
+            store,
+            artifacts,
+            $"flight_recording:{manifest.Id}",
+            verdict,
+            headline,
+            ct).ConfigureAwait(false);
+    }
+
     static async Task<CloudLogSyncResult> UploadBundleToCloudflareAsync(
         Context context,
         AppSettingsStore store,

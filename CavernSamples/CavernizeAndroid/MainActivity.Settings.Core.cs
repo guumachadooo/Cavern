@@ -113,6 +113,11 @@ public partial class MainActivity {
     Switch atmosAwareUpmixSwitch;
     Switch settingsRoomInvertOrbitSwitch;
     OneUiInlineSelector lyricsHighlightSelector;
+    Switch floatingRecorderEnableSwitch, floatingRecorderDuplexSwitch;
+    TextView floatingRecorderStatusText;
+    Button floatingRecorderManageBtn;
+    int cachedFlightRecCount = -1;
+    int flightRecRefreshGen;
 
     sealed class SettingsCardEntry {
         public LinearLayout Card;
