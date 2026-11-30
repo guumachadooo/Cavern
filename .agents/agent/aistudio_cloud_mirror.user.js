@@ -1,12 +1,19 @@
 // ==UserScript==
 // @name         Cavernize AI Studio Cloud Mirror (E2E Zero-Token)
 // @namespace    https://github.com/guumachadooo/Cavern
-// @version      1.4.1
-// @description  Zero-token E2E AI Studio chat & append-only DOM Timeline/Thinking recorder (Simultaneous Local Termux 127.0.0.1 + Cloudflare DO) + 2x2 Google Search Quad-View & Auto-Dot Sender
+// @version      1.4.2
+// @description  Zero-token E2E AI Studio chat & Timeline/Thinking recorder (Local Termux + Cloudflare DO) + Anti-Resuming Keep-Alive + Universal First-Party 2x2 Quad-View (Edge/Bing/Google/Web)
 // @author       Cavernize Ecosystem
 // @match        https://aistudio.google.com/*
 // @match        https://www.google.com/*
 // @match        https://www.google.com.br/*
+// @match        https://www.bing.com/*
+// @match        https://*.bing.com/*
+// @match        https://*.msn.com/*
+// @match        https://ntp.msn.com/*
+// @match        https://*/*
+// @match        http://*/*
+// @exclude      *://*.run.app/*
 // @updateURL    https://raw.githubusercontent.com/guumachadooo/Cavern/master/.agents/agent/aistudio_cloud_mirror.user.js
 // @downloadURL  https://raw.githubusercontent.com/guumachadooo/Cavern/master/.agents/agent/aistudio_cloud_mirror.user.js
 // @run-at       document-start
@@ -15,18 +22,19 @@
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        GM_registerMenuCommand
+// @grant        GM_openInTab
 // @connect      workers.dev
 // @connect      127.0.0.1
 // @connect      localhost
 // @connect      raw.githubusercontent.com
 // ==/UserScript==
 
-/* global globalThis, Buffer, CompressionStream, DecompressionStream, module, unsafeWindow, GM_xmlhttpRequest, GM_getValue, GM_setValue, GM_registerMenuCommand */
+/* global globalThis, Buffer, CompressionStream, DecompressionStream, module, unsafeWindow, GM_xmlhttpRequest, GM_getValue, GM_setValue, GM_registerMenuCommand, GM_openInTab */
 
 (function () {
   "use strict";
 
-  const SCRIPT_VERSION = "1.4.1";
+  const SCRIPT_VERSION = "1.4.2";
   const DEFAULT_RELAY_URL = "https://cavernize-diag-relay.gustavomponciano2.workers.dev";
   const DEFAULT_LOCAL_TERMUX_URL = "http://127.0.0.1:47921";
   const GITHUB_RAW_USERSCRIPT_URL =
@@ -44,6 +52,8 @@
   const STORAGE_KEY_THOUGHTS = "cavern_tm_thoughts_v1";
   const STORAGE_KEY_TIMELINE = "cavern_tm_timeline_v1";
   const STORAGE_KEY_QUAD_BUS = "cavern_tm_quad_bus_v1";
+  const STORAGE_KEY_QUAD_SESSION = "cavern_tm_quad_session_v1";
+  const DEFAULT_AI_STUDIO_QUERY = "Google AI Studio";
 
   const encoder = new TextEncoder();
   const decoder = new TextDecoder();
@@ -1261,6 +1271,179 @@
     return { ok: true, method: "input_only", prompt: textToSend };
   }
 
+  // ==================== PURE QUAD-VIEW, HOST ROUTING & VISIBILITY SHIELD HELPERS ====================
+
+  function classifyHostContext(rawUrl, windowName = "") {
+    try {
+      const u = new URL(String(rawUrl || "https://aistudio.google.com/"));
+      const hostname = String(u.hostname || "").toLowerCase();
+      const search = String(u.search || "");
+      const tileMatch = search.match(/[?&]cavern_quad_tile=([1-4])\b/);
+      const nameMatch = String(windowName || "").match(/^cavern_quad_tile_([1-4])$/);
+      const quadTileNum = tileMatch ? parseInt(tileMatch[1], 10) : nameMatch ? parseInt(nameMatch[1], 10) : 0;
+      const isQuadHostPage = /[?&]cavern_quad_host=1\b/.test(search);
+      const quadSourceUrl = u.searchParams.get("cavern_src") || "";
+      const srcSlotRaw = parseInt(u.searchParams.get("cavern_src_slot") || "0", 10);
+      const quadSourceSlotIdx = Number.isFinite(srcSlotRaw) && srcSlotRaw >= 0 && srcSlotRaw <= 9 ? srcSlotRaw : 0;
+      return {
+        hostname,
+        isPreviewRunApp: /\.run\.app$/i.test(hostname),
+        isAiStudioHost: hostname === "aistudio.google.com",
+        isGoogleHost: /^(?:www\.)?google\.com(?:\.br)?$/i.test(hostname),
+        isEdgeBingHost: /(?:^|\.)(?:bing\.com|msn\.com)$/i.test(hostname),
+        isQuadHostPage,
+        isQuadChildTile: quadTileNum >= 1 && quadTileNum <= 4,
+        quadTileNum,
+        quadSourceUrl,
+        quadSourceSlotIdx,
+      };
+    } catch (_err) {
+      return {
+        hostname: "",
+        isPreviewRunApp: false,
+        isAiStudioHost: false,
+        isGoogleHost: false,
+        isEdgeBingHost: false,
+        isQuadHostPage: false,
+        isQuadChildTile: false,
+        quadTileNum: 0,
+        quadSourceUrl: "",
+        quadSourceSlotIdx: 0,
+      };
+    }
+  }
+
+  function isFrameBlockedOrigin(rawUrl) {
+    try {
+      const u = new URL(String(rawUrl || ""));
+      const h = String(u.hostname || "").toLowerCase();
+      return h === "aistudio.google.com" || h === "accounts.google.com" || h === "myaccount.google.com";
+    } catch (_err) {
+      return false;
+    }
+  }
+
+  function buildGoogleSearchTileUrl(slotIndex, query = "") {
+    // ?igu=1 tells Google Search to omit X-Frame-Options: SAMEORIGIN so all 4 tiles load cleanly inside the 2x2 grid.
+    // Use /search?igu=1 when a query is supplied so Google executes the search immediately (instead of showing an empty /webhp box).
+    const idx = Number.isFinite(Number(slotIndex)) ? Math.max(0, Math.min(9, Number(slotIndex))) : 0;
+    const cleanQ = String(query || "").trim();
+    if (cleanQ) {
+      return `https://www.google.com/search?igu=1&hl=pt-BR&authuser=${idx}&q=${encodeURIComponent(cleanQ)}&cavern_quad_tile=${idx + 1}`;
+    }
+    return `https://www.google.com/webhp?igu=1&hl=pt-BR&authuser=${idx}&cavern_quad_tile=${idx + 1}`;
+  }
+
+  function isHttpUrl(raw) {
+    const lc = String(raw || "").trim().toLowerCase();
+    return lc.startsWith("http://") || lc.startsWith("https://");
+  }
+
+  function buildQuadHostUrl(sourceUrl = "", sourceSlotIdx = 0) {
+    // Hosting the 2x2 Quad window on https://www.google.com/webhp makes all 4 Google tiles 100% SAME-ORIGIN FIRST-PARTY,
+    // so Microsoft Edge sends all real saved Google account cookies (authuser=0..3) instead of isolating third-party iframes!
+    const u = new URL("https://www.google.com/webhp");
+    u.searchParams.set("igu", "1");
+    u.searchParams.set("hl", "pt-BR");
+    u.searchParams.set("cavern_quad_host", "1");
+    const slot = Number.isFinite(Number(sourceSlotIdx)) ? Math.max(0, Math.min(9, Number(sourceSlotIdx))) : 0;
+    u.searchParams.set("cavern_src_slot", String(slot));
+    const cleanSrc = String(sourceUrl || "").trim();
+    if (isHttpUrl(cleanSrc) && !/[?&]cavern_quad_host=1\b/.test(cleanSrc)) {
+      u.searchParams.set("cavern_src", cleanSrc.slice(0, 1200));
+    }
+    return u.toString();
+  }
+
+  function rewriteUrlForQuadTile(rawHref, tileNum, baseUrl = "https://www.google.com/") {
+    const cleanHref = String(rawHref || "").trim();
+    if (!cleanHref || cleanHref.startsWith("#") || /^(?:javascript|mailto|tel|data|blob):/i.test(cleanHref)) {
+      return cleanHref;
+    }
+    try {
+      let u = new URL(cleanHref, baseUrl);
+      const host = String(u.hostname || "").toLowerCase();
+      // Unwrap Google /url?q=... redirect links so clicks navigate cleanly inside the tile
+      if (/^(?:www\.)?google\.com(?:\.br)?$/i.test(host) && u.pathname === "/url") {
+        const target = u.searchParams.get("q") || u.searchParams.get("url") || "";
+        if (isHttpUrl(target)) {
+          u = new URL(target);
+        }
+      }
+      const finalHost = String(u.hostname || "").toLowerCase();
+      if (/^(?:www\.)?google\.com(?:\.br)?$/i.test(finalHost)) {
+        u.searchParams.delete("cavern_quad_host");
+        u.searchParams.delete("cavern_src");
+        u.searchParams.delete("cavern_src_slot");
+        if (!u.searchParams.has("igu")) {
+          u.searchParams.set("igu", "1");
+        }
+      }
+      if (tileNum >= 1 && tileNum <= 4 && !isFrameBlockedOrigin(u.toString()) && /^https?:$/i.test(u.protocol)) {
+        u.searchParams.set("cavern_quad_tile", String(tileNum));
+      }
+      return u.toString();
+    } catch (_err) {
+      return cleanHref;
+    }
+  }
+
+  function resolveQuadTileInitialUrl(slotIndex, sourceUrl = "", sourceSlotIdx = 0) {
+    const idx = Number.isFinite(Number(slotIndex)) ? Math.max(0, Math.min(3, Number(slotIndex))) : 0;
+    const cleanSrc = String(sourceUrl || "").trim();
+    if (idx === 0 && isHttpUrl(cleanSrc) && !/[?&]cavern_quad_host=1\b/.test(cleanSrc)) {
+      if (isFrameBlockedOrigin(cleanSrc)) {
+        // AI Studio / Accounts send X-Frame-Options: DENY; open instant Google Search for Google AI Studio on the same account!
+        return {
+          url: buildGoogleSearchTileUrl(sourceSlotIdx, DEFAULT_AI_STUDIO_QUERY),
+          fromSource: false,
+          xfoFallback: true,
+          sourceUrl: cleanSrc,
+        };
+      }
+      const rewritten = rewriteUrlForQuadTile(cleanSrc, 1, cleanSrc);
+      return {
+        url: rewritten,
+        fromSource: true,
+        xfoFallback: false,
+        sourceUrl: cleanSrc,
+      };
+    }
+    return {
+      url: buildGoogleSearchTileUrl(idx),
+      fromSource: false,
+      xfoFallback: false,
+      sourceUrl: "",
+    };
+  }
+
+  function createVisibilityShieldDescriptor(isEnabledFn, origHiddenGetter, origStateGetter) {
+    return {
+      getHidden() {
+        if (typeof isEnabledFn === "function" && isEnabledFn()) return false;
+        return typeof origHiddenGetter === "function" ? Boolean(origHiddenGetter()) : false;
+      },
+      getVisibilityState() {
+        if (typeof isEnabledFn === "function" && isEnabledFn()) return "visible";
+        return typeof origStateGetter === "function" ? String(origStateGetter() || "visible") : "visible";
+      },
+      shouldBlockEvent(eventType, isWindowTarget = false) {
+        if (!(typeof isEnabledFn === "function" && isEnabledFn())) return false;
+        const t = String(eventType || "").toLowerCase();
+        if (
+          t === "visibilitychange" ||
+          t === "webkitvisibilitychange" ||
+          t === "freeze" ||
+          t === "resume" ||
+          t === "pagehide"
+        ) {
+          return true;
+        }
+        return Boolean(isWindowTarget && t === "blur");
+      },
+    };
+  }
+
   // Export pure core for Node.js unit & Python-interop tests
   const TEST_EXPORTS = {
     SCRIPT_VERSION,
@@ -1291,6 +1474,13 @@
     extractDomTurns,
     harvestThinkingFromNodes,
     autoSendPromptToAiStudio,
+    classifyHostContext,
+    isFrameBlockedOrigin,
+    buildGoogleSearchTileUrl,
+    buildQuadHostUrl,
+    rewriteUrlForQuadTile,
+    resolveQuadTileInitialUrl,
+    createVisibilityShieldDescriptor,
   };
   if (typeof globalThis !== "undefined") {
     globalThis.__CAVERN_TM_EXPORTS__ = TEST_EXPORTS;
@@ -1304,17 +1494,17 @@
     return;
   }
 
-  // Allow running inside Quad-View tile iframes (?cavern_quad_tile=1..4) while blocking preview *.run.app iframes
-  const isQuadChildTile =
-    typeof window.location !== "undefined" && /[?&]cavern_quad_tile=[1-4]\b/.test(String(window.location.search || ""));
-  const isAiStudioHost =
-    typeof window.location !== "undefined" && /^aistudio\.google\.com$/i.test(String(window.location.hostname || ""));
+  const hostCtx = classifyHostContext(window.location ? window.location.href : "", window.name || "");
+  const isQuadChildTile = hostCtx.isQuadChildTile;
+  const isQuadHostPage = hostCtx.isQuadHostPage;
+  const isAiStudioHost = hostCtx.isAiStudioHost;
+  const isGoogleHost = hostCtx.isGoogleHost;
+  const isEdgeBingHost = hostCtx.isEdgeBingHost;
+
+  // Never run inside preview *.run.app apps or unrelated third-party ad/embed iframes
   try {
+    if (hostCtx.isPreviewRunApp) return;
     if (window.self !== window.top && !isQuadChildTile) {
-      return;
-    }
-    // On google.com / google.com.br, only activate if top-level or inside a Quad-View tile
-    if (!isAiStudioHost && !isQuadChildTile && window.self !== window.top) {
       return;
     }
   } catch (_err) {
@@ -1329,7 +1519,13 @@
     pairSecret: "",
     paused: false,
     autoPokeEnabled: true,
+    keepAliveEnabled: true,
+    keepAliveAudioArmed: false,
+    keepAliveWebLockActive: false,
+    keepAliveWakeLockActive: false,
     quadViewOpen: false,
+    quadSourceUrl: hostCtx.quadSourceUrl || "",
+    quadSourceSlotIdx: hostCtx.quadSourceSlotIdx || 0,
     quadSlots: ["/u/0/", "/u/1/", "/u/2/", "/u/3/"],
     status: "unconfigured", // unconfigured | syncing | synced | error | paused
     localTierStatus: "unknown", // ok | offline | unknown
@@ -1374,10 +1570,9 @@
     return qm ? `u${qm[1]}` : "u0";
   }
 
-  function buildGoogleSearchTileUrl(slotIndex, query = "") {
-    // ?igu=1 tells Google Search to omit X-Frame-Options: SAMEORIGIN so all 4 tiles load cleanly inside the 2x2 grid!
-    const qParam = query ? `&q=${encodeURIComponent(query)}` : "";
-    return `https://www.google.com/webhp?igu=1&hl=pt-BR&authuser=${slotIndex}${qParam}&cavern_quad_tile=${slotIndex + 1}`;
+  function getCurrentAccountSlotIdx() {
+    const idx = parseInt(getCurrentAccountSlot().replace("u", ""), 10);
+    return Number.isFinite(idx) && idx >= 0 && idx <= 9 ? idx : 0;
   }
 
   function buildSlotAccountUrl(slotIndex) {
@@ -1395,6 +1590,343 @@
       targetPath = `/u/${slotIndex}${curPath.startsWith("/") ? curPath : `/${curPath}`}`;
     }
     return `https://aistudio.google.com${targetPath}`;
+  }
+
+  // ==================== 4-LAYER ANTI-RESUMING BACKGROUND KEEP-ALIVE (AI STUDIO) ====================
+
+  let keepAliveAudioCtx = null;
+  let keepAliveLockResolver = null;
+  let keepAliveWakeLockSentinel = null;
+
+  function installVisibilityKeepAliveShield() {
+    const pageWin = typeof unsafeWindow !== "undefined" ? unsafeWindow : window;
+    const pageDoc = pageWin.document || document;
+    if (!pageDoc || pageWin.__cavernKeepAliveShieldInstalled) return;
+    pageWin.__cavernKeepAliveShieldInstalled = true;
+
+    const docProto = (pageWin.Document && pageWin.Document.prototype) || Object.getPrototypeOf(pageDoc);
+    const origHiddenDesc = docProto ? Object.getOwnPropertyDescriptor(docProto, "hidden") : null;
+    const origStateDesc = docProto ? Object.getOwnPropertyDescriptor(docProto, "visibilityState") : null;
+    const shield = createVisibilityShieldDescriptor(
+      () => Boolean(state.keepAliveEnabled),
+      origHiddenDesc && origHiddenDesc.get ? () => origHiddenDesc.get.call(pageDoc) : null,
+      origStateDesc && origStateDesc.get ? () => origStateDesc.get.call(pageDoc) : null
+    );
+
+    const patchProp = (target, prop, getter) => {
+      if (!target) return;
+      try {
+        Object.defineProperty(target, prop, {
+          configurable: true,
+          enumerable: true,
+          get: getter,
+        });
+      } catch (_err) {
+        // non-configurable on some engines; capture-phase listener below still blocks events
+      }
+    };
+
+    patchProp(docProto, "hidden", () => shield.getHidden());
+    patchProp(docProto, "webkitHidden", () => shield.getHidden());
+    patchProp(docProto, "visibilityState", () => shield.getVisibilityState());
+    patchProp(docProto, "webkitVisibilityState", () => shield.getVisibilityState());
+    patchProp(pageDoc, "hidden", () => shield.getHidden());
+    patchProp(pageDoc, "visibilityState", () => shield.getVisibilityState());
+
+    const origDocAdd = pageDoc.addEventListener.bind(pageDoc);
+    const origWinAdd = pageWin.addEventListener.bind(pageWin);
+
+    const swallowDocEvent = (ev) => {
+      if (shield.shouldBlockEvent(ev && ev.type, false)) {
+        ev.stopImmediatePropagation();
+      }
+    };
+    const swallowWinEvent = (ev) => {
+      if (shield.shouldBlockEvent(ev && ev.type, true)) {
+        ev.stopImmediatePropagation();
+      }
+    };
+    for (const evName of ["visibilitychange", "webkitvisibilitychange", "freeze", "resume", "pagehide"]) {
+      origDocAdd(evName, swallowDocEvent, true);
+      origWinAdd(evName, swallowWinEvent, true);
+    }
+    origWinAdd("blur", swallowWinEvent, true);
+
+    pageDoc.addEventListener = function (type, listener, options) {
+      if (shield.shouldBlockEvent(type, false)) {
+        return undefined;
+      }
+      return origDocAdd(type, listener, options);
+    };
+    pageWin.addEventListener = function (type, listener, options) {
+      if (shield.shouldBlockEvent(type, true)) {
+        return undefined;
+      }
+      return origWinAdd(type, listener, options);
+    };
+  }
+
+  function armWebLockKeepAlive() {
+    if (!state.keepAliveEnabled || state.keepAliveWebLockActive) return;
+    try {
+      const nav = (typeof unsafeWindow !== "undefined" ? unsafeWindow.navigator : navigator) || navigator;
+      if (!nav || !nav.locks || typeof nav.locks.request !== "function") return;
+      state.keepAliveWebLockActive = true;
+      nav.locks
+        .request("cavern_aistudio_keepalive_v1", () => new Promise((resolve) => {
+          keepAliveLockResolver = resolve;
+        }))
+        .catch(() => {
+          state.keepAliveWebLockActive = false;
+        });
+    } catch (_err) {
+      state.keepAliveWebLockActive = false;
+    }
+  }
+
+  function releaseWebLockKeepAlive() {
+    if (typeof keepAliveLockResolver === "function") {
+      const fn = keepAliveLockResolver;
+      keepAliveLockResolver = null;
+      try {
+        fn();
+      } catch (_err) {
+        // ignore
+      }
+    }
+    state.keepAliveWebLockActive = false;
+  }
+
+  function armSilentAudioKeepAlive() {
+    if (!state.keepAliveEnabled) return;
+    try {
+      const pageWin = typeof unsafeWindow !== "undefined" ? unsafeWindow : window;
+      const AudioCtor = pageWin.AudioContext || pageWin.webkitAudioContext || window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtor) return;
+      if (!keepAliveAudioCtx) {
+        const ctx = new AudioCtor();
+        const gain = ctx.createGain();
+        // -120 dB ultra-silent signal: 100% inaudible, CSP-safe (no media-src data: URL), prevents Chromium background throttling/freeze!
+        gain.gain.value = 0.000001;
+        let srcNode = null;
+        if (typeof ctx.createConstantSource === "function") {
+          srcNode = ctx.createConstantSource();
+          srcNode.offset.value = 1;
+        } else {
+          srcNode = ctx.createOscillator();
+          srcNode.frequency.value = 1;
+        }
+        srcNode.connect(gain);
+        gain.connect(ctx.destination);
+        srcNode.start();
+        keepAliveAudioCtx = ctx;
+      }
+      if (keepAliveAudioCtx.state === "suspended" && typeof keepAliveAudioCtx.resume === "function") {
+        keepAliveAudioCtx.resume().then(() => {
+          state.keepAliveAudioArmed = keepAliveAudioCtx && keepAliveAudioCtx.state === "running";
+          updateUi();
+        }).catch(() => {});
+      } else {
+        state.keepAliveAudioArmed = keepAliveAudioCtx.state === "running";
+      }
+    } catch (_err) {
+      // ignore autoplay restriction until user gesture
+    }
+  }
+
+  function stopSilentAudioKeepAlive() {
+    if (keepAliveAudioCtx) {
+      try {
+        keepAliveAudioCtx.close();
+      } catch (_err) {
+        // ignore
+      }
+      keepAliveAudioCtx = null;
+    }
+    state.keepAliveAudioArmed = false;
+  }
+
+  function armScreenWakeLock() {
+    if (!state.keepAliveEnabled) return;
+    try {
+      const nav = (typeof unsafeWindow !== "undefined" ? unsafeWindow.navigator : navigator) || navigator;
+      if (!nav || !nav.wakeLock || typeof nav.wakeLock.request !== "function") return;
+      if (keepAliveWakeLockSentinel) return;
+      nav.wakeLock
+        .request("screen")
+        .then((sentinel) => {
+          keepAliveWakeLockSentinel = sentinel;
+          state.keepAliveWakeLockActive = true;
+          sentinel.addEventListener("release", () => {
+            keepAliveWakeLockSentinel = null;
+            state.keepAliveWakeLockActive = false;
+          });
+        })
+        .catch(() => {
+          state.keepAliveWakeLockActive = false;
+        });
+    } catch (_err) {
+      // ignore
+    }
+  }
+
+  function installBackgroundKeepAliveEngine() {
+    if (!isAiStudioHost) return;
+    installVisibilityKeepAliveShield();
+    if (state.keepAliveEnabled) {
+      armWebLockKeepAlive();
+      armScreenWakeLock();
+    }
+    const armOnGesture = () => {
+      if (!state.keepAliveEnabled) return;
+      armWebLockKeepAlive();
+      armSilentAudioKeepAlive();
+      armScreenWakeLock();
+    };
+    window.addEventListener("pointerdown", armOnGesture, { capture: true, passive: true });
+    window.addEventListener("touchstart", armOnGesture, { capture: true, passive: true });
+    window.addEventListener("keydown", armOnGesture, { capture: true, passive: true });
+    window.addEventListener("click", armOnGesture, { capture: true, passive: true });
+    // Gentle 25s heartbeat keeps JS timer queue & local Termux channel warm in background
+    setInterval(() => {
+      if (!state.keepAliveEnabled) return;
+      if (keepAliveAudioCtx && keepAliveAudioCtx.state === "suspended") {
+        keepAliveAudioCtx.resume().catch(() => {});
+      }
+      if (!state.keepAliveWebLockActive) {
+        armWebLockKeepAlive();
+      }
+      if (state.localTermuxUrl && state.pairSecret) {
+        buildLocalTermuxAuthHeaders()
+          .then((h) => gmPostOrGet("GET", `${state.localTermuxUrl}/local/userscript/meta`, h, undefined, 2000))
+          .catch(() => {});
+      }
+    }, 25000);
+  }
+
+  // ==================== QUAD CHILD TILE LINK/FORM CONTAINMENT ====================
+
+  function installQuadTileContainment(tileNum) {
+    if (!isQuadChildTile) return;
+    const pageWin = typeof unsafeWindow !== "undefined" ? unsafeWindow : window;
+
+    const ensureBaseSelf = () => {
+      try {
+        const head = document.head || document.documentElement;
+        if (!head) return;
+        let baseEl = document.querySelector("base");
+        if (!baseEl) {
+          baseEl = document.createElement("base");
+          head.insertBefore(baseEl, head.firstChild);
+        }
+        baseEl.setAttribute("target", "_self");
+      } catch (_err) {
+        // ignore
+      }
+    };
+
+    const sanitizeTargetsInRoot = (root) => {
+      if (!root || typeof root.querySelectorAll !== "function") return;
+      try {
+        const links = root.querySelectorAll("a[target], form[target]");
+        for (const el of links) {
+          const t = String(el.getAttribute("target") || "").toLowerCase();
+          if (t && t !== "_self") {
+            el.setAttribute("target", "_self");
+          }
+        }
+      } catch (_err) {
+        // ignore
+      }
+    };
+
+    // Intercept window.open inside tile so popups stay inside this exact tile instead of replacing the full screen!
+    try {
+      pageWin.open = function (url) {
+        if (url) {
+          const next = rewriteUrlForQuadTile(String(url), tileNum, window.location.href);
+          if (next) {
+            window.location.assign(next);
+          }
+        }
+        return pageWin;
+      };
+    } catch (_err) {
+      // ignore
+    }
+
+    // Capture-phase click interceptor keeps every link navigation strictly inside this tile
+    document.addEventListener(
+      "click",
+      (ev) => {
+        try {
+          let cur = ev.target;
+          while (cur && cur !== document && String(cur.tagName || "").toUpperCase() !== "A") {
+            cur = cur.parentNode || cur.parentElement;
+          }
+          if (!cur || String(cur.tagName || "").toUpperCase() !== "A") return;
+          if (isInsideMirrorHost(cur)) return;
+          const rawHref = cur.getAttribute("href") || "";
+          if (!rawHref || rawHref.startsWith("#") || /^javascript:/i.test(rawHref)) return;
+          cur.setAttribute("target", "_self");
+          const rewritten = rewriteUrlForQuadTile(rawHref, tileNum, window.location.href);
+          if (rewritten && rewritten !== cur.href) {
+            cur.setAttribute("href", rewritten);
+          }
+        } catch (_err) {
+          // ignore
+        }
+      },
+      true
+    );
+
+    // Capture-phase form submit interceptor preserves igu=1 & cavern_quad_tile=N on Google Search submits
+    document.addEventListener(
+      "submit",
+      (ev) => {
+        try {
+          const form = ev.target;
+          if (!form || String(form.tagName || "").toUpperCase() !== "FORM") return;
+          form.setAttribute("target", "_self");
+          const action = String(form.getAttribute("action") || window.location.pathname || "");
+          if (isGoogleHost || /google\.com/i.test(action)) {
+            const ensureHidden = (name, val) => {
+              let inp = form.querySelector(`input[name="${name}"]`);
+              if (!inp) {
+                inp = document.createElement("input");
+                inp.type = "hidden";
+                inp.name = name;
+                form.appendChild(inp);
+              }
+              inp.value = String(val);
+            };
+            ensureHidden("igu", "1");
+            ensureHidden("cavern_quad_tile", tileNum);
+          }
+        } catch (_err) {
+          // ignore
+        }
+      },
+      true
+    );
+
+    const bootContainment = () => {
+      ensureBaseSelf();
+      sanitizeTargetsInRoot(document);
+      const target = document.body || document.documentElement;
+      if (target) {
+        const obs = new MutationObserver(() => {
+          ensureBaseSelf();
+          sanitizeTargetsInRoot(document);
+        });
+        obs.observe(target, { childList: true, subtree: true });
+      }
+    };
+    if (document.readyState === "loading") {
+      document.addEventListener("DOMContentLoaded", bootContainment, { once: true });
+    } else {
+      bootContainment();
+    }
   }
 
   function readStoredJson(storageKey = STORAGE_KEY_CFG) {
@@ -1464,6 +1996,17 @@
     }
   }
 
+  function persistConfigSnapshot() {
+    writeStoredJson({
+      relayUrl: state.relayUrl || DEFAULT_RELAY_URL,
+      localTermuxUrl: state.localTermuxUrl || DEFAULT_LOCAL_TERMUX_URL,
+      pairSecret: state.pairSecret || "",
+      paused: Boolean(state.paused),
+      autoPokeEnabled: Boolean(state.autoPokeEnabled),
+      keepAliveEnabled: Boolean(state.keepAliveEnabled),
+    });
+  }
+
   function loadConfig() {
     const parsed = readStoredJson(STORAGE_KEY_CFG);
     if (parsed && typeof parsed === "object") {
@@ -1474,19 +2017,24 @@
       if (parsed.autoPokeEnabled !== undefined) {
         state.autoPokeEnabled = Boolean(parsed.autoPokeEnabled);
       }
+      if (parsed.keepAliveEnabled !== undefined) {
+        state.keepAliveEnabled = Boolean(parsed.keepAliveEnabled);
+      }
     }
     if (!state.relayUrl) state.relayUrl = DEFAULT_RELAY_URL;
     if (!state.localTermuxUrl) state.localTermuxUrl = DEFAULT_LOCAL_TERMUX_URL;
     tryAutoPairFromUrlHash();
     if (state.relayUrl && state.pairSecret) {
       state.status = state.paused ? "paused" : "synced";
-      verifyPairSecretMatchesPublicProfile(state.pairSecret).catch((err) => {
-        state.lastError = String(err && err.message ? err.message : err);
-        state.status = "error";
-        state.uiPanelOpen = true;
-        state.uiConfigOpen = true;
-        updateUi();
-      });
+      if (isAiStudioHost) {
+        verifyPairSecretMatchesPublicProfile(state.pairSecret).catch((err) => {
+          state.lastError = String(err && err.message ? err.message : err);
+          state.status = "error";
+          state.uiPanelOpen = true;
+          state.uiConfigOpen = true;
+          updateUi();
+        });
+      }
     } else {
       state.status = "unconfigured";
     }
@@ -1503,13 +2051,7 @@
     state.paused = Boolean(paused);
     state.lastError = "";
     state.status = state.paused ? "paused" : "synced";
-    writeStoredJson({
-      relayUrl: cleanUrl,
-      localTermuxUrl: state.localTermuxUrl,
-      pairSecret: cleanSecret,
-      paused: state.paused,
-      autoPokeEnabled: state.autoPokeEnabled,
-    });
+    persistConfigSnapshot();
     updateUi();
   }
 
@@ -2512,9 +3054,68 @@
     return el;
   }
 
-  function toggleQuadView() {
+  function openUrlInNewTab(targetUrl) {
+    const clean = String(targetUrl || "").trim();
+    if (!clean) return;
+    try {
+      if (typeof GM_openInTab === "function") {
+        GM_openInTab(clean, { active: true, insert: true, setParent: true });
+        return;
+      }
+    } catch (_err) {
+      // fallback to window.open
+    }
+    try {
+      const w = window.open(clean, "_blank");
+      if (w) return;
+    } catch (_err) {
+      // fallback to location
+    }
+    window.location.assign(clean);
+  }
+
+  function openQuadInNewWindow() {
+    const srcHref = String((window.location && window.location.href) || "").trim();
+    const slotIdx = getCurrentAccountSlotIdx();
+    const sessionPayload = {
+      sourceUrl: srcHref,
+      sourceTitle: String(document.title || "").slice(0, 120),
+      sourceSlotIdx: slotIdx,
+      tsMs: Date.now(),
+    };
+    writeStoredJson(sessionPayload, STORAGE_KEY_QUAD_SESSION);
+    const quadHostUrl = buildQuadHostUrl(srcHref, slotIdx);
+    openUrlInNewTab(quadHostUrl);
+  }
+
+  function resolveEffectiveQuadSource() {
+    let sourceUrl = String(state.quadSourceUrl || "").trim();
+    let sourceSlotIdx = Number.isFinite(state.quadSourceSlotIdx) ? state.quadSourceSlotIdx : getCurrentAccountSlotIdx();
+    if (!sourceUrl) {
+      const saved = readStoredJson(STORAGE_KEY_QUAD_SESSION);
+      if (saved && typeof saved === "object" && saved.sourceUrl) {
+        const ageMs = Date.now() - Number(saved.tsMs || 0);
+        if (ageMs >= 0 && ageMs < 300000) {
+          sourceUrl = String(saved.sourceUrl || "").trim();
+          if (Number.isFinite(Number(saved.sourceSlotIdx))) {
+            sourceSlotIdx = Number(saved.sourceSlotIdx);
+          }
+        }
+      }
+    }
+    if (!sourceUrl && !isQuadHostPage && window.location && window.location.href) {
+      sourceUrl = String(window.location.href);
+    }
+    return { sourceUrl, sourceSlotIdx };
+  }
+
+  function toggleQuadView(forceOpen = null) {
     if (isQuadChildTile) return;
-    state.quadViewOpen = !state.quadViewOpen;
+    const nextOpen = forceOpen === null ? !state.quadViewOpen : Boolean(forceOpen);
+    if (nextOpen === state.quadViewOpen && (!nextOpen || (quadRefs && quadRefs.overlay && quadRefs.overlay.isConnected))) {
+      return;
+    }
+    state.quadViewOpen = nextOpen;
     if (!state.quadViewOpen) {
       if (quadRefs && quadRefs.overlay && quadRefs.overlay.parentNode) {
         quadRefs.overlay.parentNode.removeChild(quadRefs.overlay);
@@ -2526,6 +3127,9 @@
 
     const rootTarget = document.body || document.documentElement;
     if (!rootTarget) return;
+
+    const { sourceUrl, sourceSlotIdx } = resolveEffectiveQuadSource();
+    const sourceIsBlocked = isFrameBlockedOrigin(sourceUrl);
 
     const overlay = makeEl("div", {
       position: "fixed",
@@ -2541,37 +3145,58 @@
     overlay.id = "cavern-tm-quad-overlay";
 
     const topBar = makeEl("div", {
-      height: "34px",
+      "min-height": "36px",
       background: "#0f172a",
       "border-bottom": "1px solid #334155",
       display: "flex",
+      "flex-wrap": "wrap",
       "align-items": "center",
       "justify-content": "space-between",
-      padding: "0 10px",
+      gap: "6px",
+      padding: "4px 10px",
       color: "#f8fafc",
-      "font-size": "11.5px",
+      "font-size": "11px",
       "font-weight": "700",
     });
-    topBar.appendChild(makeEl("span", null, `Cavern Quad 2x2 Mesh (4 Contas na Mesma Tela · Escala 50%)`));
+    const hostModeBadge = isGoogleHost ? "1st-Party Edge" : "Overlay";
+    topBar.appendChild(makeEl("span", null, `Cavern Quad 2x2 (${hostModeBadge} · 50%)`));
 
-    const topActions = makeEl("div", { display: "flex", gap: "6px", "align-items": "center" });
+    const topActions = makeEl("div", { display: "flex", "flex-wrap": "wrap", gap: "5px", "align-items": "center" });
+
+    const topBtnBase = {
+      color: "#f8fafc",
+      "border-radius": "6px",
+      padding: "3px 8px",
+      "font-size": "10.5px",
+      cursor: "pointer",
+      "font-weight": "700",
+    };
+
+    const btnSearchAiAll = makeEl(
+      "button",
+      {
+        ...topBtnBase,
+        background: "#7c3aed",
+        border: "1px solid #a78bfa",
+      },
+      "⚡ Buscar AI Studio (4x)"
+    );
+    btnSearchAiAll.type = "button";
+
     const btnPokeAll = makeEl(
       "button",
       {
+        ...topBtnBase,
         background: "#2563eb",
-        color: "#f8fafc",
         border: "1px solid #60a5fa",
-        "border-radius": "6px",
-        padding: "3px 8px",
-        "font-size": "11px",
-        cursor: "pointer",
-        "font-weight": "700",
       },
       'Enviar "." nas 4'
     );
     btnPokeAll.type = "button";
     btnPokeAll.addEventListener("click", () => {
-      autoSendPromptToAiStudio(".", document);
+      if (isAiStudioHost) {
+        autoSendPromptToAiStudio(".", document);
+      }
       sendPokeSignal("all", "MANUAL_QUAD_POKE_ALL", ".");
       if (quadRefs && Array.isArray(quadRefs.iframes)) {
         for (const ifr of quadRefs.iframes) {
@@ -2586,23 +3211,35 @@
       }
     });
 
+    if (sourceUrl && sourceIsBlocked) {
+      const btnReturnSource = makeEl(
+        "button",
+        {
+          ...topBtnBase,
+          background: "#059669",
+          border: "1px solid #34d399",
+        },
+        "↩ Voltar Aba Origem"
+      );
+      btnReturnSource.type = "button";
+      btnReturnSource.title = sourceUrl;
+      btnReturnSource.addEventListener("click", () => openUrlInNewTab(sourceUrl));
+      topActions.appendChild(btnReturnSource);
+    }
+
     const btnCloseQuad = makeEl(
       "button",
       {
+        ...topBtnBase,
         background: "#dc2626",
-        color: "#f8fafc",
         border: "1px solid #f87171",
-        "border-radius": "6px",
-        padding: "3px 8px",
-        "font-size": "11px",
-        cursor: "pointer",
-        "font-weight": "700",
       },
       "Sair 2x2"
     );
     btnCloseQuad.type = "button";
-    btnCloseQuad.addEventListener("click", () => toggleQuadView());
+    btnCloseQuad.addEventListener("click", () => toggleQuadView(false));
 
+    topActions.appendChild(btnSearchAiAll);
     topActions.appendChild(btnPokeAll);
     topActions.appendChild(btnCloseQuad);
     topBar.appendChild(topActions);
@@ -2620,8 +3257,10 @@
 
     const iframes = [];
     const tileContainers = [];
+    const tileUrlInputs = [];
 
     for (let slotIdx = 0; slotIdx < 4; slotIdx++) {
+      const tileNum = slotIdx + 1;
       const slotName = `u${slotIdx}`;
       const tile = makeEl("div", {
         position: "relative",
@@ -2635,21 +3274,23 @@
         position: "absolute",
         top: "4px",
         left: "6px",
+        "max-width": "calc(100% - 12px)",
         "z-index": "10",
         display: "flex",
-        gap: "4px",
+        "flex-wrap": "wrap",
+        gap: "3px",
         "align-items": "center",
-        background: "rgba(15, 23, 42, 0.88)",
+        background: "rgba(15, 23, 42, 0.90)",
         border: "1px solid #475569",
         "border-radius": "6px",
-        padding: "2px 6px",
+        padding: "2px 5px",
         color: "#e2e8f0",
-        "font-size": "10px",
+        "font-size": "9.5px",
       });
-      tileBar.appendChild(makeEl("span", { "font-weight": "700", color: "#38bdf8" }, `Tela ${slotIdx + 1}`));
+      tileBar.appendChild(makeEl("span", { "font-weight": "700", color: "#38bdf8" }, `T${tileNum}`));
 
       const urlInput = makeEl("input", {
-        width: "92px",
+        width: "84px",
         background: "#020617",
         color: "#f8fafc",
         border: "1px solid #334155",
@@ -2658,11 +3299,19 @@
         "font-size": "9.5px",
       });
       urlInput.type = "text";
-      urlInput.placeholder = "Pesquisar no Google ou URL...";
-      const initialTileUrl = buildGoogleSearchTileUrl(slotIdx);
-      urlInput.value = "";
+      urlInput.placeholder = "Buscar ou URL...";
 
-      // Scaled 50% full-viewport iframe (loads Google Search ?igu=1 without X-Frame-Options block!)
+      const initTile = resolveQuadTileInitialUrl(slotIdx, sourceUrl, sourceSlotIdx);
+      if (initTile.xfoFallback) {
+        urlInput.value = DEFAULT_AI_STUDIO_QUERY;
+      } else if (initTile.fromSource) {
+        urlInput.value = initTile.sourceUrl;
+      } else {
+        urlInput.value = "";
+      }
+      tileUrlInputs.push(urlInput);
+
+      // Scaled 50% full-viewport iframe (same-origin www.google.com preserves Edge saved Google accounts!)
       const ifr = makeEl("iframe", {
         width: "200%",
         height: "200%",
@@ -2671,25 +3320,28 @@
         "transform-origin": "0 0",
         background: "#ffffff",
       });
-      ifr.src = initialTileUrl;
+      ifr.name = `cavern_quad_tile_${tileNum}`;
+      ifr.src = initTile.url;
       iframes.push(ifr);
+
+      const loadTileUrl = (targetUrl) => {
+        if (!targetUrl) return;
+        ifr.src = targetUrl;
+      };
 
       const navigateTileInput = () => {
         const raw = urlInput.value.trim();
         if (!raw) {
-          ifr.src = buildGoogleSearchTileUrl(slotIdx);
+          loadTileUrl(buildGoogleSearchTileUrl(slotIdx));
           return;
         }
         const lowerRaw = raw.toLowerCase();
         if (lowerRaw.startsWith("http://") || lowerRaw.startsWith("https://")) {
-          let targetUrl = raw;
-          if ((lowerRaw.includes("google.com") || lowerRaw.includes("google.com.br")) && !lowerRaw.includes("igu=1")) {
-            targetUrl += (targetUrl.includes("?") ? "&" : "?") + "igu=1";
-          }
-          ifr.src = targetUrl;
+          const rewritten = rewriteUrlForQuadTile(raw, tileNum, window.location.href);
+          loadTileUrl(rewritten || raw);
           return;
         }
-        ifr.src = buildGoogleSearchTileUrl(slotIdx, raw);
+        loadTileUrl(buildGoogleSearchTileUrl(slotIdx, raw));
       };
 
       urlInput.addEventListener("keydown", (ev) => {
@@ -2699,56 +3351,37 @@
         }
       });
 
-      const btnGoogle = makeEl(
-        "button",
-        {
-          background: "#2563eb",
-          color: "#f8fafc",
-          border: "0",
-          "border-radius": "4px",
-          padding: "2px 5px",
-          "font-size": "9.5px",
-          cursor: "pointer",
-          "font-weight": "700",
-        },
-        "Google"
-      );
-      btnGoogle.type = "button";
-      btnGoogle.addEventListener("click", () => {
-        urlInput.value = "";
-        ifr.src = buildGoogleSearchTileUrl(slotIdx);
-      });
+      const miniBtn = {
+        color: "#f8fafc",
+        border: "0",
+        "border-radius": "4px",
+        padding: "2px 5px",
+        "font-size": "9.5px",
+        cursor: "pointer",
+        "font-weight": "700",
+      };
 
-      const btnGo = makeEl(
-        "button",
-        {
-          background: "#334155",
-          color: "#f8fafc",
-          border: "0",
-          "border-radius": "4px",
-          padding: "2px 5px",
-          "font-size": "9.5px",
-          cursor: "pointer",
-        },
-        "Ir"
-      );
+      const btnGo = makeEl("button", { ...miniBtn, background: "#334155", "font-weight": "600" }, "Ir");
       btnGo.type = "button";
       btnGo.addEventListener("click", navigateTileInput);
 
-      const btnDot = makeEl(
-        "button",
-        {
-          background: "#059669",
-          color: "#f8fafc",
-          border: "0",
-          "border-radius": "4px",
-          padding: "2px 5px",
-          "font-size": "9.5px",
-          cursor: "pointer",
-          "font-weight": "700",
-        },
-        '"."'
-      );
+      const btnAiSearch = makeEl("button", { ...miniBtn, background: "#7c3aed" }, "⚡ AI");
+      btnAiSearch.type = "button";
+      btnAiSearch.title = `Pesquisar "${DEFAULT_AI_STUDIO_QUERY}" na Tela ${tileNum}`;
+      btnAiSearch.addEventListener("click", () => {
+        urlInput.value = DEFAULT_AI_STUDIO_QUERY;
+        loadTileUrl(buildGoogleSearchTileUrl(slotIdx, DEFAULT_AI_STUDIO_QUERY));
+      });
+
+      const btnGoogle = makeEl("button", { ...miniBtn, background: "#2563eb" }, "G");
+      btnGoogle.type = "button";
+      btnGoogle.title = `Abrir Google (Conta ${slotIdx}) na Tela ${tileNum}`;
+      btnGoogle.addEventListener("click", () => {
+        urlInput.value = "";
+        loadTileUrl(buildGoogleSearchTileUrl(slotIdx));
+      });
+
+      const btnDot = makeEl("button", { ...miniBtn, background: "#059669" }, '"."');
       btnDot.type = "button";
       btnDot.title = 'Enviar "." para a Conta ' + slotName;
       btnDot.addEventListener("click", () => {
@@ -2763,19 +3396,7 @@
       });
 
       let zoomed = false;
-      const btnZoom = makeEl(
-        "button",
-        {
-          background: "#475569",
-          color: "#f8fafc",
-          border: "0",
-          "border-radius": "4px",
-          padding: "2px 5px",
-          "font-size": "9.5px",
-          cursor: "pointer",
-        },
-        "1x"
-      );
+      const btnZoom = makeEl("button", { ...miniBtn, background: "#475569", "font-weight": "600" }, "1x");
       btnZoom.type = "button";
       btnZoom.addEventListener("click", () => {
         zoomed = !zoomed;
@@ -2794,20 +3415,48 @@
         btnZoom.textContent = zoomed ? "2x2" : "1x";
       });
 
+      const btnPopOut = makeEl("button", { ...miniBtn, background: "#0f766e" }, "↗");
+      btnPopOut.type = "button";
+      btnPopOut.title = `Abrir Tela ${tileNum} em nova aba real do Edge`;
+      btnPopOut.addEventListener("click", () => {
+        let target = ifr.src;
+        try {
+          if (ifr.contentWindow && ifr.contentWindow.location && ifr.contentWindow.location.href) {
+            target = ifr.contentWindow.location.href;
+          }
+        } catch (_err) {
+          // cross-origin: use last known ifr.src or AI Studio tab URL
+        }
+        if (urlInput.value.trim() === DEFAULT_AI_STUDIO_QUERY && (!target || target.includes("google.com/search"))) {
+          openUrlInNewTab(buildAiStudioAccountTabUrl(slotIdx));
+          return;
+        }
+        openUrlInNewTab(target || buildAiStudioAccountTabUrl(slotIdx));
+      });
+
       tileBar.appendChild(urlInput);
       tileBar.appendChild(btnGo);
+      tileBar.appendChild(btnAiSearch);
       tileBar.appendChild(btnGoogle);
       tileBar.appendChild(btnDot);
       tileBar.appendChild(btnZoom);
+      tileBar.appendChild(btnPopOut);
       tile.appendChild(tileBar);
       tile.appendChild(ifr);
       grid.appendChild(tile);
       tileContainers.push(tile);
     }
 
+    btnSearchAiAll.addEventListener("click", () => {
+      for (let i = 0; i < iframes.length; i++) {
+        if (tileUrlInputs[i]) tileUrlInputs[i].value = DEFAULT_AI_STUDIO_QUERY;
+        iframes[i].src = buildGoogleSearchTileUrl(i, DEFAULT_AI_STUDIO_QUERY);
+      }
+    });
+
     overlay.appendChild(grid);
     rootTarget.appendChild(overlay);
-    quadRefs = { overlay, grid, iframes, tileContainers };
+    quadRefs = { overlay, grid, iframes, tileContainers, tileUrlInputs };
     updateUi();
   }
 
@@ -2832,7 +3481,196 @@
     }
   }
 
+  function mountLightweightLauncherUi() {
+    const rootTarget = document.body || document.documentElement;
+    if (!rootTarget) return;
+    if (uiRefs && uiRefs.host && uiRefs.host.isConnected) return;
+    uiRefs = null;
+
+    const host = makeEl("div", {
+      position: "fixed",
+      right: "10px",
+      bottom: "14px",
+      "z-index": "2147483647",
+      display: "flex",
+      "flex-direction": "column-reverse",
+      "align-items": "flex-end",
+      gap: "8px",
+      "font-family": "system-ui, -apple-system, sans-serif",
+      "pointer-events": "auto",
+    });
+    host.id = "cavern-tm-mirror-host";
+
+    const dot = makeEl("button", {
+      display: "inline-flex",
+      "align-items": "center",
+      gap: "6px",
+      height: "30px",
+      padding: "0 11px",
+      "border-radius": "999px",
+      background: "rgba(15, 23, 42, 0.92)",
+      color: "#f8fafc",
+      border: "1.5px solid #38bdf8",
+      cursor: "pointer",
+      "box-shadow": "0 4px 14px rgba(0,0,0,0.55)",
+      "font-size": "11px",
+      "font-weight": "700",
+      "line-height": "1",
+    });
+    dot.type = "button";
+    const dotLed = makeEl("span", { width: "8px", height: "8px", "border-radius": "999px", background: "#10b981", display: "inline-block" });
+    const dotTxt = makeEl("span", { color: "#f8fafc", "font-size": "11px" }, "Cavern 2x2");
+    dot.appendChild(dotLed);
+    dot.appendChild(dotTxt);
+
+    const panel = makeEl("div", {
+      display: "none",
+      width: "260px",
+      "max-width": "calc(100vw - 24px)",
+      background: "#0f172a",
+      color: "#e2e8f0",
+      border: "1.5px solid #475569",
+      "border-radius": "14px",
+      padding: "11px",
+      "box-shadow": "0 14px 36px rgba(0,0,0,0.75)",
+      "font-size": "11.5px",
+      "line-height": "1.35",
+    });
+
+    const hdr = makeEl("div", {
+      display: "flex",
+      "justify-content": "space-between",
+      "align-items": "center",
+      "margin-bottom": "6px",
+      "font-weight": "700",
+      color: "#f8fafc",
+    });
+    hdr.appendChild(makeEl("span", null, "Cavern Quad Launcher"));
+    hdr.appendChild(makeEl("span", { "font-size": "10px", color: "#94a3b8" }, `v${SCRIPT_VERSION}`));
+    panel.appendChild(hdr);
+
+    const hostLabel = isGoogleHost
+      ? "Google (1st-Party)"
+      : isEdgeBingHost
+      ? "Edge / Bing / MSN"
+      : String((window.location && window.location.hostname) || "Web");
+    const meta = makeEl(
+      "div",
+      { color: "#cbd5e1", "font-size": "10.5px", "margin-bottom": "8px", "white-space": "pre-line" },
+      `Origem: ${hostLabel}\nTela 1 abre esta pagina + 4 contas Edge salvas.`
+    );
+    panel.appendChild(meta);
+
+    const btnBase = {
+      width: "100%",
+      background: "#334155",
+      color: "#f8fafc",
+      border: "1px solid #64748b",
+      "border-radius": "8px",
+      padding: "7px 8px",
+      "font-size": "11px",
+      cursor: "pointer",
+      "font-weight": "700",
+      "margin-bottom": "6px",
+    };
+
+    const btnQuadNewWin = makeEl(
+      "button",
+      { ...btnBase, background: "#059669", border: "1px solid #34d399" },
+      "Quad 2x2 (Nova Janela · 4 Contas)"
+    );
+    btnQuadNewWin.type = "button";
+    panel.appendChild(btnQuadNewWin);
+
+    let btnQuadHere = null;
+    if (isGoogleHost) {
+      btnQuadHere = makeEl(
+        "button",
+        { ...btnBase, background: "#2563eb", border: "1px solid #60a5fa" },
+        "Abrir Quad 2x2 Aqui"
+      );
+      btnQuadHere.type = "button";
+      panel.appendChild(btnQuadHere);
+    }
+
+    const btnOpenAiStudio = makeEl(
+      "button",
+      { ...btnBase, background: "#7c3aed", border: "1px solid #a78bfa", "margin-bottom": "0" },
+      "⚡ Abrir Google AI Studio"
+    );
+    btnOpenAiStudio.type = "button";
+    panel.appendChild(btnOpenAiStudio);
+
+    const btnUpdate = makeEl(
+      "button",
+      {
+        ...btnBase,
+        "margin-top": "6px",
+        "margin-bottom": "0",
+        display: "none",
+        background: "#d97706",
+        border: "1px solid #fbbf24",
+      },
+      "Atualizar Userscript"
+    );
+    btnUpdate.type = "button";
+    panel.appendChild(btnUpdate);
+
+    host.appendChild(dot);
+    host.appendChild(panel);
+    rootTarget.appendChild(host);
+
+    uiRefs = {
+      mode: "launcher",
+      host,
+      dot,
+      dotLed,
+      dotTxt,
+      panel,
+      meta,
+      btnQuadNewWin,
+      btnQuadHere,
+      btnOpenAiStudio,
+      btnUpdate,
+    };
+
+    dot.addEventListener("click", () => {
+      state.uiPanelOpen = !state.uiPanelOpen;
+      if (state.uiPanelOpen) {
+        checkUserscriptUpdateAvailable();
+      }
+      updateUi();
+    });
+    btnQuadNewWin.addEventListener("click", () => {
+      state.uiPanelOpen = false;
+      updateUi();
+      openQuadInNewWindow();
+    });
+    if (btnQuadHere) {
+      btnQuadHere.addEventListener("click", () => {
+        state.uiPanelOpen = false;
+        toggleQuadView();
+      });
+    }
+    btnOpenAiStudio.addEventListener("click", () => {
+      openUrlInNewTab("https://aistudio.google.com/apps");
+    });
+    btnUpdate.addEventListener("click", () => {
+      const targetUrl = state.availableUpdateSource || GITHUB_RAW_USERSCRIPT_URL;
+      window.location.href = targetUrl;
+    });
+
+    updateUi();
+  }
+
   function mountUi() {
+    if (isQuadChildTile && !isAiStudioHost) {
+      return;
+    }
+    if (!isAiStudioHost) {
+      mountLightweightLauncherUi();
+      return;
+    }
     const rootTarget = document.body || document.documentElement;
     if (!rootTarget) return;
     if (uiRefs && uiRefs.host && uiRefs.host.isConnected) return;
@@ -2939,7 +3777,7 @@
     panel.appendChild(row1);
 
     const rowQuad = makeEl("div", { display: "flex", gap: "6px", "margin-bottom": "6px" });
-    const btnQuad = makeEl("button", accentBtnStyle, "Quad 2x2 (4 Telas)");
+    const btnQuad = makeEl("button", accentBtnStyle, "Quad 2x2 (Nova Janela)");
     btnQuad.type = "button";
     const btnSendDot = makeEl("button", btnStyle, 'Enviar "." Agora');
     btnSendDot.type = "button";
@@ -2947,14 +3785,20 @@
     rowQuad.appendChild(btnSendDot);
     panel.appendChild(rowQuad);
 
-    const row2 = makeEl("div", { display: "flex", gap: "6px", "margin-bottom": "6px" });
+    const rowKeep = makeEl("div", { display: "flex", gap: "6px", "margin-bottom": "6px" });
+    const btnKeepAlive = makeEl("button", { ...btnStyle, background: "#0f766e", border: "1px solid #2dd4bf" }, "Keep-Alive: ON");
+    btnKeepAlive.type = "button";
     const btnAutoPoke = makeEl("button", btnStyle, 'Auto ".": ON');
     btnAutoPoke.type = "button";
+    rowKeep.appendChild(btnKeepAlive);
+    rowKeep.appendChild(btnAutoPoke);
+    panel.appendChild(rowKeep);
+
+    const row2 = makeEl("div", { display: "flex", gap: "6px", "margin-bottom": "6px" });
     const btnPause = makeEl("button", btnStyle, "Pause");
     btnPause.type = "button";
     const btnCfg = makeEl("button", btnStyle, "Config");
     btnCfg.type = "button";
-    row2.appendChild(btnAutoPoke);
     row2.appendChild(btnPause);
     row2.appendChild(btnCfg);
     panel.appendChild(row2);
@@ -3014,6 +3858,7 @@
     rootTarget.appendChild(host);
 
     uiRefs = {
+      mode: "aistudio",
       host,
       dot,
       dotLed,
@@ -3026,6 +3871,7 @@
       btnSync,
       btnQuad,
       btnSendDot,
+      btnKeepAlive,
       btnAutoPoke,
       btnPause,
       btnCfg,
@@ -3054,20 +3900,38 @@
       syncNow(true);
     });
     uiRefs.btnQuad.addEventListener("click", () => {
-      toggleQuadView();
+      state.uiPanelOpen = false;
+      updateUi();
+      openQuadInNewWindow();
     });
     uiRefs.btnSendDot.addEventListener("click", () => {
       autoSendPromptToAiStudio(".", document);
     });
+    uiRefs.btnKeepAlive.addEventListener("click", () => {
+      state.keepAliveEnabled = !state.keepAliveEnabled;
+      if (state.keepAliveEnabled) {
+        armWebLockKeepAlive();
+        armSilentAudioKeepAlive();
+        armScreenWakeLock();
+      } else {
+        releaseWebLockKeepAlive();
+        stopSilentAudioKeepAlive();
+        if (keepAliveWakeLockSentinel) {
+          try {
+            keepAliveWakeLockSentinel.release();
+          } catch (_err) {
+            // ignore
+          }
+          keepAliveWakeLockSentinel = null;
+          state.keepAliveWakeLockActive = false;
+        }
+      }
+      persistConfigSnapshot();
+      updateUi();
+    });
     uiRefs.btnAutoPoke.addEventListener("click", () => {
       state.autoPokeEnabled = !state.autoPokeEnabled;
-      writeStoredJson({
-        relayUrl: state.relayUrl,
-        localTermuxUrl: state.localTermuxUrl,
-        pairSecret: state.pairSecret,
-        paused: state.paused,
-        autoPokeEnabled: state.autoPokeEnabled,
-      });
+      persistConfigSnapshot();
       updateUi();
     });
     uiRefs.btnUpdate.addEventListener("click", () => {
@@ -3117,6 +3981,22 @@
 
   function updateUi() {
     if (!uiRefs) return;
+    if (uiRefs.mode === "launcher") {
+      const updBadge = state.availableUpdateVersion ? " ⬆" : "";
+      uiRefs.dotTxt.textContent = state.quadViewOpen ? `Cavern 2x2 (ON)${updBadge}` : `Cavern 2x2${updBadge}`;
+      uiRefs.panel.style.setProperty("display", state.uiPanelOpen ? "block" : "none", "important");
+      if (uiRefs.btnQuadHere) {
+        uiRefs.btnQuadHere.textContent = state.quadViewOpen ? "Fechar Quad 2x2 Aqui" : "Abrir Quad 2x2 Aqui";
+      }
+      if (state.availableUpdateVersion) {
+        uiRefs.btnUpdate.style.setProperty("display", "block", "important");
+        uiRefs.btnUpdate.textContent = `Atualizar para v${state.availableUpdateVersion} (1-Toque)`;
+      } else {
+        uiRefs.btnUpdate.style.setProperty("display", "none", "important");
+      }
+      return;
+    }
+
     const isLiveRec = Date.now() < state.liveCapturingUntilMs && !state.paused;
     uiRefs.dotLed.style.setProperty("background", isLiveRec ? "#ef4444" : statusColor(state.status), "important");
     const updBadge = state.availableUpdateVersion ? " ⬆" : "";
@@ -3132,7 +4012,8 @@
     uiRefs.cfg.style.setProperty("display", state.uiConfigOpen ? "block" : "none", "important");
     uiRefs.btnPause.textContent = state.paused ? "Resume" : "Pause";
     uiRefs.btnAutoPoke.textContent = state.autoPokeEnabled ? 'Auto ".": ON' : 'Auto ".": OFF';
-    uiRefs.btnQuad.textContent = state.quadViewOpen ? "Fechar 2x2" : "Quad 2x2 (4 Telas)";
+    uiRefs.btnKeepAlive.textContent = state.keepAliveEnabled ? "Keep-Alive: ON" : "Keep-Alive: OFF";
+    uiRefs.btnKeepAlive.style.setProperty("background", state.keepAliveEnabled ? "#0f766e" : "#334155", "important");
     if (state.availableUpdateVersion) {
       uiRefs.btnUpdate.style.setProperty("display", "block", "important");
       uiRefs.btnUpdate.textContent = `Atualizar para v${state.availableUpdateVersion} (1-Toque)`;
@@ -3144,8 +4025,17 @@
     const xrayLabel = state.xrayUploadedUtc ? "X-Ray OK" : "X-Ray pending";
     const recLabel = isLiveRec ? " · REC LIVE" : "";
     const keyPreview = state.pairSecret ? `${state.pairSecret.slice(0, 4)}...${state.pairSecret.slice(-4)}` : "none";
+    const kaParts = [];
+    if (state.keepAliveEnabled) {
+      kaParts.push("Shield");
+      if (state.keepAliveWebLockActive) kaParts.push("Lock");
+      if (state.keepAliveAudioArmed) kaParts.push("Audio");
+      if (state.keepAliveWakeLockActive) kaParts.push("Wake");
+    }
+    const kaLabel = state.keepAliveEnabled ? `ON [${kaParts.join("+")}]` : "OFF";
     uiRefs.meta.textContent =
       `Status: ${state.status}${recLabel} · ${xrayLabel} (${keyPreview})\n` +
+      `Keep-Alive: ${kaLabel}\n` +
       `Tiers: Local 127.0.0.1 [${state.localTierStatus}] + Cloud DO [${state.cloudTierStatus}]\n` +
       `Conv: ${convId}\n` +
       `Timeline: ${vaultStats.timelineFrames} frames · ${vaultStats.liveTurns} turns · ${vaultStats.liveChars} thought chars\n` +
@@ -3162,39 +4052,55 @@
   // ==================== BOOT ====================
 
   loadConfig();
-  loadThoughtVaultFromStorage();
-  installPassiveNetworkHooks();
-  window.addEventListener("hashchange", () => {
-    if (tryAutoPairFromUrlHash()) {
-      updateUi();
-      uploadXrayNow();
-      syncNow(true);
-    }
-  });
+
+  if (isQuadChildTile) {
+    installQuadTileContainment(hostCtx.quadTileNum);
+  }
+
+  if (isAiStudioHost) {
+    // Install Anti-Resuming Keep-Alive at document-start BEFORE AI Studio registers visibilitychange/freeze handlers!
+    installBackgroundKeepAliveEngine();
+    loadThoughtVaultFromStorage();
+    installPassiveNetworkHooks();
+    window.addEventListener("hashchange", () => {
+      if (tryAutoPairFromUrlHash()) {
+        updateUi();
+        uploadXrayNow();
+        syncNow(true);
+      }
+    });
+  }
 
   if (typeof GM_registerMenuCommand === "function") {
-    GM_registerMenuCommand("Cavernize Mirror: Open Panel / Configure", () => {
-      mountUi();
-      state.uiPanelOpen = true;
-      state.uiConfigOpen = true;
-      updateUi();
-      promptQuickPairFallback();
+    GM_registerMenuCommand("Cavernize: Abrir Quad 2x2 (Nova Janela)", () => {
+      openQuadInNewWindow();
     });
-    GM_registerMenuCommand("Cavernize Mirror: Toggle 2x2 Quad-View (4 Telas)", () => {
-      mountUi();
-      toggleQuadView();
-    });
-    GM_registerMenuCommand('Cavernize Mirror: Auto-Send "." Prompt Now', () => {
-      autoSendPromptToAiStudio(".", document);
-    });
-    GM_registerMenuCommand("Cavernize Mirror: Force Sync Local+Cloud Now", () => {
-      mountUi();
-      if (!state.pairSecret) {
+    if (isGoogleHost) {
+      GM_registerMenuCommand("Cavernize: Toggle Quad 2x2 Aqui", () => {
+        mountUi();
+        toggleQuadView();
+      });
+    }
+    if (isAiStudioHost) {
+      GM_registerMenuCommand("Cavernize Mirror: Open Panel / Configure", () => {
+        mountUi();
+        state.uiPanelOpen = true;
+        state.uiConfigOpen = true;
+        updateUi();
         promptQuickPairFallback();
-        return;
-      }
-      syncNow(true);
-    });
+      });
+      GM_registerMenuCommand('Cavernize Mirror: Auto-Send "." Prompt Now', () => {
+        autoSendPromptToAiStudio(".", document);
+      });
+      GM_registerMenuCommand("Cavernize Mirror: Force Sync Local+Cloud Now", () => {
+        mountUi();
+        if (!state.pairSecret) {
+          promptQuickPairFallback();
+          return;
+        }
+        syncNow(true);
+      });
+    }
   }
 
   function findThoughtAncestor(node) {
@@ -3209,7 +4115,19 @@
   }
 
   function startDomObserver() {
+    if (isQuadChildTile && !isAiStudioHost) {
+      return;
+    }
     mountUi();
+    if (isQuadHostPage) {
+      toggleQuadView(true);
+      return;
+    }
+    if (!isAiStudioHost) {
+      // Lightweight launcher only on general websites / Google / Bing / MSN (zero observers or network hooks)
+      return;
+    }
+
     const target = document.body || document.documentElement;
     if (!target) return;
     const obs = new MutationObserver((mutations) => {
@@ -3262,11 +4180,9 @@
     setTimeout(() => {
       mountUi();
       if (state.pairSecret && !state.paused) {
-        if (isAiStudioHost) {
-          harvestLiveDomThoughtsNow();
-          uploadXrayNow();
-          syncNow(false);
-        }
+        harvestLiveDomThoughtsNow();
+        uploadXrayNow();
+        syncNow(false);
         checkUserscriptUpdateAvailable();
       }
     }, 2000);
@@ -3278,4 +4194,5 @@
     startDomObserver();
   }
 })();
+
 

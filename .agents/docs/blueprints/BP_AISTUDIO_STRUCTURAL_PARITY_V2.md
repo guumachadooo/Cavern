@@ -3,9 +3,9 @@
 > STYLE|symbolic-EN
 
 ## 0. Meta & Lineage
-BP_META|id=BP_AISTUDIO_STRUCTURAL_PARITY_V2|format=full|domain_vec=ai-ml:1.00,infra-ops:0.85,software:1.00,ux-product:1.00|door=1-way|tier=T3|status=DONE|h1_wave=W65.4
+BP_META|id=BP_AISTUDIO_STRUCTURAL_PARITY_V2|format=full|domain_vec=ai-ml:1.00,infra-ops:0.85,software:1.00,ux-product:1.00|door=1-way|tier=T3|status=DONE|h1_wave=W65.5
 PARENT_ADR|BP_AISTUDIO_ANTIGRAVITY_COMPAT_LAYER|BP_CLOUDFLARE_MULTI_AGENT_MESH|BP_HORIZONTAL_FINE_GRAIN_ORCHESTRATION|BP_ECOSYSTEM_COHERENCE_AND_SELF_GOVERNANCE
-HYGIENE_NOTE|W65.4 Google Search 2x2 Quad-View (`google.com/webhp?igu=1`, no XFO block), `@match *://*.google.com/*`, and Termux daemon self-reload on script mtime change
+HYGIENE_NOTE|W65.5 Tampermonkey v1.4.2: first-party Quad 2x2 dedicated new window (`www.google.com/webhp?igu=1&cavern_quad_host=1`), universal Edge/Bing/Google/Web launcher, Tile 1 source/XFO fallback + `window.name`+URL tile link containment, 1-tap `Google AI Studio` search buttons, & 4-layer Anti-Resuming Keep-Alive engine on AI Studio
 
 ## 1. Value & Non-Goals
 VALUE|Deliver automatic, non-bypassable Antigravity parity on `ai-studio-cloud` w/o requiring Antigravity online: (W63) local `<=1.5s` 0-token FS-guard daemon anchored on GitHub HEAD SHAs + Cloudflare-mirrored hook state + CLI alert piggyback + hard `ship` gate; (W64) Cloudflare DO Multi-Account Subagents (clean pause + `"."` + E2E pre-push diff overlay) & parallel `SLICE_DAG|` Mesh; (W65) 0-token Tampermonkey chat/Thinking capture -> E2E Cloudflare DO -> native Antigravity chat-list sync (`[AI Studio]`).

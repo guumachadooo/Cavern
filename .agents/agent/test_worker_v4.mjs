@@ -920,7 +920,7 @@ test("W65.3 Tampermonkey v1.4.0 computeLocalFsKey HMAC parity, merged Build turn
   sandbox.globalThis = sandbox;
   vm.runInNewContext(src, sandbox);
   const tmExports = sandbox.__CAVERN_TM_EXPORTS__;
-  assert.equal(tmExports.SCRIPT_VERSION, "1.4.1");
+  assert.equal(tmExports.SCRIPT_VERSION, "1.4.2");
   assert.ok(src.includes("// @updateURL    https://raw.githubusercontent.com/guumachadooo/Cavern/master/.agents/agent/aistudio_cloud_mirror.user.js"));
   assert.ok(src.includes("// @connect      127.0.0.1"));
   assert.ok(src.includes("https://www.google.com/webhp?igu=1"));
@@ -1064,7 +1064,121 @@ test("W65.3 Tampermonkey v1.4.0 computeLocalFsKey HMAC parity, merged Build turn
   assert.equal(clickedSend, true);
 });
 
+test("W65.5 Tampermonkey v1.4.2 host classifier, first-party Quad 2x2 host URL, Tile 1 source/XFO fallback, tile link containment & visibility keep-alive shield", async () => {
+  const vm = await import("node:vm");
+  const src = fs.readFileSync(path.resolve(__dirname, "aistudio_cloud_mirror.user.js"), "utf8");
+  const sandbox = {
+    globalThis: {},
+    crypto: globalThis.crypto,
+    TextEncoder,
+    TextDecoder,
+    URL,
+    Buffer,
+    CompressionStream: globalThis.CompressionStream,
+    DecompressionStream: globalThis.DecompressionStream,
+    Response: globalThis.Response,
+    console,
+  };
+  sandbox.globalThis = sandbox;
+  vm.runInNewContext(src, sandbox);
+  const tm = sandbox.__CAVERN_TM_EXPORTS__;
 
+  // 1. Metadata & CSP invariants preserved
+  assert.equal(tm.SCRIPT_VERSION, "1.4.2");
+  assert.ok(src.includes("// @match        https://www.bing.com/*"));
+  assert.ok(src.includes("// @match        https://ntp.msn.com/*"));
+  assert.ok(src.includes("// @grant        GM_openInTab"));
+  assert.ok(src.includes("// @exclude      *://*.run.app/*"));
 
+  // 2. Host classification across AI Studio, Google, Edge/Bing/MSN, Quad Host, Quad Child Tile, and *.run.app
+  const aiCtx = tm.classifyHostContext("https://aistudio.google.com/u/2/apps/temp/1");
+  assert.equal(aiCtx.isAiStudioHost, true);
+  assert.equal(aiCtx.isGoogleHost, false);
+  assert.equal(aiCtx.isQuadHostPage, false);
+  assert.equal(aiCtx.isPreviewRunApp, false);
 
+  const bingCtx = tm.classifyHostContext("https://www.bing.com/search?q=cavern");
+  assert.equal(bingCtx.isEdgeBingHost, true);
+  assert.equal(bingCtx.isAiStudioHost, false);
 
+  const msnCtx = tm.classifyHostContext("https://ntp.msn.com/edge/ntp");
+  assert.equal(msnCtx.isEdgeBingHost, true);
+
+  const runAppCtx = tm.classifyHostContext("https://preview-abc123.run.app/");
+  assert.equal(runAppCtx.isPreviewRunApp, true);
+
+  const quadHostUrl = tm.buildQuadHostUrl("https://www.bing.com/?cc=br", 1);
+  assert.ok(quadHostUrl.startsWith("https://www.google.com/webhp?igu=1&hl=pt-BR&cavern_quad_host=1"));
+  const hostParsed = tm.classifyHostContext(quadHostUrl);
+  assert.equal(hostParsed.isGoogleHost, true);
+  assert.equal(hostParsed.isQuadHostPage, true);
+  assert.equal(hostParsed.quadSourceUrl, "https://www.bing.com/?cc=br");
+  assert.equal(hostParsed.quadSourceSlotIdx, 1);
+
+  const tileCtx = tm.classifyHostContext("https://www.google.com/search?igu=1&hl=pt-BR&authuser=2&cavern_quad_tile=3&q=Google+AI+Studio");
+  assert.equal(tileCtx.isQuadChildTile, true);
+  assert.equal(tileCtx.quadTileNum, 3);
+
+  // 3. Search vs home URL generation (uses /search?igu=1 when query is provided so 1-tap AI Studio button executes immediately!)
+  const homeUrl = tm.buildGoogleSearchTileUrl(0);
+  assert.ok(homeUrl.includes("https://www.google.com/webhp?igu=1"));
+  assert.ok(homeUrl.includes("authuser=0"));
+  assert.ok(homeUrl.includes("cavern_quad_tile=1"));
+
+  const searchUrl = tm.buildGoogleSearchTileUrl(2, "Google AI Studio");
+  assert.ok(searchUrl.includes("https://www.google.com/search?igu=1"));
+  assert.ok(searchUrl.includes("authuser=2"));
+  assert.ok(searchUrl.includes("cavern_quad_tile=3"));
+  assert.ok(searchUrl.includes("q=Google%20AI%20Studio"));
+
+  // 4. Tile 1 loads originating embeddable page directly (e.g. Bing), or auto-searches "Google AI Studio" if source is X-Frame-Options blocked (AI Studio)
+  const t1Bing = tm.resolveQuadTileInitialUrl(0, "https://www.bing.com/?cc=br", 0);
+  assert.equal(t1Bing.fromSource, true);
+  assert.equal(t1Bing.xfoFallback, false);
+  assert.ok(t1Bing.url.startsWith("https://www.bing.com/"));
+  assert.ok(t1Bing.url.includes("cavern_quad_tile=1"));
+
+  const t1AiStudio = tm.resolveQuadTileInitialUrl(0, "https://aistudio.google.com/apps/temp/1", 2);
+  assert.equal(t1AiStudio.fromSource, false);
+  assert.equal(t1AiStudio.xfoFallback, true);
+  assert.ok(t1AiStudio.url.includes("https://www.google.com/search?igu=1"));
+  assert.ok(t1AiStudio.url.includes("authuser=2"));
+  assert.ok(t1AiStudio.url.includes("q=Google%20AI%20Studio"));
+
+  const t2 = tm.resolveQuadTileInitialUrl(1, "https://aistudio.google.com/apps/temp/1", 2);
+  assert.equal(t2.fromSource, false);
+  assert.ok(t2.url.includes("authuser=1"));
+  assert.ok(t2.url.includes("cavern_quad_tile=2"));
+
+  // 5. Link containment rewrites relative/Google redirect URLs to preserve igu=1 & cavern_quad_tile=N
+  const unwrapped = tm.rewriteUrlForQuadTile("/url?q=https%3A%2F%2Fexample.com%2Fdocs&sa=U", 4, "https://www.google.com/search?igu=1");
+  assert.ok(unwrapped.startsWith("https://example.com/docs"));
+  assert.ok(unwrapped.includes("cavern_quad_tile=4"));
+
+  const googleSearchFollow = tm.rewriteUrlForQuadTile("/search?q=cavern+dsp", 2, "https://www.google.com/webhp?igu=1");
+  assert.ok(googleSearchFollow.startsWith("https://www.google.com/search?"));
+  assert.ok(googleSearchFollow.includes("igu=1"));
+  assert.ok(googleSearchFollow.includes("cavern_quad_tile=2"));
+
+  // 6. Anti-Resuming visibility shield forces hidden=false, visibilityState="visible", blocks background events when enabled, and delegates when disabled
+  let keepAliveOn = true;
+  const shield = tm.createVisibilityShieldDescriptor(
+    () => keepAliveOn,
+    () => true,
+    () => "hidden"
+  );
+  assert.equal(shield.getHidden(), false);
+  assert.equal(shield.getVisibilityState(), "visible");
+  assert.equal(shield.shouldBlockEvent("visibilitychange", false), true);
+  assert.equal(shield.shouldBlockEvent("freeze", false), true);
+  assert.equal(shield.shouldBlockEvent("pagehide", true), true);
+  assert.equal(shield.shouldBlockEvent("blur", true), true);
+  assert.equal(shield.shouldBlockEvent("blur", false), false);
+  assert.equal(shield.shouldBlockEvent("click", false), false);
+
+  keepAliveOn = false;
+  assert.equal(shield.getHidden(), true);
+  assert.equal(shield.getVisibilityState(), "hidden");
+  assert.equal(shield.shouldBlockEvent("visibilitychange", false), false);
+  assert.equal(shield.shouldBlockEvent("blur", true), false);
+});
