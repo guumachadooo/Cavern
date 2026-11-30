@@ -46,6 +46,7 @@
   "scan_globs": [
     ".agents/agent/*.py",
     ".agents/agent/*.mjs",
+    ".agents/agent/*.js",
     ".agents/agent/*.sh",
     ".agents/scripts/*.py",
     ".agents/preview/*.mjs",
@@ -310,6 +311,33 @@
         "local-ide": {
           "mode": "remote_target",
           "how": "remote phone infra"
+        }
+      }
+    },
+    {
+      "id": "aistudio-chat-mirror",
+      "category": "dual-adapted",
+      "paths": [
+        ".agents/agent/aistudio_cloud_mirror.user.js",
+        ".agents/agent/antigravity_chat_sync.py"
+      ],
+      "purpose": "W65 zero-token E2E Tampermonkey AI Studio chat/Thinking mirror + Spike S2 X-Ray & WAL-safe native Antigravity SQLite/FTS5/Markdown sync.",
+      "per_host": {
+        "ai-studio-cloud": {
+          "mode": "remote_reader_and_xray",
+          "how": "install userscript in browser; read X-Ray/transcripts/chat-tail via omni_agent.py transcript"
+        },
+        "antigravity-termux": {
+          "mode": "native_sqlite_sync",
+          "how": "run antigravity_chat_sync.py sync to upsert [AI Studio] chats into conversation_summaries.db + FTS5 + Markdown"
+        },
+        "ci-runner": {
+          "mode": "test_only",
+          "how": "tested via test_worker_v4.mjs & test_omni_agent.py"
+        },
+        "local-ide": {
+          "mode": "optional",
+          "how": "remote reader & optional local Antigravity sync"
         }
       }
     },

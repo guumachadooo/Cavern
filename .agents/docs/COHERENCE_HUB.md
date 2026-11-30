@@ -21,11 +21,11 @@ DEP|legacy-error-learner-wrapper|GRACE|.agents/scripts/error_learner.py|plan_too
 
 ## 3. COVERAGE_MATRIX
 COV|plugin=v2.26.0|triage_domains=8|bp_domains=8|verify_checks=22|hooks=9(unwired=0)
-COV|host_matrix_strict=true|host_entries=12|auto_blocks=3(drifted=0)|deprecated=3
+COV|host_matrix_strict=true|host_entries=13|auto_blocks=3(drifted=0)|deprecated=3
 
 ## 4. CROSS_REPO_PARITY
 PARITY|SKIP|local_only
 
 ## 5. CONSTITUTION_AND_META_GOV
-CONSTITUTION|T0=immutable_canary|T1=ssot_parity|T2=observe_telemetry|anchors=52(drifted=0)|plane2_cap=4/wk
+CONSTITUTION|T0=immutable_canary|T1=ssot_parity|T2=observe_telemetry|anchors=54(drifted=0)|plane2_cap=4/wk
 TOKEN_BUDGET|ss<=1200c|pre<=1250c|rep<=300c|dedup=true|ratchet=true

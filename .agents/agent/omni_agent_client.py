@@ -1436,6 +1436,9 @@ def main() -> int:
     p_rep = sub.add_parser("repos", help="3-Repo Federation manager (status|hydrate|diff|push|sync-mirrors across Cavern, OmniAgent & Fractal)")
     p_rep.add_argument("fed_args", nargs=argparse.REMAINDER, help="Arguments passed to repo_federation.py")
 
+    p_tr = sub.add_parser("transcript", help="W65 E2E AI Studio Tampermonkey transcript & X-Ray manager (xray|list|pull|tail|sync|delete|setup)")
+    p_tr.add_argument("tr_args", nargs=argparse.REMAINDER, help="Arguments passed to antigravity_chat_sync.py")
+
     p_hunt = sub.add_parser("hunt", help="Live Adversarial Bug-Hunter & Chaos Fuzzer against running Cavernize app (Q1-Q4 gates + --mode watch)")
     p_hunt.add_argument("--mode", choices=("quick", "standard", "deep", "watch"), default="standard")
     p_hunt.add_argument("--vectors", default="")
@@ -1503,6 +1506,18 @@ def main() -> int:
     if args.action == "repos":
         import repo_federation as rfed
         return rfed.main(list(args.fed_args or []))
+
+    if args.action == "transcript":
+        import antigravity_chat_sync as agcs
+        tr_fwd: list[str] = []
+        if args.url:
+            tr_fwd += ["--url", args.url]
+        if args.pair_secret:
+            tr_fwd += ["--pair-secret", args.pair_secret]
+        if args.admin_key:
+            tr_fwd += ["--admin-key", args.admin_key]
+        tr_fwd += list(args.tr_args or [])
+        return agcs.main(tr_fwd)
 
     if args.action in ("checkpoint", "resume", "pin"):
         import flight_recorder as fr
