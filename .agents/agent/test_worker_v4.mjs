@@ -920,7 +920,7 @@ test("W65.3 Tampermonkey v1.4.0 computeLocalFsKey HMAC parity, merged Build turn
   sandbox.globalThis = sandbox;
   vm.runInNewContext(src, sandbox);
   const tmExports = sandbox.__CAVERN_TM_EXPORTS__;
-  assert.equal(tmExports.SCRIPT_VERSION, "1.4.2");
+  assert.equal(tmExports.SCRIPT_VERSION, "1.4.3");
   assert.ok(src.includes("// @updateURL    https://raw.githubusercontent.com/guumachadooo/Cavern/master/.agents/agent/aistudio_cloud_mirror.user.js"));
   assert.ok(src.includes("// @connect      127.0.0.1"));
   assert.ok(src.includes("https://www.google.com/webhp?igu=1"));
@@ -1084,7 +1084,7 @@ test("W65.5 Tampermonkey v1.4.2 host classifier, first-party Quad 2x2 host URL, 
   const tm = sandbox.__CAVERN_TM_EXPORTS__;
 
   // 1. Metadata & CSP invariants preserved
-  assert.equal(tm.SCRIPT_VERSION, "1.4.2");
+  assert.equal(tm.SCRIPT_VERSION, "1.4.3");
   assert.ok(src.includes("// @match        https://www.bing.com/*"));
   assert.ok(src.includes("// @match        https://ntp.msn.com/*"));
   assert.ok(src.includes("// @grant        GM_openInTab"));
@@ -1182,3 +1182,89 @@ test("W65.5 Tampermonkey v1.4.2 host classifier, first-party Quad 2x2 host URL, 
   assert.equal(shield.shouldBlockEvent("visibilitychange", false), false);
   assert.equal(shield.shouldBlockEvent("blur", true), false);
 });
+
+test("W65.6 Tampermonkey v1.4.3 direct AI Studio Quad mode + Edge MV3 unframe & cookie exporter extension invariants", async () => {
+  const vm = await import("node:vm");
+  const src = fs.readFileSync(path.resolve(__dirname, "aistudio_cloud_mirror.user.js"), "utf8");
+  const sandbox = {
+    globalThis: {},
+    crypto: globalThis.crypto,
+    TextEncoder,
+    TextDecoder,
+    URL,
+    Buffer,
+    CompressionStream: globalThis.CompressionStream,
+    DecompressionStream: globalThis.DecompressionStream,
+    Response: globalThis.Response,
+    console,
+  };
+  sandbox.globalThis = sandbox;
+  vm.runInNewContext(src, sandbox);
+  const tm = sandbox.__CAVERN_TM_EXPORTS__;
+
+  // 1. Extension detection marker
+  assert.equal(tm.hasUnframeExtensionMarker(null), false);
+  assert.equal(
+    tm.hasUnframeExtensionMarker({
+      documentElement: { getAttribute: (k) => (k === "data-cavern-unframe-ext" ? "1.0.0" : "") },
+    }),
+    true
+  );
+
+  // 2. Direct AI Studio Quad host URL & tile resolution
+  const directHostUrl = tm.buildQuadHostUrl("https://aistudio.google.com/u/1/apps/temp/9", 1, true);
+  assert.ok(directHostUrl.startsWith("https://aistudio.google.com/apps?cavern_quad_host=1"));
+  assert.ok(directHostUrl.includes("cavern_direct=1"));
+  const directHostCtx = tm.classifyHostContext(directHostUrl);
+  assert.equal(directHostCtx.isAiStudioHost, true);
+  assert.equal(directHostCtx.isQuadHostPage, true);
+  assert.equal(directHostCtx.isDirectQuadMode, true);
+  assert.equal(directHostCtx.quadSourceSlotIdx, 1);
+
+  const directT1 = tm.resolveQuadTileInitialUrl(0, "https://aistudio.google.com/u/1/apps/temp/9", 1, true);
+  assert.equal(directT1.directAiStudio, true);
+  assert.equal(directT1.fromSource, true);
+  assert.equal(directT1.xfoFallback, false);
+  assert.ok(directT1.url.startsWith("https://aistudio.google.com/u/1/apps/temp/9"));
+  assert.ok(directT1.url.includes("cavern_quad_tile=1"));
+
+  const directT3 = tm.resolveQuadTileInitialUrl(2, "https://aistudio.google.com/u/1/apps/temp/9", 1, true);
+  assert.equal(directT3.directAiStudio, true);
+  assert.ok(directT3.url.startsWith("https://aistudio.google.com/u/2/apps"));
+  assert.ok(directT3.url.includes("cavern_quad_tile=3"));
+
+  // 3. Blocked-origin rewrite preserves direct navigation when allowDirectBlocked=true
+  const aiRewrite = tm.rewriteUrlForQuadTile("https://aistudio.google.com/u/0/apps", 1, "https://aistudio.google.com/apps", true);
+  assert.ok(aiRewrite.startsWith("https://aistudio.google.com/u/0/apps"));
+  assert.ok(aiRewrite.includes("cavern_quad_tile=1"));
+
+  // 4. Verify all 5 Edge/Chrome MV3 extension files & strict least-privilege scope
+  const extDir = path.resolve(__dirname, "edge_unframe_ext");
+  const manifest = JSON.parse(fs.readFileSync(path.join(extDir, "manifest.json"), "utf8"));
+  assert.equal(manifest.manifest_version, 3);
+  assert.ok(manifest.permissions.includes("declarativeNetRequest"));
+  assert.ok(manifest.permissions.includes("cookies"));
+  assert.ok(manifest.host_permissions.includes("https://aistudio.google.com/*"));
+  assert.ok(!manifest.host_permissions.includes("<all_urls>"), "Extension must never request <all_urls>");
+
+  const rules = JSON.parse(fs.readFileSync(path.join(extDir, "rules.json"), "utf8"));
+  assert.ok(Array.isArray(rules) && rules.length >= 1);
+  for (const r of rules) {
+    assert.deepEqual(r.condition.resourceTypes, ["sub_frame"], "Unframe rule must apply strictly to sub_frame");
+    assert.ok(Array.isArray(r.condition.requestDomains) && r.condition.requestDomains.length > 0);
+    assert.ok(Array.isArray(r.condition.initiatorDomains) && r.condition.initiatorDomains.length > 0);
+    for (const d of r.condition.requestDomains) {
+      assert.ok(d.endsWith("google.com"), `Unexpected requestDomain: ${d}`);
+    }
+  }
+
+  const contentJs = fs.readFileSync(path.join(extDir, "content.js"), "utf8");
+  assert.ok(contentJs.includes("data-cavern-unframe-ext"));
+  const popupHtml = fs.readFileSync(path.join(extDir, "popup.html"), "utf8");
+  assert.ok(popupHtml.includes("popup.js"));
+  const popupJs = fs.readFileSync(path.join(extDir, "popup.js"), "utf8");
+  assert.ok(popupJs.includes("cavern_cookie_bundle_v1"));
+  assert.ok(popupJs.includes("chrome.cookies.getAll"));
+  assert.ok(!popupJs.includes("fetch("), "Cookie exporter must never transmit cookies over the network");
+});
+

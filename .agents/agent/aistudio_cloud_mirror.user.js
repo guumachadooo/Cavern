@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Cavernize AI Studio Cloud Mirror (E2E Zero-Token)
 // @namespace    https://github.com/guumachadooo/Cavern
-// @version      1.4.2
-// @description  Zero-token E2E AI Studio chat & Timeline/Thinking recorder (Local Termux + Cloudflare DO) + Anti-Resuming Keep-Alive + Universal First-Party 2x2 Quad-View (Edge/Bing/Google/Web)
+// @version      1.4.3
+// @description  Zero-token E2E AI Studio chat & Timeline/Thinking recorder (Local Termux + Cloudflare DO) + Anti-Resuming Keep-Alive + Direct AI Studio 2x2 Quad-View (w/ Edge Unframe Ext)
 // @author       Cavernize Ecosystem
 // @match        https://aistudio.google.com/*
 // @match        https://www.google.com/*
@@ -34,7 +34,7 @@
 (function () {
   "use strict";
 
-  const SCRIPT_VERSION = "1.4.2";
+  const SCRIPT_VERSION = "1.4.3";
   const DEFAULT_RELAY_URL = "https://cavernize-diag-relay.gustavomponciano2.workers.dev";
   const DEFAULT_LOCAL_TERMUX_URL = "http://127.0.0.1:47921";
   const GITHUB_RAW_USERSCRIPT_URL =
@@ -1282,6 +1282,7 @@
       const nameMatch = String(windowName || "").match(/^cavern_quad_tile_([1-4])$/);
       const quadTileNum = tileMatch ? parseInt(tileMatch[1], 10) : nameMatch ? parseInt(nameMatch[1], 10) : 0;
       const isQuadHostPage = /[?&]cavern_quad_host=1\b/.test(search);
+      const isDirectQuadMode = /[?&]cavern_direct=1\b/.test(search);
       const quadSourceUrl = u.searchParams.get("cavern_src") || "";
       const srcSlotRaw = parseInt(u.searchParams.get("cavern_src_slot") || "0", 10);
       const quadSourceSlotIdx = Number.isFinite(srcSlotRaw) && srcSlotRaw >= 0 && srcSlotRaw <= 9 ? srcSlotRaw : 0;
@@ -1292,6 +1293,7 @@
         isGoogleHost: /^(?:www\.)?google\.com(?:\.br)?$/i.test(hostname),
         isEdgeBingHost: /(?:^|\.)(?:bing\.com|msn\.com)$/i.test(hostname),
         isQuadHostPage,
+        isDirectQuadMode,
         isQuadChildTile: quadTileNum >= 1 && quadTileNum <= 4,
         quadTileNum,
         quadSourceUrl,
@@ -1305,6 +1307,7 @@
         isGoogleHost: false,
         isEdgeBingHost: false,
         isQuadHostPage: false,
+        isDirectQuadMode: false,
         isQuadChildTile: false,
         quadTileNum: 0,
         quadSourceUrl: "",
@@ -1339,23 +1342,65 @@
     return lc.startsWith("http://") || lc.startsWith("https://");
   }
 
-  function buildQuadHostUrl(sourceUrl = "", sourceSlotIdx = 0) {
-    // Hosting the 2x2 Quad window on https://www.google.com/webhp makes all 4 Google tiles 100% SAME-ORIGIN FIRST-PARTY,
-    // so Microsoft Edge sends all real saved Google account cookies (authuser=0..3) instead of isolating third-party iframes!
+  function hasUnframeExtensionMarker(doc) {
+    try {
+      const root = doc && doc.documentElement;
+      return Boolean(root && root.getAttribute && root.getAttribute("data-cavern-unframe-ext"));
+    } catch (_err) {
+      return false;
+    }
+  }
+
+  function buildDirectAiStudioTileUrl(slotIndex, overrideUrl = "") {
+    const idx = Number.isFinite(Number(slotIndex)) ? Math.max(0, Math.min(9, Number(slotIndex))) : 0;
+    const tileNum = Math.min(4, idx + 1);
+    const cleanOverride = String(overrideUrl || "").trim();
+    if (cleanOverride && isHttpUrl(cleanOverride)) {
+      try {
+        const u = new URL(cleanOverride);
+        if (String(u.hostname || "").toLowerCase() === "aistudio.google.com") {
+          u.searchParams.delete("cavern_quad_host");
+          u.searchParams.delete("cavern_direct");
+          u.searchParams.delete("cavern_src");
+          u.searchParams.delete("cavern_src_slot");
+          u.searchParams.set("cavern_quad_tile", String(tileNum));
+          return u.toString();
+        }
+      } catch (_err) {
+        // fallback below
+      }
+    }
+    return `https://aistudio.google.com/u/${idx}/apps?cavern_quad_tile=${tileNum}`;
+  }
+
+  function buildQuadHostUrl(sourceUrl = "", sourceSlotIdx = 0, directAiStudio = false) {
+    // When Cavern Unframe MV3 extension is active (or directAiStudio=true), host directly on aistudio.google.com
+    // so all 4 AI Studio tiles (/u/0..3/apps) are 100% same-origin first-party with full cookies & DOM access!
+    const slot = Number.isFinite(Number(sourceSlotIdx)) ? Math.max(0, Math.min(9, Number(sourceSlotIdx))) : 0;
+    const cleanSrc = String(sourceUrl || "").trim();
+    if (directAiStudio) {
+      const au = new URL("https://aistudio.google.com/apps");
+      au.searchParams.set("cavern_quad_host", "1");
+      au.searchParams.set("cavern_direct", "1");
+      au.searchParams.set("cavern_src_slot", String(slot));
+      if (isHttpUrl(cleanSrc) && !/[?&]cavern_quad_host=1\b/.test(cleanSrc)) {
+        au.searchParams.set("cavern_src", cleanSrc.slice(0, 1200));
+      }
+      return au.toString();
+    }
+    // Without the Unframe extension, host on www.google.com/webhp?igu=1 so Google Search tiles work first-party.
     const u = new URL("https://www.google.com/webhp");
     u.searchParams.set("igu", "1");
     u.searchParams.set("hl", "pt-BR");
     u.searchParams.set("cavern_quad_host", "1");
-    const slot = Number.isFinite(Number(sourceSlotIdx)) ? Math.max(0, Math.min(9, Number(sourceSlotIdx))) : 0;
     u.searchParams.set("cavern_src_slot", String(slot));
-    const cleanSrc = String(sourceUrl || "").trim();
     if (isHttpUrl(cleanSrc) && !/[?&]cavern_quad_host=1\b/.test(cleanSrc)) {
       u.searchParams.set("cavern_src", cleanSrc.slice(0, 1200));
     }
     return u.toString();
   }
 
-  function rewriteUrlForQuadTile(rawHref, tileNum, baseUrl = "https://www.google.com/") {
+  function rewriteUrlForQuadTile(rawHref, tileNum, baseUrl = "https://www.google.com/", allowDirectBlocked = false) {
     const cleanHref = String(rawHref || "").trim();
     if (!cleanHref || cleanHref.startsWith("#") || /^(?:javascript|mailto|tel|data|blob):/i.test(cleanHref)) {
       return cleanHref;
@@ -1373,13 +1418,19 @@
       const finalHost = String(u.hostname || "").toLowerCase();
       if (/^(?:www\.)?google\.com(?:\.br)?$/i.test(finalHost)) {
         u.searchParams.delete("cavern_quad_host");
+        u.searchParams.delete("cavern_direct");
         u.searchParams.delete("cavern_src");
         u.searchParams.delete("cavern_src_slot");
         if (!u.searchParams.has("igu")) {
           u.searchParams.set("igu", "1");
         }
       }
-      if (tileNum >= 1 && tileNum <= 4 && !isFrameBlockedOrigin(u.toString()) && /^https?:$/i.test(u.protocol)) {
+      if (
+        tileNum >= 1 &&
+        tileNum <= 4 &&
+        (allowDirectBlocked || !isFrameBlockedOrigin(u.toString())) &&
+        /^https?:$/i.test(u.protocol)
+      ) {
         u.searchParams.set("cavern_quad_tile", String(tileNum));
       }
       return u.toString();
@@ -1388,9 +1439,19 @@
     }
   }
 
-  function resolveQuadTileInitialUrl(slotIndex, sourceUrl = "", sourceSlotIdx = 0) {
+  function resolveQuadTileInitialUrl(slotIndex, sourceUrl = "", sourceSlotIdx = 0, directAiStudio = false) {
     const idx = Number.isFinite(Number(slotIndex)) ? Math.max(0, Math.min(3, Number(slotIndex))) : 0;
     const cleanSrc = String(sourceUrl || "").trim();
+    if (directAiStudio) {
+      const override = idx === 0 && cleanSrc.includes("aistudio.google.com") ? cleanSrc : "";
+      return {
+        url: buildDirectAiStudioTileUrl(idx, override),
+        fromSource: Boolean(override),
+        xfoFallback: false,
+        directAiStudio: true,
+        sourceUrl: override || "",
+      };
+    }
     if (idx === 0 && isHttpUrl(cleanSrc) && !/[?&]cavern_quad_host=1\b/.test(cleanSrc)) {
       if (isFrameBlockedOrigin(cleanSrc)) {
         // AI Studio / Accounts send X-Frame-Options: DENY; open instant Google Search for Google AI Studio on the same account!
@@ -1398,14 +1459,16 @@
           url: buildGoogleSearchTileUrl(sourceSlotIdx, DEFAULT_AI_STUDIO_QUERY),
           fromSource: false,
           xfoFallback: true,
+          directAiStudio: false,
           sourceUrl: cleanSrc,
         };
       }
-      const rewritten = rewriteUrlForQuadTile(cleanSrc, 1, cleanSrc);
+      const rewritten = rewriteUrlForQuadTile(cleanSrc, 1, cleanSrc, false);
       return {
         url: rewritten,
         fromSource: true,
         xfoFallback: false,
+        directAiStudio: false,
         sourceUrl: cleanSrc,
       };
     }
@@ -1413,6 +1476,7 @@
       url: buildGoogleSearchTileUrl(idx),
       fromSource: false,
       xfoFallback: false,
+      directAiStudio: false,
       sourceUrl: "",
     };
   }
@@ -1476,6 +1540,8 @@
     autoSendPromptToAiStudio,
     classifyHostContext,
     isFrameBlockedOrigin,
+    hasUnframeExtensionMarker,
+    buildDirectAiStudioTileUrl,
     buildGoogleSearchTileUrl,
     buildQuadHostUrl,
     rewriteUrlForQuadTile,
@@ -1523,6 +1589,7 @@
     keepAliveAudioArmed: false,
     keepAliveWebLockActive: false,
     keepAliveWakeLockActive: false,
+    directAiStudioQuadEnabled: false,
     quadViewOpen: false,
     quadSourceUrl: hostCtx.quadSourceUrl || "",
     quadSourceSlotIdx: hostCtx.quadSourceSlotIdx || 0,
@@ -1855,7 +1922,8 @@
       // ignore
     }
 
-    // Capture-phase click interceptor keeps every link navigation strictly inside this tile
+    // Capture-phase click interceptor keeps embeddable links inside this tile AND prevents X-Frame-Options white screens
+    // by opening blocked origins (e.g. aistudio.google.com) in a real Edge tab when the Unframe extension is NOT active.
     document.addEventListener(
       "click",
       (ev) => {
@@ -1868,8 +1936,15 @@
           if (isInsideMirrorHost(cur)) return;
           const rawHref = cur.getAttribute("href") || "";
           if (!rawHref || rawHref.startsWith("#") || /^javascript:/i.test(rawHref)) return;
+          const directOk = isDirectAiStudioQuadActive();
+          const rewritten = rewriteUrlForQuadTile(rawHref, tileNum, window.location.href, directOk);
+          if (!directOk && isFrameBlockedOrigin(rewritten || cur.href)) {
+            ev.preventDefault();
+            ev.stopPropagation();
+            openUrlInNewTab(rewritten || cur.href);
+            return;
+          }
           cur.setAttribute("target", "_self");
-          const rewritten = rewriteUrlForQuadTile(rawHref, tileNum, window.location.href);
           if (rewritten && rewritten !== cur.href) {
             cur.setAttribute("href", rewritten);
           }
@@ -1996,6 +2071,14 @@
     }
   }
 
+  function isDirectAiStudioQuadActive() {
+    return Boolean(
+      hasUnframeExtensionMarker(document) ||
+        hostCtx.isDirectQuadMode ||
+        state.directAiStudioQuadEnabled
+    );
+  }
+
   function persistConfigSnapshot() {
     writeStoredJson({
       relayUrl: state.relayUrl || DEFAULT_RELAY_URL,
@@ -2004,6 +2087,7 @@
       paused: Boolean(state.paused),
       autoPokeEnabled: Boolean(state.autoPokeEnabled),
       keepAliveEnabled: Boolean(state.keepAliveEnabled),
+      directAiStudioQuadEnabled: Boolean(state.directAiStudioQuadEnabled),
     });
   }
 
@@ -2019,6 +2103,9 @@
       }
       if (parsed.keepAliveEnabled !== undefined) {
         state.keepAliveEnabled = Boolean(parsed.keepAliveEnabled);
+      }
+      if (parsed.directAiStudioQuadEnabled !== undefined) {
+        state.directAiStudioQuadEnabled = Boolean(parsed.directAiStudioQuadEnabled);
       }
     }
     if (!state.relayUrl) state.relayUrl = DEFAULT_RELAY_URL;
@@ -3077,14 +3164,16 @@
   function openQuadInNewWindow() {
     const srcHref = String((window.location && window.location.href) || "").trim();
     const slotIdx = getCurrentAccountSlotIdx();
+    const directMode = isDirectAiStudioQuadActive();
     const sessionPayload = {
       sourceUrl: srcHref,
       sourceTitle: String(document.title || "").slice(0, 120),
       sourceSlotIdx: slotIdx,
+      directAiStudio: directMode,
       tsMs: Date.now(),
     };
     writeStoredJson(sessionPayload, STORAGE_KEY_QUAD_SESSION);
-    const quadHostUrl = buildQuadHostUrl(srcHref, slotIdx);
+    const quadHostUrl = buildQuadHostUrl(srcHref, slotIdx, directMode);
     openUrlInNewTab(quadHostUrl);
   }
 
@@ -3130,6 +3219,8 @@
 
     const { sourceUrl, sourceSlotIdx } = resolveEffectiveQuadSource();
     const sourceIsBlocked = isFrameBlockedOrigin(sourceUrl);
+    const extDetected = hasUnframeExtensionMarker(document);
+    let directModeActive = isDirectAiStudioQuadActive();
 
     const overlay = makeEl("div", {
       position: "fixed",
@@ -3158,8 +3249,12 @@
       "font-size": "11px",
       "font-weight": "700",
     });
-    const hostModeBadge = isGoogleHost ? "1st-Party Edge" : "Overlay";
-    topBar.appendChild(makeEl("span", null, `Cavern Quad 2x2 (${hostModeBadge} · 50%)`));
+    const hostModeBadge = directModeActive
+      ? "AI Studio Direto · 4 Contas"
+      : isGoogleHost
+      ? "1st-Party Google · Sem Ext"
+      : "Overlay";
+    topBar.appendChild(makeEl("span", null, `Cavern Quad 2x2 (${hostModeBadge})`));
 
     const topActions = makeEl("div", { display: "flex", "flex-wrap": "wrap", gap: "5px", "align-items": "center" });
 
@@ -3172,6 +3267,40 @@
       "font-weight": "700",
     };
 
+    const btnDirectToggle = makeEl(
+      "button",
+      {
+        ...topBtnBase,
+        background: directModeActive ? "#059669" : "#b45309",
+        border: directModeActive ? "1px solid #34d399" : "1px solid #fbbf24",
+      },
+      extDetected
+        ? "Ext Unframe: ON"
+        : directModeActive
+        ? "Direto AI Studio: ON"
+        : "Direto AI Studio: OFF"
+    );
+    btnDirectToggle.type = "button";
+    btnDirectToggle.title = "Ative se instalou a extensao Cavern Unframe (.crx) no Edge para abrir aistudio.google.com/u/0..3 direto nos 4 quadros";
+
+    if (!extDetected) {
+      const btnInstallCrx = makeEl(
+        "button",
+        {
+          ...topBtnBase,
+          background: "#334155",
+          border: "1px solid #94a3b8",
+        },
+        "Baixar .crx (Edge)"
+      );
+      btnInstallCrx.type = "button";
+      btnInstallCrx.title = "Baixa cavern-aistudio-unframe.crx do Termux local (127.0.0.1:47921)";
+      btnInstallCrx.addEventListener("click", () => {
+        openUrlInNewTab(`${state.localTermuxUrl || DEFAULT_LOCAL_TERMUX_URL}/local/edge-ext/cavern-aistudio-unframe.crx`);
+      });
+      topActions.appendChild(btnInstallCrx);
+    }
+
     const btnSearchAiAll = makeEl(
       "button",
       {
@@ -3179,7 +3308,7 @@
         background: "#7c3aed",
         border: "1px solid #a78bfa",
       },
-      "⚡ Buscar AI Studio (4x)"
+      directModeActive ? "⚡ AI Studio /u/0..3 (4x)" : "⚡ Buscar AI Studio (4x)"
     );
     btnSearchAiAll.type = "button";
 
@@ -3211,7 +3340,7 @@
       }
     });
 
-    if (sourceUrl && sourceIsBlocked) {
+    if (sourceUrl && sourceIsBlocked && !directModeActive) {
       const btnReturnSource = makeEl(
         "button",
         {
@@ -3239,6 +3368,7 @@
     btnCloseQuad.type = "button";
     btnCloseQuad.addEventListener("click", () => toggleQuadView(false));
 
+    topActions.appendChild(btnDirectToggle);
     topActions.appendChild(btnSearchAiAll);
     topActions.appendChild(btnPokeAll);
     topActions.appendChild(btnCloseQuad);
@@ -3301,8 +3431,10 @@
       urlInput.type = "text";
       urlInput.placeholder = "Buscar ou URL...";
 
-      const initTile = resolveQuadTileInitialUrl(slotIdx, sourceUrl, sourceSlotIdx);
-      if (initTile.xfoFallback) {
+      const initTile = resolveQuadTileInitialUrl(slotIdx, sourceUrl, sourceSlotIdx, directModeActive);
+      if (initTile.directAiStudio) {
+        urlInput.value = initTile.url;
+      } else if (initTile.xfoFallback) {
         urlInput.value = DEFAULT_AI_STUDIO_QUERY;
       } else if (initTile.fromSource) {
         urlInput.value = initTile.sourceUrl;
@@ -3311,7 +3443,7 @@
       }
       tileUrlInputs.push(urlInput);
 
-      // Scaled 50% full-viewport iframe (same-origin www.google.com preserves Edge saved Google accounts!)
+      // Scaled 50% full-viewport iframe (same-origin AI Studio w/ Unframe ext, or Google Search fallback)
       const ifr = makeEl("iframe", {
         width: "200%",
         height: "200%",
@@ -3332,12 +3464,16 @@
       const navigateTileInput = () => {
         const raw = urlInput.value.trim();
         if (!raw) {
-          loadTileUrl(buildGoogleSearchTileUrl(slotIdx));
+          loadTileUrl(directModeActive ? buildDirectAiStudioTileUrl(slotIdx) : buildGoogleSearchTileUrl(slotIdx));
           return;
         }
         const lowerRaw = raw.toLowerCase();
         if (lowerRaw.startsWith("http://") || lowerRaw.startsWith("https://")) {
-          const rewritten = rewriteUrlForQuadTile(raw, tileNum, window.location.href);
+          const rewritten = rewriteUrlForQuadTile(raw, tileNum, window.location.href, directModeActive);
+          if (!directModeActive && isFrameBlockedOrigin(rewritten || raw)) {
+            openUrlInNewTab(rewritten || raw);
+            return;
+          }
           loadTileUrl(rewritten || raw);
           return;
         }
@@ -3367,10 +3503,16 @@
 
       const btnAiSearch = makeEl("button", { ...miniBtn, background: "#7c3aed" }, "⚡ AI");
       btnAiSearch.type = "button";
-      btnAiSearch.title = `Pesquisar "${DEFAULT_AI_STUDIO_QUERY}" na Tela ${tileNum}`;
+      btnAiSearch.title = `Abrir AI Studio (Conta /u/${slotIdx}) na Tela ${tileNum}`;
       btnAiSearch.addEventListener("click", () => {
-        urlInput.value = DEFAULT_AI_STUDIO_QUERY;
-        loadTileUrl(buildGoogleSearchTileUrl(slotIdx, DEFAULT_AI_STUDIO_QUERY));
+        if (directModeActive) {
+          const directUrl = buildDirectAiStudioTileUrl(slotIdx);
+          urlInput.value = directUrl;
+          loadTileUrl(directUrl);
+        } else {
+          urlInput.value = DEFAULT_AI_STUDIO_QUERY;
+          loadTileUrl(buildGoogleSearchTileUrl(slotIdx, DEFAULT_AI_STUDIO_QUERY));
+        }
       });
 
       const btnGoogle = makeEl("button", { ...miniBtn, background: "#2563eb" }, "G");
@@ -3447,10 +3589,29 @@
       tileContainers.push(tile);
     }
 
+    btnDirectToggle.addEventListener("click", () => {
+      directModeActive = !directModeActive;
+      state.directAiStudioQuadEnabled = directModeActive;
+      persistConfigSnapshot();
+      btnDirectToggle.textContent = directModeActive ? "Direto AI Studio: ON" : "Direto AI Studio: OFF";
+      btnDirectToggle.style.setProperty("background", directModeActive ? "#059669" : "#b45309", "important");
+      btnSearchAiAll.textContent = directModeActive ? "⚡ AI Studio /u/0..3 (4x)" : "⚡ Buscar AI Studio (4x)";
+      for (let i = 0; i < iframes.length; i++) {
+        const nextUrl = directModeActive
+          ? buildDirectAiStudioTileUrl(i)
+          : buildGoogleSearchTileUrl(i, DEFAULT_AI_STUDIO_QUERY);
+        if (tileUrlInputs[i]) tileUrlInputs[i].value = directModeActive ? nextUrl : DEFAULT_AI_STUDIO_QUERY;
+        iframes[i].src = nextUrl;
+      }
+    });
+
     btnSearchAiAll.addEventListener("click", () => {
       for (let i = 0; i < iframes.length; i++) {
-        if (tileUrlInputs[i]) tileUrlInputs[i].value = DEFAULT_AI_STUDIO_QUERY;
-        iframes[i].src = buildGoogleSearchTileUrl(i, DEFAULT_AI_STUDIO_QUERY);
+        const nextUrl = directModeActive
+          ? buildDirectAiStudioTileUrl(i)
+          : buildGoogleSearchTileUrl(i, DEFAULT_AI_STUDIO_QUERY);
+        if (tileUrlInputs[i]) tileUrlInputs[i].value = directModeActive ? nextUrl : DEFAULT_AI_STUDIO_QUERY;
+        iframes[i].src = nextUrl;
       }
     });
 

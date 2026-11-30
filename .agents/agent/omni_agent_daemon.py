@@ -27,6 +27,7 @@ import fcntl
 import hashlib
 import hmac
 import http.server
+import io
 import json
 import os
 import platform
@@ -34,13 +35,16 @@ import re
 import shutil
 import signal
 import socket
+import struct
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -1087,6 +1091,72 @@ def _inspect_local_triad(default_repo: Path) -> dict[str, Any]:
     }
 
 
+def _pb_varint(value: int) -> bytes:
+    out = bytearray()
+    v = int(value)
+    while True:
+        b = v & 0x7F
+        v >>= 7
+        if v:
+            out.append(b | 0x80)
+        else:
+            out.append(b)
+            break
+    return bytes(out)
+
+
+def _pb_len_field(field_num: int, payload: bytes) -> bytes:
+    return _pb_varint((field_num << 3) | 2) + _pb_varint(len(payload)) + payload
+
+
+def build_edge_unframe_extension_packages(ext_dir: Path, key_path: Path | None = None) -> dict[str, Any]:
+    """Packs `.agents/agent/edge_unframe_ext/` into a ZIP and spec-compliant signed CRX3 binary."""
+    manifest = json.loads((ext_dir / "manifest.json").read_text(encoding="utf-8"))
+    version = str(manifest.get("version") or "1.0.0")
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for fp in sorted(p for p in ext_dir.rglob("*") if p.is_file()):
+            rel = fp.relative_to(ext_dir).as_posix()
+            zi = zipfile.ZipInfo(rel, date_time=(2026, 1, 1, 0, 0, 0))
+            zi.compress_type = zipfile.ZIP_DEFLATED
+            zf.writestr(zi, fp.read_bytes())
+    zip_bytes = buf.getvalue()
+    crx_bytes = b""
+    ext_id = ""
+    openssl_bin = shutil.which("openssl")
+    if openssl_bin:
+        try:
+            kp = key_path or (Path.home() / ".omni_agent" / "edge_ext_signing_key.pem")
+            kp.parent.mkdir(parents=True, exist_ok=True)
+            if not kp.is_file():
+                subprocess.run([openssl_bin, "genrsa", "-out", str(kp), "2048"], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                try:
+                    os.chmod(kp, 0o600)
+                except OSError:
+                    pass
+            pub_der = subprocess.check_output([openssl_bin, "rsa", "-in", str(kp), "-pubout", "-outform", "DER"], stderr=subprocess.DEVNULL)
+            crx_id_bytes = hashlib.sha256(pub_der).digest()[:16]
+            ext_id = "".join(chr(ord("a") + ((b >> 4) & 0xF)) + chr(ord("a") + (b & 0xF)) for b in crx_id_bytes)
+            signed_header_data = _pb_len_field(1, crx_id_bytes)
+            sign_input = b"CRX3 SignedData\x00" + struct.pack("<I", len(signed_header_data)) + signed_header_data + zip_bytes
+            with tempfile.NamedTemporaryFile(delete=False) as tmp_in:
+                tmp_in.write(sign_input)
+                tmp_in_path = tmp_in.name
+            try:
+                sig = subprocess.check_output([openssl_bin, "dgst", "-sha256", "-sign", str(kp), tmp_in_path], stderr=subprocess.DEVNULL)
+            finally:
+                try:
+                    os.unlink(tmp_in_path)
+                except OSError:
+                    pass
+            proof = _pb_len_field(1, pub_der) + _pb_len_field(2, sig)
+            header = _pb_len_field(2, proof) + _pb_len_field(10000, signed_header_data)
+            crx_bytes = b"Cr24" + struct.pack("<II", 3, len(header)) + header + zip_bytes
+        except Exception:
+            crx_bytes = b""
+    return {"version": version, "extensionId": ext_id, "zipBytes": zip_bytes, "crxBytes": crx_bytes}
+
+
 def start_local_fs_server(
     pair_secret_hex: str,
     repo_path: Path,
@@ -1161,13 +1231,17 @@ def start_local_fs_server(
                 pass
 
         def _send_raw_js(self, code: int, text: str) -> None:
-            body = text.encode("utf-8")
+            self._send_raw_bytes(code, text.encode("utf-8"), "text/javascript; charset=utf-8")
+
+        def _send_raw_bytes(self, code: int, body: bytes, content_type: str, filename: str = "") -> None:
             try:
                 self.send_response(code)
                 self._send_cors_headers()
-                self.send_header("Content-Type", "text/javascript; charset=utf-8")
+                self.send_header("Content-Type", content_type)
                 self.send_header("Content-Length", str(len(body)))
                 self.send_header("Cache-Control", "no-store")
+                if filename:
+                    self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
                 self.end_headers()
                 self.wfile.write(body)
             except (BrokenPipeError, ConnectionResetError):
@@ -1234,6 +1308,44 @@ def start_local_fs_server(
                         "localInstallUrl": f"http://127.0.0.1:{port}/local/userscript/aistudio_cloud_mirror.user.js",
                         "githubRawUrl": "https://raw.githubusercontent.com/guumachadooo/Cavern/master/.agents/agent/aistudio_cloud_mirror.user.js",
                     },
+                )
+                return
+
+            if route in (
+                "/local/edge-ext/meta",
+                "/local/edge-ext/cavern-aistudio-unframe.zip",
+                "/local/edge-ext/cavern-aistudio-unframe.crx",
+            ):
+                ext_dir = repo_path / ".agents" / "agent" / "edge_unframe_ext"
+                if not ext_dir.is_dir():
+                    ext_dir = SCRIPT_DIR / "edge_unframe_ext"
+                if not ext_dir.is_dir():
+                    self._send_json(404, {"ok": False, "error": "edge_unframe_ext directory not found"})
+                    return
+                pkg = build_edge_unframe_extension_packages(ext_dir)
+                if route == "/local/edge-ext/meta":
+                    self._send_json(
+                        200,
+                        {
+                            "ok": True,
+                            "version": pkg["version"],
+                            "extensionId": pkg["extensionId"],
+                            "crxReady": bool(pkg["crxBytes"]),
+                            "zipBytes": len(pkg["zipBytes"]),
+                            "crxBytes": len(pkg["crxBytes"]),
+                            "crxUrl": f"http://127.0.0.1:{port}/local/edge-ext/cavern-aistudio-unframe.crx",
+                            "zipUrl": f"http://127.0.0.1:{port}/local/edge-ext/cavern-aistudio-unframe.zip",
+                        },
+                    )
+                    return
+                if route.endswith(".zip"):
+                    self._send_raw_bytes(200, pkg["zipBytes"], "application/zip", "cavern-aistudio-unframe.zip")
+                    return
+                if not pkg["crxBytes"]:
+                    self._send_json(503, {"ok": False, "error": "openssl unavailable for CRX3 signing; download .zip instead"})
+                    return
+                self._send_raw_bytes(
+                    200, pkg["crxBytes"], "application/x-chrome-extension", "cavern-aistudio-unframe.crx"
                 )
                 return
 

@@ -2521,6 +2521,76 @@ class OmniAgentProtocolTests(unittest.TestCase):
                 srv.shutdown()
                 srv.server_close()
 
+    def test_edge_unframe_extension_crx3_zip_builder_and_loopback_routes(self) -> None:
+        import io
+        import shutil
+        import struct
+        import urllib.request
+        import zipfile
+        import omni_agent_daemon as daemon
+
+        ext_dir = AGENT_DIR / "edge_unframe_ext"
+        self.assertTrue((ext_dir / "manifest.json").is_file())
+        self.assertTrue((ext_dir / "rules.json").is_file())
+
+        with tempfile.TemporaryDirectory() as td:
+            key_path = Path(td) / "test_ext_key.pem"
+            pkg = daemon.build_edge_unframe_extension_packages(ext_dir, key_path=key_path)
+            self.assertEqual(pkg["version"], "1.0.0")
+            self.assertGreater(len(pkg["zipBytes"]), 200)
+
+            # Verify ZIP entries
+            with zipfile.ZipFile(io.BytesIO(pkg["zipBytes"]), "r") as zf:
+                names = set(zf.namelist())
+                self.assertTrue({"manifest.json", "rules.json", "content.js", "popup.html", "popup.js"}.issubset(names))
+
+            # Verify CRX3 binary structure when openssl is present
+            if shutil.which("openssl"):
+                crx = pkg["crxBytes"]
+                self.assertGreater(len(crx), 200)
+                self.assertEqual(crx[:4], b"Cr24")
+                version, hdr_len = struct.unpack("<II", crx[4:12])
+                self.assertEqual(version, 3)
+                self.assertGreater(hdr_len, 100)
+                # Embedded ZIP starts right after Cr24 header
+                embedded_zip = crx[12 + hdr_len :]
+                self.assertEqual(embedded_zip[:2], b"PK")
+                with zipfile.ZipFile(io.BytesIO(embedded_zip), "r") as zf2:
+                    self.assertIn("manifest.json", zf2.namelist())
+                ext_id = pkg["extensionId"]
+                self.assertEqual(len(ext_id), 32)
+                self.assertTrue(all("a" <= ch <= "p" for ch in ext_id))
+                self.assertTrue(key_path.is_file())
+
+            # Verify public loopback GET endpoints (/local/edge-ext/*)
+            repo_dir = Path(td) / "repo"
+            (repo_dir / ".agents" / "agent" / "edge_unframe_ext").mkdir(parents=True)
+            for fname in ("manifest.json", "rules.json", "content.js", "popup.html", "popup.js"):
+                shutil.copy2(ext_dir / fname, repo_dir / ".agents" / "agent" / "edge_unframe_ext" / fname)
+
+            srv = daemon.start_local_fs_server(self.KEY, repo_dir, host="127.0.0.1", port=0)
+            self.assertIsNotNone(srv)
+            assert srv is not None
+            base = f"http://127.0.0.1:{srv.server_address[1]}"
+            try:
+                with urllib.request.urlopen(f"{base}/local/edge-ext/meta", timeout=5) as resp:
+                    meta = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(meta["ok"])
+                self.assertEqual(meta["version"], "1.0.0")
+                self.assertGreater(meta["zipBytes"], 200)
+
+                with urllib.request.urlopen(f"{base}/local/edge-ext/cavern-aistudio-unframe.zip", timeout=5) as resp_z:
+                    zbytes = resp_z.read()
+                self.assertEqual(zbytes[:2], b"PK")
+
+                if shutil.which("openssl"):
+                    with urllib.request.urlopen(f"{base}/local/edge-ext/cavern-aistudio-unframe.crx", timeout=5) as resp_c:
+                        cbytes = resp_c.read()
+                    self.assertEqual(cbytes[:4], b"Cr24")
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
