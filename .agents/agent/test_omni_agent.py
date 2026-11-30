@@ -2326,9 +2326,205 @@ class OmniAgentProtocolTests(unittest.TestCase):
                 self.assertNotIn("SECRET_SLICE_A_SPEC", all_wire)
                 self.assertNotIn("X = 999;", all_wire)
 
+    def test_w65_3_local_transcript_dual_write_mesh_poke_userscript_meta_and_resume_chat_tail(self) -> None:
+        import urllib.request
+        import flight_recorder as fr
+
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            (repo / ".agents" / "agent").mkdir(parents=True)
+            (repo / ".agents" / "agent" / "aistudio_cloud_mirror.user.js").write_text(
+                "// ==UserScript==\n// @version      1.4.0\n// ==/UserScript==\n",
+                encoding="utf-8",
+            )
+            pair_hex = "ab" * 32
+            srv = daemon.start_local_fs_server(pair_hex, repo, host="127.0.0.1", port=0)
+            self.assertIsNotNone(srv)
+            assert srv is not None
+            try:
+                port = srv.server_address[1]
+                base = f"http://127.0.0.1:{port}"
+                key = daemon.derive_local_fs_key(pair_hex)
+                headers = {
+                    "X-Omni-Local-Key": key,
+                    "Content-Type": "application/json",
+                    "Origin": "https://aistudio.google.com",
+                }
+
+                # 1. /local/userscript/meta returns version 1.4.0 + CORS header for aistudio.google.com
+                req_meta = urllib.request.Request(f"{base}/local/userscript/meta", headers=headers)
+                with urllib.request.urlopen(req_meta, timeout=5) as resp:
+                    self.assertEqual(resp.headers.get("Access-Control-Allow-Origin"), "https://aistudio.google.com")
+                    meta_json = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(meta_json["ok"])
+                self.assertEqual(meta_json["version"], "1.4.0")
+
+                # 2. /local/transcript/append stores rich thinking + timeline and rejects collapsed thinking downgrade
+                conv_id = "ais_test_quota_conv"
+                append_1 = {
+                    "convId": conv_id,
+                    "meta": {"title": "Test Build Chat", "accountSlot": "u0"},
+                    "timeline": [
+                        {"seq": 1, "tsMs": 1000, "kind": "USER_PROMPT", "label": "Continue W65.3"},
+                        {"seq": 2, "tsMs": 1100, "kind": "TOOL_RUN", "label": "Running command: flight_recorder.py"},
+                    ],
+                    "events": [
+                        {
+                            "eventId": "dom_turn_0_u",
+                            "kind": "turn",
+                            "tsMs": 1000,
+                            "textChars": 14,
+                            "thinkingChars": 0,
+                            "replace": True,
+                            "payload": {
+                                "eventId": "dom_turn_0_u",
+                                "role": "user",
+                                "kind": "turn",
+                                "text": "Continue W65.3",
+                                "thinking": "",
+                            },
+                        },
+                        {
+                            "eventId": "dom_turn_0_m",
+                            "kind": "turn",
+                            "tsMs": 1200,
+                            "textChars": 45,
+                            "thinkingChars": 95,
+                            "replace": True,
+                            "payload": {
+                                "eventId": "dom_turn_0_m",
+                                "role": "model",
+                                "kind": "turn",
+                                "text": "Gemini 4 Argon\nCanceled\nVocê atingiu o limite diário",
+                                "thinking": "Detailed mid-turn reasoning before daily quota expired on account u0 (95 chars of live thought).",
+                                "tools": ["TOOL_RUN: flight_recorder.py", "TOOL_DONE: flight_recorder.py"],
+                                "quotaInterrupted": True,
+                            },
+                        },
+                    ],
+                }
+                req_app1 = urllib.request.Request(
+                    f"{base}/local/transcript/append",
+                    data=json.dumps(append_1).encode("utf-8"),
+                    headers=headers,
+                    method="POST",
+                )
+                with urllib.request.urlopen(req_app1, timeout=5) as resp:
+                    r1_json = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(r1_json["ok"])
+                self.assertEqual(r1_json["appended"], 2)
+                self.assertEqual(r1_json["skippedDowngrades"], 0)
+
+                # Attempt downgrade with shorter collapsed thinking (10 chars < 95 chars) -> must be rejected!
+                append_downgrade = {
+                    "convId": conv_id,
+                    "timeline": [
+                        {"seq": 3, "tsMs": 1300, "kind": "TOOL_DONE", "label": "Command completed: flight_recorder.py"},
+                    ],
+                    "events": [
+                        {
+                            "eventId": "dom_turn_0_m",
+                            "kind": "turn",
+                            "tsMs": 1300,
+                            "textChars": 45,
+                            "thinkingChars": 10,
+                            "replace": True,
+                            "payload": {
+                                "eventId": "dom_turn_0_m",
+                                "role": "model",
+                                "kind": "turn",
+                                "text": "Gemini 4 Argon\nCanceled\nVocê atingiu o limite diário",
+                                "thinking": "Collapsed.",
+                            },
+                        }
+                    ],
+                }
+                req_app2 = urllib.request.Request(
+                    f"{base}/local/transcript/append",
+                    data=json.dumps(append_downgrade).encode("utf-8"),
+                    headers=headers,
+                    method="POST",
+                )
+                with urllib.request.urlopen(req_app2, timeout=5) as resp:
+                    r2_json = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(r2_json["ok"])
+                self.assertEqual(r2_json["skippedDowngrades"], 1)
+                self.assertEqual(r2_json["timelineCount"], 3)
+
+                # Pull local transcript and verify 95-char thinking + 3 timeline events were preserved
+                req_pull = urllib.request.Request(
+                    f"{base}/local/transcript/pull?convId={conv_id}&afterSeq=0",
+                    headers=headers,
+                )
+                with urllib.request.urlopen(req_pull, timeout=5) as resp:
+                    pull_json = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(pull_json["ok"])
+                model_ev = next(e for e in pull_json["events"] if e["eventId"] == "dom_turn_0_m")
+                self.assertIn("Detailed mid-turn reasoning", model_ev["payload"]["thinking"])
+
+                # 3. Verify Flight Recorder _extract_chat_tail_summary & render_resume_packet emit BROWSER_CHAT_TAIL|
+                saved_doc = json.loads(
+                    (repo / "ai_studio_bridge" / "local_transcripts" / f"{conv_id}.json").read_text(encoding="utf-8")
+                )
+                chat_tail = fr._extract_chat_tail_summary(
+                    conv_id,
+                    saved_doc["events"],
+                    "termux_local",
+                    bool(saved_doc.get("quotaInterrupted")),
+                )
+                self.assertIsNotNone(chat_tail)
+                self.assertTrue(chat_tail["quotaInterrupted"])
+                self.assertIn("Continue W65.3", chat_tail["lastUser"])
+                self.assertIn("Detailed mid-turn reasoning", chat_tail["lastThoughtTail"])
+
+                fake_resume_report = {
+                    "verdict": "CLEAN",
+                    "tiersQueried": ["cloud", "local", "termux"],
+                    "termuxOnline": True,
+                    "githubHead": "1234567890abcdef",
+                    "winner": {"tier": "local", "seq": 5, "ts": "2026-04-19T12:00:00Z", "fileCount": 3, "gitHead": "1234567890abcdef", "files": {}},
+                    "semantic": {"goal": "W65.3 test", "done": [], "pending": [], "nextStep": "W66"},
+                    "driftFiles": [],
+                    "missingInWorkspace": [],
+                    "browserChatTail": chat_tail,
+                }
+                rendered_pkt = fr.render_resume_packet(fake_resume_report)
+                self.assertIn("BROWSER_CHAT_TAIL|conv=ais_test_quota_conv|src=termux_local|quota_int=1|", rendered_pkt)
+                self.assertIn("Continue W65.3", rendered_pkt)
+
+                # 4. Verify /local/mesh/poke & /local/mesh/signals for 2x2 Quad-View & Auto-"." failover
+                poke_payload = {
+                    "fromSlot": "u0",
+                    "targetSlot": "u1",
+                    "reason": "QUOTA_FAILOVER",
+                    "prompt": ".",
+                    "convId": conv_id,
+                }
+                req_poke = urllib.request.Request(
+                    f"{base}/local/mesh/poke",
+                    data=json.dumps(poke_payload).encode("utf-8"),
+                    headers=headers,
+                    method="POST",
+                )
+                with urllib.request.urlopen(req_poke, timeout=5) as resp:
+                    poke_res = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(poke_res["ok"])
+
+                req_sig = urllib.request.Request(f"{base}/local/mesh/signals?slot=u1&afterTs=0", headers=headers)
+                with urllib.request.urlopen(req_sig, timeout=5) as resp:
+                    sig_res = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(sig_res["ok"])
+                self.assertEqual(len(sig_res["signals"]), 1)
+                self.assertEqual(sig_res["signals"][0]["reason"], "QUOTA_FAILOVER")
+                self.assertEqual(sig_res["signals"][0]["prompt"], ".")
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
 
 
 

@@ -55,7 +55,7 @@ HUB_STATS|blueprints=15 (done=6, partial=7, active=0, deferred=1, superseded=1)|
 | Blueprint ID | Status | Score | Tier | H2+ Stubs | Hygiene / Lineage Note |
 | :--- | :---: | :---: | :---: | :---: | :--- |
 | `BP_AISTUDIO_ANTIGRAVITY_COMPAT_LAYER` | `DONE` | `100/100` | `T3` | `1` | - |
-| `BP_AISTUDIO_STRUCTURAL_PARITY_V2` | `DONE` | `100/100` | `T3` | `1` | ALL H1+W65 slices & Spike S2 live browser X-Ray + S25U Antigravity SQLite sync verified PASS |
+| `BP_AISTUDIO_STRUCTURAL_PARITY_V2` | `DONE` | `100/100` | `T3` | `1` | W65.3 Tampermonkey v1.4.0 simultaneous Local+Cloud dual-write, DOM timeline recorder, 2x2 Quad-View & auto-dot |
 | `BP_CLOUDFLARE_MULTI_AGENT_MESH` | `SUPERSEDED` | `100/100` | `T3` | `2` | superseded_by=BP_AISTUDIO_STRUCTURAL_PARITY_V2 ; Subsumed into unified BP_AISTUDIO_STRUCTURAL_PARITY_V2 W64 Multi-Account Subagent+Mesh Engine (0 Antigravity d |
 | `BP_ECOSYSTEM_COHERENCE_AND_SELF_GOVERNANCE` | `PARTIAL` | `100/100` | `T3` | `3` | ALL H1 Track A slices (`W56.1->W56.5`, `DFP v2.24.0`) DONE & verified: Zero-Accumulation Token-Tax & Side-Effe |
 | `BP_FLOATING_DIAGNOSTIC_FLIGHT_RECORDER` | `PARTIAL` | `100/100` | `T3` | `2` | W64.1-W64.5 implemented + W64.5b S25U v2.9.117 ApplicationSubPanel ViewRootImpl detach crash fixed; pending po |

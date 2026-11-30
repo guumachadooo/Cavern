@@ -1,10 +1,12 @@
 // ==UserScript==
 // @name         Cavernize AI Studio Cloud Mirror (E2E Zero-Token)
 // @namespace    https://github.com/guumachadooo/Cavern
-// @version      1.3.2
-// @description  Zero-token E2E encrypted AI Studio chat & live Thinking recorder (collapse-immune) to Cloudflare DO + 1-click sanitized Spike S2 X-Ray
+// @version      1.4.0
+// @description  Zero-token E2E AI Studio chat & append-only DOM Timeline/Thinking recorder (Simultaneous Local Termux 127.0.0.1 + Cloudflare DO) + 2x2 Quad-View & Auto-Dot Sender
 // @author       Cavernize Ecosystem
 // @match        https://aistudio.google.com/*
+// @updateURL    https://raw.githubusercontent.com/guumachadooo/Cavern/master/.agents/agent/aistudio_cloud_mirror.user.js
+// @downloadURL  https://raw.githubusercontent.com/guumachadooo/Cavern/master/.agents/agent/aistudio_cloud_mirror.user.js
 // @run-at       document-start
 // @grant        unsafeWindow
 // @grant        GM_xmlhttpRequest
@@ -12,6 +14,9 @@
 // @grant        GM_setValue
 // @grant        GM_registerMenuCommand
 // @connect      workers.dev
+// @connect      127.0.0.1
+// @connect      localhost
+// @connect      raw.githubusercontent.com
 // ==/UserScript==
 
 /* global globalThis, Buffer, CompressionStream, DecompressionStream, module, unsafeWindow, GM_xmlhttpRequest, GM_getValue, GM_setValue, GM_registerMenuCommand */
@@ -19,19 +24,24 @@
 (function () {
   "use strict";
 
-  const SCRIPT_VERSION = "1.3.2";
+  const SCRIPT_VERSION = "1.4.0";
   const DEFAULT_RELAY_URL = "https://cavernize-diag-relay.gustavomponciano2.workers.dev";
+  const DEFAULT_LOCAL_TERMUX_URL = "http://127.0.0.1:47921";
+  const GITHUB_RAW_USERSCRIPT_URL =
+    "https://raw.githubusercontent.com/guumachadooo/Cavern/master/.agents/agent/aistudio_cloud_mirror.user.js";
   // Non-secret double-hashed public knockId from .agents/bridge_profile.json (catches pasting wrong 64-hex keys!)
   const EXPECTED_PUBLIC_KNOCK_ID = "b10baa8d4d41d4a3086c283be66e96c7e7e1006e004ddaf637dc31b301d0009c";
   const DEBOUNCE_MS = 2000;
-  const LIVE_HARVEST_THROTTLE_MS = 150; // Capture streaming thoughts within 150ms before DOM collapse
-  const LIVE_FLUSH_MAX_WAIT_MS = 3500; // Continuously back up active thoughts to DO every 3.5s
+  const LIVE_HARVEST_THROTTLE_MS = 150; // Capture streaming thoughts/tools within 150ms before DOM collapse
+  const LIVE_FLUSH_MAX_WAIT_MS = 3500; // Continuously back up active thoughts to Local+Cloud every 3.5s
   const MAX_XRAY_JSON_BYTES = 7800; // Strict <8 KB Spike S2 budget
   const MAX_NET_SAMPLES = 16;
   const MAX_NET_BODY_BYTES = 262144; // 256 KB cap per passive clone read
   const MAX_THINKING_CHARS = 120000;
   const STORAGE_KEY_CFG = "cavern_tm_mirror_cfg_v1";
   const STORAGE_KEY_THOUGHTS = "cavern_tm_thoughts_v1";
+  const STORAGE_KEY_TIMELINE = "cavern_tm_timeline_v1";
+  const STORAGE_KEY_QUAD_BUS = "cavern_tm_quad_bus_v1";
 
   const encoder = new TextEncoder();
   const decoder = new TextDecoder();
@@ -131,6 +141,12 @@
 
   async function computeAgentKey(pairSecretHex) {
     return await sha256Hex(`agent-access-v4:${normalizePairSecretHex(pairSecretHex)}`);
+  }
+
+  async function computeLocalFsKey(pairSecretHex) {
+    const keyBytes = hexToBytes(normalizePairSecretHex(pairSecretHex));
+    const sig = await hmacSha256Bytes(keyBytes, encoder.encode("omni-local-fs-v1"));
+    return bytesToHex(sig);
   }
 
   async function ctrKeystream(encKey, nonce, length) {
@@ -746,7 +762,129 @@
     return { merged, rawParts };
   }
 
-  function extractDomTurns(doc, thoughtVaultForConv = null) {
+  const QUOTA_EXHAUSTED_RE =
+    /(?:você atingiu o limite diário|atingiu o limite de uso|reached your daily limit|quota exceeded|resource_exhausted|rate limit exceeded|faça upgrade para continuar o fluxo)/i;
+
+  const BUILD_MODEL_SPLIT_RE =
+    /\n(?=(?:check_circle\n)?(?:Gemini \d(?:\.\d)?[^\n]*\n|Model\n|Thoughts\n|Thought for \d|Pensou por \d|Thinking\n|Pensando\n|Action history\n|summarize_auto\n))/i;
+
+  function detectQuotaExhaustion(text) {
+    const s = String(text || "");
+    if (!s) return { quotaInterrupted: false, matchedText: "" };
+    const m = s.match(QUOTA_EXHAUSTED_RE);
+    return {
+      quotaInterrupted: Boolean(m),
+      matchedText: m ? String(m[0]).trim() : "",
+    };
+  }
+
+  function splitMergedBuildTurnText(rawText) {
+    const cleaned = String(rawText || "").replace(/\r\n/g, "\n").trim();
+    if (!cleaned) {
+      return { isMerged: false, userText: "", modelText: "", quotaInterrupted: false };
+    }
+    const q = detectQuotaExhaustion(cleaned);
+    const m = cleaned.match(BUILD_MODEL_SPLIT_RE);
+    if (!m || typeof m.index !== "number" || m.index <= 0) {
+      return {
+        isMerged: false,
+        userText: "",
+        modelText: cleaned,
+        quotaInterrupted: q.quotaInterrupted,
+      };
+    }
+    const userPart = cleaned.slice(0, m.index).trim();
+    const modelPart = cleaned.slice(m.index).trim();
+    if (!userPart || !modelPart) {
+      return {
+        isMerged: false,
+        userText: "",
+        modelText: cleaned,
+        quotaInterrupted: q.quotaInterrupted,
+      };
+    }
+    return {
+      isMerged: true,
+      userText: userPart,
+      modelText: modelPart,
+      quotaInterrupted: q.quotaInterrupted,
+    };
+  }
+
+  function appendTimelineEvent(timelineArr, kind, label, detail = "", tsMs = Date.now()) {
+    if (!Array.isArray(timelineArr)) return false;
+    const cleanKind = String(kind || "EVENT").trim().toUpperCase().slice(0, 24);
+    const cleanLabel = String(label || "").replace(/\s+/g, " ").trim().slice(0, 180);
+    const cleanDetail = String(detail || "").trim().slice(0, 600);
+    if (!cleanLabel && !cleanDetail) return false;
+    // Deduplicate against recent identical kind+label+detail entry so we only record genuine state transitions
+    for (let i = timelineArr.length - 1; i >= Math.max(0, timelineArr.length - 16); i--) {
+      const prev = timelineArr[i];
+      if (prev && prev.kind === cleanKind && prev.label === cleanLabel && prev.detail === cleanDetail) {
+        return false;
+      }
+    }
+    timelineArr.push({
+      seq: timelineArr.length + 1,
+      tsMs: Number(tsMs) || Date.now(),
+      kind: cleanKind,
+      label: cleanLabel,
+      detail: cleanDetail,
+    });
+    if (timelineArr.length > 240) {
+      timelineArr.splice(0, timelineArr.length - 240);
+    }
+    return true;
+  }
+
+  function extractToolTransitionsFromRoot(rootEl, timelineArr = null) {
+    if (!rootEl || typeof rootEl.querySelectorAll !== "function") return [];
+    const toolSelectors = [
+      "[class*='tool-call']",
+      "[class*='action-item']",
+      "[class*='step-item']",
+      "[class*='command-card']",
+      "[class*='tool-chip']",
+      "ms-tool-call",
+      "[data-testid*='tool']",
+      "[data-testid*='action']",
+    ];
+    const seenTools = [];
+    const seenSet = new Set();
+    for (const sel of toolSelectors) {
+      let nodes = [];
+      try {
+        nodes = Array.from(rootEl.querySelectorAll(sel));
+      } catch (_err) {
+        continue;
+      }
+      for (const node of nodes) {
+        if (!node || isInsideMirrorHost(node)) continue;
+        const txt = String(node.innerText || node.textContent || "").replace(/\s+/g, " ").trim();
+        if (!txt || txt.length < 3 || txt.length > 500) continue;
+        const cls = String(node.className || "").toLowerCase();
+        const isRunning =
+          /\b(?:running|executing|rodando|executando|in progress|loading)\b/i.test(txt) ||
+          cls.includes("running") ||
+          cls.includes("loading") ||
+          cls.includes("pending") ||
+          Boolean(node.querySelector && node.querySelector("mat-spinner, [class*='spinner'], [role='progressbar']"));
+        const statusKind = isRunning ? "TOOL_RUN" : "TOOL_DONE";
+        const shortLabel = txt.slice(0, 160);
+        const key = `${statusKind}:${shortLabel}`;
+        if (!seenSet.has(key)) {
+          seenSet.add(key);
+          seenTools.push(shortLabel);
+          if (timelineArr) {
+            appendTimelineEvent(timelineArr, statusKind, shortLabel);
+          }
+        }
+      }
+    }
+    return seenTools.slice(0, 24);
+  }
+
+  function extractDomTurns(doc, thoughtVaultForConv = null, timelineVaultForConv = null) {
     if (!doc || typeof doc.querySelectorAll !== "function") return [];
     const turnSelectors = [
       "ms-chat-turn",
@@ -793,6 +931,7 @@
       const thoughtEls = extractThoughtElementsFromRoot(el);
       for (const te of thoughtEls) matchedThoughtEls.add(te);
       const { merged: domThinking, rawParts } = extractThoughtTextFromElements(thoughtEls);
+      const turnTools = extractToolTransitionsFromRoot(el, timelineVaultForConv);
 
       let fullText = String(el.innerText || el.textContent || "").trim();
       for (const tp of rawParts) {
@@ -802,35 +941,141 @@
       }
 
       const rawId = (el.getAttribute && el.getAttribute("data-turn-id")) || el.id || `dom_turn_${idx}`;
-      const eventId = String(rawId).replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 48) || `dom_turn_${idx}`;
+      const baseEventId = String(rawId).replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 44) || `dom_turn_${idx}`;
+
+      const splitInfo = splitMergedBuildTurnText(fullText);
+      if (splitInfo.isMerged) {
+        const userEventId = `${baseEventId}_u`;
+        const modelEventId = `${baseEventId}_m`;
+        if (timelineVaultForConv) {
+          appendTimelineEvent(timelineVaultForConv, "USER_PROMPT", splitInfo.userText.slice(0, 160));
+        }
+        turns.push({
+          eventId: userEventId,
+          index: turns.length,
+          role: "user",
+          kind: "turn",
+          text: splitInfo.userText.slice(0, 32000),
+          thinking: "",
+          tools: [],
+          quotaInterrupted: false,
+          source: "dom_split",
+        });
+
+        let finalThinking = domThinking;
+        if (thoughtVaultForConv && typeof thoughtVaultForConv === "object") {
+          const legacyThinking = thoughtVaultForConv[baseEventId] || "";
+          finalThinking = mergeCapturedThinking(
+            mergeCapturedThinking(legacyThinking, thoughtVaultForConv[modelEventId] || ""),
+            domThinking
+          );
+          if (finalThinking) {
+            thoughtVaultForConv[modelEventId] = finalThinking;
+            thoughtVaultForConv[baseEventId] = finalThinking;
+          }
+        }
+        if (timelineVaultForConv) {
+          if (finalThinking) {
+            appendTimelineEvent(
+              timelineVaultForConv,
+              "THOUGHT_SNAPSHOT",
+              `thought_len=${finalThinking.length}`,
+              finalThinking.slice(-360)
+            );
+          }
+          if (splitInfo.quotaInterrupted) {
+            appendTimelineEvent(timelineVaultForConv, "QUOTA_EXHAUSTED", "AI Studio daily quota limit reached mid-turn", splitInfo.modelText.slice(0, 240));
+          } else if (splitInfo.modelText) {
+            appendTimelineEvent(timelineVaultForConv, "MODEL_REPLY", splitInfo.modelText.slice(0, 160));
+          }
+        }
+        turns.push({
+          eventId: modelEventId,
+          index: turns.length,
+          role: "model",
+          kind: finalThinking && !splitInfo.modelText ? "thinking" : "turn",
+          text: splitInfo.modelText.slice(0, 32000),
+          thinking: finalThinking.slice(0, MAX_THINKING_CHARS),
+          tools: turnTools,
+          quotaInterrupted: splitInfo.quotaInterrupted,
+           timeline: Array.isArray(timelineVaultForConv) ? timelineVaultForConv.slice(-60) : [],
+          source: "dom_split",
+        });
+        continue;
+      }
 
       let finalThinking = domThinking;
       if (thoughtVaultForConv && typeof thoughtVaultForConv === "object") {
-        finalThinking = mergeCapturedThinking(thoughtVaultForConv[eventId] || "", domThinking);
+        finalThinking = mergeCapturedThinking(thoughtVaultForConv[baseEventId] || "", domThinking);
         if (finalThinking) {
-          thoughtVaultForConv[eventId] = finalThinking;
+          thoughtVaultForConv[baseEventId] = finalThinking;
         }
+      }
+
+      // If a block has thoughts or quota error banner, it is a model turn (or contains model state)
+      const qInfo = detectQuotaExhaustion(fullText);
+      if (finalThinking && role === "user" && qInfo.quotaInterrupted) {
+        role = "model";
       }
 
       if (!fullText && !finalThinking) continue;
 
+      if (timelineVaultForConv) {
+        if (role === "user" && fullText) {
+          appendTimelineEvent(timelineVaultForConv, "USER_PROMPT", fullText.slice(0, 160));
+        }
+        if (finalThinking) {
+          appendTimelineEvent(
+            timelineVaultForConv,
+            "THOUGHT_SNAPSHOT",
+            `thought_len=${finalThinking.length}`,
+            finalThinking.slice(-360)
+          );
+        }
+        if (qInfo.quotaInterrupted) {
+          appendTimelineEvent(timelineVaultForConv, "QUOTA_EXHAUSTED", qInfo.matchedText || "Quota exhausted", fullText.slice(0, 240));
+        } else if (role === "model" && fullText) {
+          appendTimelineEvent(timelineVaultForConv, "MODEL_REPLY", fullText.slice(0, 160));
+        }
+      }
+
       turns.push({
-        eventId,
-        index: idx,
+        eventId: baseEventId,
+        index: turns.length,
         role,
         kind: finalThinking && !fullText ? "thinking" : "turn",
         text: fullText.slice(0, 32000),
         thinking: finalThinking.slice(0, MAX_THINKING_CHARS),
+        tools: turnTools,
+        quotaInterrupted: qInfo.quotaInterrupted,
+        timeline: role === "model" && Array.isArray(timelineVaultForConv) ? timelineVaultForConv.slice(-60) : [],
         source: "dom",
       });
     }
 
+    // Also harvest document-level tool transitions & quota banners outside turn wrappers
+    const rootNode = doc.body || doc.documentElement || doc;
+    const docTools = extractToolTransitionsFromRoot(rootNode, timelineVaultForConv);
+    const bodyText = String((rootNode && (rootNode.innerText || rootNode.textContent)) || "");
+    const docQuota = detectQuotaExhaustion(bodyText);
+    if (docQuota.quotaInterrupted && timelineVaultForConv) {
+      appendTimelineEvent(timelineVaultForConv, "QUOTA_EXHAUSTED", docQuota.matchedText || "Quota limit banner in page");
+    }
+
     // Standalone live thought fallback (captures AI Studio Build streaming thought cards outside matched turn wrappers)
-    const allDocThoughtEls = extractThoughtElementsFromRoot(doc.body || doc.documentElement || doc);
+    const allDocThoughtEls = extractThoughtElementsFromRoot(rootNode);
     const orphanThoughtEls = allDocThoughtEls.filter((te) => !matchedThoughtEls.has(te));
     if (orphanThoughtEls.length > 0) {
       const { merged: orphanThinking } = extractThoughtTextFromElements(orphanThoughtEls);
       if (orphanThinking) {
+        if (timelineVaultForConv) {
+          appendTimelineEvent(
+            timelineVaultForConv,
+            "THOUGHT_STREAM",
+            `live_thought_len=${orphanThinking.length}`,
+            orphanThinking.slice(-360)
+          );
+        }
         let targetTurn = null;
         for (let i = turns.length - 1; i >= 0; i--) {
           if (turns[i].role === "model") {
@@ -842,6 +1087,12 @@
           const prevVault = (thoughtVaultForConv && thoughtVaultForConv[targetTurn.eventId]) || targetTurn.thinking;
           const combinedThinking = mergeCapturedThinking(prevVault, orphanThinking);
           targetTurn.thinking = combinedThinking;
+          if (docTools.length > 0 && (!targetTurn.tools || targetTurn.tools.length === 0)) {
+            targetTurn.tools = docTools;
+          }
+          if (docQuota.quotaInterrupted) {
+            targetTurn.quotaInterrupted = true;
+          }
           if (thoughtVaultForConv) thoughtVaultForConv[targetTurn.eventId] = combinedThinking;
         } else {
           const liveId = "live_stream_thinking";
@@ -856,6 +1107,9 @@
               kind: "thinking",
               text: "",
               thinking: combinedThinking.slice(0, MAX_THINKING_CHARS),
+              tools: docTools,
+              quotaInterrupted: docQuota.quotaInterrupted,
+              timeline: Array.isArray(timelineVaultForConv) ? timelineVaultForConv.slice(-60) : [],
               source: "dom_live",
             });
           }
@@ -863,16 +1117,23 @@
       }
     }
 
+    if (docQuota.quotaInterrupted && turns.length > 0) {
+      turns[turns.length - 1].quotaInterrupted = true;
+    }
+
     return turns;
   }
 
-  function harvestThinkingFromNodes(nodes, targetEventId, thoughtVaultForConv) {
+  function harvestThinkingFromNodes(nodes, targetEventId, thoughtVaultForConv, timelineVaultForConv = null) {
     if (!nodes || !thoughtVaultForConv) return 0;
     let addedChars = 0;
     const key = String(targetEventId || "live_stream_thinking");
     const list = Array.isArray(nodes) ? nodes : Array.from(nodes);
     for (const node of list) {
       if (!node || node.nodeType !== 1 || isInsideMirrorHost(node)) continue;
+      if (timelineVaultForConv) {
+        extractToolTransitionsFromRoot(node, timelineVaultForConv);
+      }
       let candidateText = "";
       if (elementMatchesThought(node)) {
         candidateText = String(node.innerText || node.textContent || "").trim();
@@ -888,9 +1149,114 @@
       if (after.length > before.length) {
         thoughtVaultForConv[key] = after;
         addedChars += after.length - before.length;
+        if (timelineVaultForConv) {
+          appendTimelineEvent(timelineVaultForConv, "THOUGHT_DELTA", `+${after.length - before.length} chars (total ${after.length})`, after.slice(-280));
+        }
       }
     }
     return addedChars;
+  }
+
+  function autoSendPromptToAiStudio(promptText = ".", rootDoc = null) {
+    const doc = rootDoc || (typeof document !== "undefined" ? document : null);
+    if (!doc || typeof doc.querySelectorAll !== "function") {
+      return { ok: false, error: "document_unavailable" };
+    }
+    const textToSend = String(promptText || ".");
+    const inputSelectors = [
+      "textarea[aria-label*='prompt' i]",
+      "textarea[aria-label*='type' i]",
+      "textarea[aria-label*='digite' i]",
+      "textarea[aria-label*='message' i]",
+      "textarea[placeholder*='prompt' i]",
+      "textarea[placeholder*='ask' i]",
+      "textarea[placeholder*='digite' i]",
+      "ms-prompt-input-wrapper textarea",
+      "ms-autosize-textarea textarea",
+      "textarea",
+      "[contenteditable='true'][role='textbox']",
+    ];
+    let inputEl = null;
+    for (const sel of inputSelectors) {
+      try {
+        const found = Array.from(doc.querySelectorAll(sel)).filter((el) => !isInsideMirrorHost(el) && !el.disabled);
+        if (found.length > 0) {
+          inputEl = found[found.length - 1];
+          break;
+        }
+      } catch (_err) {
+        continue;
+      }
+    }
+    if (!inputEl) {
+      return { ok: false, error: "prompt_input_not_found" };
+    }
+
+    try {
+      if (typeof inputEl.focus === "function") inputEl.focus();
+      const tag = String(inputEl.tagName || "").toLowerCase();
+      if (tag === "textarea" || tag === "input") {
+        // Use native prototype value setter so Angular/React signal bindings detect the change
+        const proto =
+          (typeof HTMLTextAreaElement !== "undefined" && HTMLTextAreaElement.prototype) ||
+          Object.getPrototypeOf(inputEl);
+        const desc = proto ? Object.getOwnPropertyDescriptor(proto, "value") : null;
+        if (desc && typeof desc.set === "function") {
+          desc.set.call(inputEl, textToSend);
+        } else {
+          inputEl.value = textToSend;
+        }
+      } else {
+        inputEl.textContent = textToSend;
+      }
+      if (typeof Event === "function") {
+        inputEl.dispatchEvent(new Event("input", { bubbles: true, cancelable: true }));
+        inputEl.dispatchEvent(new Event("change", { bubbles: true, cancelable: true }));
+      }
+    } catch (setErr) {
+      return { ok: false, error: String(setErr && setErr.message ? setErr.message : setErr) };
+    }
+
+    // Locate the Run / Send / Submit button in AI Studio Build or Chat
+    const btnSelectors = [
+      "button[aria-label*='Run' i]",
+      "button[aria-label*='Send' i]",
+      "button[aria-label*='Submit' i]",
+      "button[aria-label*='Enviar' i]",
+      "button[aria-label*='Executar' i]",
+      "ms-run-button button",
+      "button.run-button",
+      "button[type='submit']",
+    ];
+    let sendBtn = null;
+    for (const sel of btnSelectors) {
+      try {
+        const btns = Array.from(doc.querySelectorAll(sel)).filter((b) => !isInsideMirrorHost(b) && !b.disabled);
+        if (btns.length > 0) {
+          sendBtn = btns[btns.length - 1];
+          break;
+        }
+      } catch (_err) {
+        continue;
+      }
+    }
+
+    if (sendBtn && typeof sendBtn.click === "function") {
+      sendBtn.click();
+      return { ok: true, method: "button_click", prompt: textToSend };
+    }
+
+    // Fallback: dispatch Enter & Ctrl+Enter keydown on the prompt input
+    if (typeof KeyboardEvent === "function") {
+      inputEl.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, which: 13, ctrlKey: true, bubbles: true })
+      );
+      inputEl.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true })
+      );
+      return { ok: true, method: "keyboard_enter", prompt: textToSend };
+    }
+    return { ok: true, method: "input_only", prompt: textToSend };
   }
 
   // Export pure core for Node.js unit & Python-interop tests
@@ -901,6 +1267,7 @@
     computePublicKnockId,
     verifyPairSecretMatchesPublicProfile,
     computeAgentKey,
+    computeLocalFsKey,
     encryptEnvelopeV4,
     decryptEnvelopeV4,
     redactSecrets,
@@ -915,8 +1282,13 @@
     isCollapsedThoughtPlaceholder,
     normalizeThoughtText,
     mergeCapturedThinking,
+    detectQuotaExhaustion,
+    splitMergedBuildTurnText,
+    appendTimelineEvent,
+    extractToolTransitionsFromRoot,
     extractDomTurns,
     harvestThinkingFromNodes,
+    autoSendPromptToAiStudio,
   };
   if (typeof globalThis !== "undefined") {
     globalThis.__CAVERN_TM_EXPORTS__ = TEST_EXPORTS;
@@ -929,9 +1301,12 @@
   if (typeof window === "undefined" || typeof document === "undefined") {
     return;
   }
-  // Never run inside nested iframes (prevents preview *.run.app iframe from duplicating UI or clobbering X-Ray)
+
+  // Allow running inside same-origin Quad-View tile iframes (?cavern_quad_tile=1..4) while blocking preview *.run.app iframes
+  const isQuadChildTile =
+    typeof window.location !== "undefined" && /[?&]cavern_quad_tile=[1-4]\b/.test(String(window.location.search || ""));
   try {
-    if (window.self !== window.top) {
+    if (window.self !== window.top && !isQuadChildTile) {
       return;
     }
   } catch (_err) {
@@ -942,9 +1317,17 @@
 
   const state = {
     relayUrl: DEFAULT_RELAY_URL,
+    localTermuxUrl: DEFAULT_LOCAL_TERMUX_URL,
     pairSecret: "",
     paused: false,
+    autoPokeEnabled: true,
+    quadViewOpen: false,
+    quadSlots: ["/u/0/", "/u/1/", "/u/2/", "/u/3/"],
     status: "unconfigured", // unconfigured | syncing | synced | error | paused
+    localTierStatus: "unknown", // ok | offline | unknown
+    cloudTierStatus: "unknown", // ok | error | unknown
+    availableUpdateVersion: "",
+    availableUpdateSource: "",
     lastError: "",
     lastSyncUtc: "",
     syncedTurns: 0,
@@ -954,8 +1337,12 @@
     sentHashes: new Map(), // `${convId}:${eventId}` -> sha256
     sentThinkingLens: new Map(), // `${convId}:${eventId}` -> thinkingChars sent
     thoughtVault: {}, // { [convId]: { [eventId]: mergedThinkingText } }
+    timelineVault: {}, // { [convId]: [ { seq, tsMs, kind, label, detail } ] }
     hydratedConvs: new Set(),
     lastActiveModelEventId: "live_stream_thinking",
+    lastDomFingerprint: "",
+    quotaAlertFlushedForConv: new Set(),
+    lastHandledPokeTs: 0,
     liveCapturingUntilMs: 0,
     vaultDirty: false,
     vaultPersistTimer: null,
@@ -970,10 +1357,31 @@
     uiConfigOpen: false,
   };
 
-  function readStoredJson() {
+  function getCurrentAccountSlot() {
+    const p = String((window.location && window.location.pathname) || "");
+    const m = p.match(/\/u\/(\d+)\b/);
+    return m ? `u${m[1]}` : "u0";
+  }
+
+  function buildSlotAccountUrl(slotIndex) {
+    const curPath = String((window.location && window.location.pathname) || "/");
+    let targetPath = curPath;
+    if (/\/u\/\d+\b/.test(curPath)) {
+      targetPath = curPath.replace(/\/u\/\d+\b/, `/u/${slotIndex}`);
+    } else {
+      targetPath = `/u/${slotIndex}${curPath.startsWith("/") ? curPath : `/${curPath}`}`;
+    }
+    const baseSearch = String((window.location && window.location.search) || "")
+      .replace(/[?&]cavern_quad_tile=\d+/g, "")
+      .replace(/^&/, "?");
+    const sep = baseSearch ? "&" : "?";
+    return `https://aistudio.google.com${targetPath}${baseSearch}${sep}cavern_quad_tile=${slotIndex + 1}`;
+  }
+
+  function readStoredJson(storageKey = STORAGE_KEY_CFG) {
     try {
       if (typeof GM_getValue === "function") {
-        const raw = GM_getValue(STORAGE_KEY_CFG, "");
+        const raw = GM_getValue(storageKey, "");
         if (raw) return typeof raw === "string" ? JSON.parse(raw) : raw;
       }
     } catch (_err) {
@@ -981,7 +1389,7 @@
     }
     try {
       if (typeof localStorage !== "undefined") {
-        const raw = localStorage.getItem(STORAGE_KEY_CFG);
+        const raw = localStorage.getItem(storageKey);
         if (raw) return JSON.parse(raw);
       }
     } catch (_err) {
@@ -990,18 +1398,18 @@
     return null;
   }
 
-  function writeStoredJson(obj) {
+  function writeStoredJson(obj, storageKey = STORAGE_KEY_CFG) {
     const serialized = JSON.stringify(obj);
     try {
       if (typeof GM_setValue === "function") {
-        GM_setValue(STORAGE_KEY_CFG, serialized);
+        GM_setValue(storageKey, serialized);
       }
     } catch (_err) {
       // ignore
     }
     try {
       if (typeof localStorage !== "undefined") {
-        localStorage.setItem(STORAGE_KEY_CFG, serialized);
+        localStorage.setItem(storageKey, serialized);
       }
     } catch (_err) {
       // ignore
@@ -1020,7 +1428,13 @@
       state.pairSecret = secretHex;
       state.paused = false;
       state.status = "synced";
-      writeStoredJson({ relayUrl: relay, pairSecret: secretHex, paused: false });
+      writeStoredJson({
+        relayUrl: relay,
+        localTermuxUrl: state.localTermuxUrl,
+        pairSecret: secretHex,
+        paused: false,
+        autoPokeEnabled: state.autoPokeEnabled,
+      });
       if (window.history && typeof window.history.replaceState === "function") {
         const cleanUrl = window.location.pathname + window.location.search;
         window.history.replaceState(null, "", cleanUrl);
@@ -1032,13 +1446,18 @@
   }
 
   function loadConfig() {
-    const parsed = readStoredJson();
+    const parsed = readStoredJson(STORAGE_KEY_CFG);
     if (parsed && typeof parsed === "object") {
       state.relayUrl = String(parsed.relayUrl || DEFAULT_RELAY_URL).trim().replace(/\/+$/, "");
+      state.localTermuxUrl = String(parsed.localTermuxUrl || DEFAULT_LOCAL_TERMUX_URL).trim().replace(/\/+$/, "");
       state.pairSecret = String(parsed.pairSecret || "").trim();
       state.paused = Boolean(parsed.paused);
+      if (parsed.autoPokeEnabled !== undefined) {
+        state.autoPokeEnabled = Boolean(parsed.autoPokeEnabled);
+      }
     }
     if (!state.relayUrl) state.relayUrl = DEFAULT_RELAY_URL;
+    if (!state.localTermuxUrl) state.localTermuxUrl = DEFAULT_LOCAL_TERMUX_URL;
     tryAutoPairFromUrlHash();
     if (state.relayUrl && state.pairSecret) {
       state.status = state.paused ? "paused" : "synced";
@@ -1065,11 +1484,17 @@
     state.paused = Boolean(paused);
     state.lastError = "";
     state.status = state.paused ? "paused" : "synced";
-    writeStoredJson({ relayUrl: cleanUrl, pairSecret: cleanSecret, paused: state.paused });
+    writeStoredJson({
+      relayUrl: cleanUrl,
+      localTermuxUrl: state.localTermuxUrl,
+      pairSecret: cleanSecret,
+      paused: state.paused,
+      autoPokeEnabled: state.autoPokeEnabled,
+    });
     updateUi();
   }
 
-  function gmPostOrGet(method, url, headers, bodyObj) {
+  function gmPostOrGet(method, url, headers, bodyObj, timeoutMs = 15000) {
     return new Promise((resolve, reject) => {
       if (typeof GM_xmlhttpRequest !== "function") {
         reject(new Error("GM_xmlhttpRequest not granted."));
@@ -1083,7 +1508,7 @@
           ...(bodyObj !== undefined ? { "Content-Type": "application/json; charset=utf-8" } : {}),
         },
         data: bodyObj !== undefined ? JSON.stringify(bodyObj) : undefined,
-        timeout: 20000,
+        timeout: timeoutMs,
         onload(resp) {
           let parsed = null;
           try {
@@ -1091,19 +1516,19 @@
           } catch (_err) {
             parsed = { ok: false, error: resp.responseText || `HTTP ${resp.status}` };
           }
-          resolve({ status: resp.status, json: parsed });
+          resolve({ status: resp.status, json: parsed, rawText: resp.responseText || "" });
         },
         onerror() {
-          reject(new Error("Network error contacting Cloudflare relay."));
+          reject(new Error(`Network error contacting ${url}`));
         },
         ontimeout() {
-          reject(new Error("Timeout contacting Cloudflare relay."));
+          reject(new Error(`Timeout contacting ${url}`));
         },
       });
     });
   }
 
-  async function buildAuthHeaders() {
+  async function buildCloudAuthHeaders() {
     await verifyPairSecretMatchesPublicProfile(state.pairSecret);
     return {
       Accept: "application/json",
@@ -1113,7 +1538,16 @@
     };
   }
 
-  // ==================== LOCAL & CLOUD THOUGHT VAULT PERSISTENCE ====================
+  async function buildLocalTermuxAuthHeaders() {
+    await verifyPairSecretMatchesPublicProfile(state.pairSecret);
+    return {
+      Accept: "application/json",
+      "X-Omni-Local-Key": await computeLocalFsKey(state.pairSecret),
+      "X-Agent-Channel": "browser-local",
+    };
+  }
+
+  // ==================== LOCAL, TIMELINE & CLOUD THOUGHT VAULT PERSISTENCE ====================
 
   function getConvThoughtVault(convId) {
     if (!state.thoughtVault[convId] || typeof state.thoughtVault[convId] !== "object") {
@@ -1122,36 +1556,41 @@
     return state.thoughtVault[convId];
   }
 
+  function getConvTimelineVault(convId) {
+    if (!Array.isArray(state.timelineVault[convId])) {
+      state.timelineVault[convId] = [];
+    }
+    return state.timelineVault[convId];
+  }
+
   function getConvVaultStats(convId) {
     const v = state.thoughtVault[convId];
-    if (!v || typeof v !== "object") return { liveTurns: 0, liveChars: 0 };
+    const tl = state.timelineVault[convId];
     let liveTurns = 0;
     let liveChars = 0;
-    for (const val of Object.values(v)) {
-      if (typeof val === "string" && val.length > 0) {
-        liveTurns++;
-        liveChars += val.length;
+    if (v && typeof v === "object") {
+      for (const val of Object.values(v)) {
+        if (typeof val === "string" && val.length > 0) {
+          liveTurns++;
+          liveChars += val.length;
+        }
       }
     }
-    return { liveTurns, liveChars };
+    return {
+      liveTurns,
+      liveChars,
+      timelineFrames: Array.isArray(tl) ? tl.length : 0,
+    };
   }
 
   function loadThoughtVaultFromStorage() {
-    try {
-      let raw = "";
-      if (typeof GM_getValue === "function") {
-        raw = GM_getValue(STORAGE_KEY_THOUGHTS, "");
-      }
-      if (!raw && typeof localStorage !== "undefined") {
-        raw = localStorage.getItem(STORAGE_KEY_THOUGHTS) || "";
-      }
-      if (!raw) return;
-      const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
-      if (parsed && typeof parsed === "object") {
-        state.thoughtVault = parsed;
-      }
-    } catch (_err) {
-      // ignore corrupted storage
+    const parsedThoughts = readStoredJson(STORAGE_KEY_THOUGHTS);
+    if (parsedThoughts && typeof parsedThoughts === "object") {
+      state.thoughtVault = parsedThoughts;
+    }
+    const parsedTimeline = readStoredJson(STORAGE_KEY_TIMELINE);
+    if (parsedTimeline && typeof parsedTimeline === "object") {
+      state.timelineVault = parsedTimeline;
     }
   }
 
@@ -1160,16 +1599,23 @@
     state.vaultPersistTimer = setTimeout(() => {
       state.vaultPersistTimer = null;
       try {
-        // Keep only the latest 8 conversations to stay lightweight
         const keys = Object.keys(state.thoughtVault);
         while (keys.length > 8) {
           const oldest = keys.shift();
           delete state.thoughtVault[oldest];
         }
-        const serialized = JSON.stringify(state.thoughtVault);
-        if (serialized.length <= 240000) {
-          if (typeof GM_setValue === "function") GM_setValue(STORAGE_KEY_THOUGHTS, serialized);
-          if (typeof localStorage !== "undefined") localStorage.setItem(STORAGE_KEY_THOUGHTS, serialized);
+        const tKeys = Object.keys(state.timelineVault);
+        while (tKeys.length > 8) {
+          const oldest = tKeys.shift();
+          delete state.timelineVault[oldest];
+        }
+        const serializedThoughts = JSON.stringify(state.thoughtVault);
+        if (serializedThoughts.length <= 240000) {
+          writeStoredJson(state.thoughtVault, STORAGE_KEY_THOUGHTS);
+        }
+        const serializedTimeline = JSON.stringify(state.timelineVault);
+        if (serializedTimeline.length <= 240000) {
+          writeStoredJson(state.timelineVault, STORAGE_KEY_TIMELINE);
         }
       } catch (_err) {
         // ignore quota errors
@@ -1177,48 +1623,95 @@
     }, 800);
   }
 
-  async function hydrateThoughtVaultFromCloud(convId, force = false) {
-    if (!state.relayUrl || !state.pairSecret || !convId) return;
+  async function hydrateThoughtVaultFromTiers(convId, force = false) {
+    if (!state.pairSecret || !convId) return;
     if (!force && state.hydratedConvs.has(convId)) return;
     state.hydratedConvs.add(convId);
-    try {
-      const headers = await buildAuthHeaders();
-      const res = await gmPostOrGet(
-        "GET",
-        `${state.relayUrl}/v1/transcript/pull?convId=${encodeURIComponent(convId)}&afterSeq=0&limit=200`,
-        headers
-      );
-      if (res.status !== 200 || !res.json || !res.json.ok || !Array.isArray(res.json.events)) {
-        return;
-      }
-      const vault = getConvThoughtVault(convId);
-      let hydratedAny = false;
-      for (const ev of res.json.events) {
-        if (!ev || !ev.eventId || !ev.envelope) continue;
-        try {
-          const dec = await decryptEnvelopeV4(state.pairSecret, `tr:${convId}:${ev.eventId}`, ev.envelope);
-          if (dec && typeof dec.thinking === "string" && dec.thinking.trim()) {
-            const merged = mergeCapturedThinking(vault[ev.eventId] || "", dec.thinking);
-            if (merged && merged !== vault[ev.eventId]) {
-              vault[ev.eventId] = merged;
-              hydratedAny = true;
-            }
-            const sentLenKey = `${convId}:${ev.eventId}`;
-            const prevLen = state.sentThinkingLens.get(sentLenKey) || 0;
-            if (merged.length > prevLen) {
-              state.sentThinkingLens.set(sentLenKey, merged.length);
+
+    const vault = getConvThoughtVault(convId);
+    const tlVault = getConvTimelineVault(convId);
+    let hydratedAny = false;
+
+    // 1. Hydrate from Local Termux (127.0.0.1:47921) and Cloudflare DO in parallel
+    const tasks = [];
+    if (state.localTermuxUrl) {
+      tasks.push(
+        (async () => {
+          const lHeaders = await buildLocalTermuxAuthHeaders();
+          const lRes = await gmPostOrGet(
+            "GET",
+            `${state.localTermuxUrl}/local/transcript/pull?convId=${encodeURIComponent(convId)}&afterSeq=0&limit=200`,
+            lHeaders,
+            undefined,
+            3500
+          );
+          if (lRes.status === 200 && lRes.json && lRes.json.ok && Array.isArray(lRes.json.events)) {
+            state.localTierStatus = "ok";
+            for (const ev of lRes.json.events) {
+              if (!ev || !ev.eventId) continue;
+              const dec = ev.payload && typeof ev.payload === "object" ? ev.payload : null;
+              if (dec && typeof dec.thinking === "string" && dec.thinking.trim()) {
+                const merged = mergeCapturedThinking(vault[ev.eventId] || "", dec.thinking);
+                if (merged && merged !== vault[ev.eventId]) {
+                  vault[ev.eventId] = merged;
+                  hydratedAny = true;
+                }
+              }
+              if (dec && Array.isArray(dec.timeline)) {
+                for (const item of dec.timeline) {
+                  if (item && item.kind) {
+                    appendTimelineEvent(tlVault, item.kind, item.label || "", item.detail || "", item.tsMs);
+                  }
+                }
+              }
             }
           }
-        } catch (_decErr) {
-          // skip unreadable legacy event
-        }
-      }
-      if (hydratedAny) {
-        schedulePersistThoughtVault();
-        updateUi();
-      }
-    } catch (_err) {
-      // non-fatal
+        })()
+      );
+    }
+
+    if (state.relayUrl) {
+      tasks.push(
+        (async () => {
+          const headers = await buildCloudAuthHeaders();
+          const res = await gmPostOrGet(
+            "GET",
+            `${state.relayUrl}/v1/transcript/pull?convId=${encodeURIComponent(convId)}&afterSeq=0&limit=200`,
+            headers,
+            undefined,
+            10000
+          );
+          if (res.status === 200 && res.json && res.json.ok && Array.isArray(res.json.events)) {
+            state.cloudTierStatus = "ok";
+            for (const ev of res.json.events) {
+              if (!ev || !ev.eventId || !ev.envelope) continue;
+              try {
+                const dec = await decryptEnvelopeV4(state.pairSecret, `tr:${convId}:${ev.eventId}`, ev.envelope);
+                if (dec && typeof dec.thinking === "string" && dec.thinking.trim()) {
+                  const merged = mergeCapturedThinking(vault[ev.eventId] || "", dec.thinking);
+                  if (merged && merged !== vault[ev.eventId]) {
+                    vault[ev.eventId] = merged;
+                    hydratedAny = true;
+                  }
+                  const sentLenKey = `${convId}:${ev.eventId}`;
+                  const prevLen = state.sentThinkingLens.get(sentLenKey) || 0;
+                  if (merged.length > prevLen) {
+                    state.sentThinkingLens.set(sentLenKey, merged.length);
+                  }
+                }
+              } catch (_decErr) {
+                // skip unreadable event
+              }
+            }
+          }
+        })()
+      );
+    }
+
+    await Promise.allSettled(tasks);
+    if (hydratedAny) {
+      schedulePersistThoughtVault();
+      updateUi();
     }
   }
 
@@ -1230,24 +1723,53 @@
     updateUi();
   }
 
+  function computeTurnsFingerprint(convId, turns, vaultStats) {
+    let acc = `${convId}|${turns.length}|${vaultStats.liveChars}|${vaultStats.timelineFrames}`;
+    for (let i = Math.max(0, turns.length - 4); i < turns.length; i++) {
+      const t = turns[i];
+      acc += `|${t.eventId}:${t.role}:${(t.text || "").length}:${(t.thinking || "").length}:${t.quotaInterrupted ? 1 : 0}:${(t.tools || []).length}`;
+    }
+    return acc;
+  }
+
   function harvestLiveDomThoughtsNow() {
     if (state.paused) return 0;
     state.lastHarvestMs = Date.now();
     try {
       const convId = extractConvIdFromUrl(window.location.href);
       const vault = getConvThoughtVault(convId);
-      const beforeChars = getConvVaultStats(convId).liveChars;
-      const turns = extractDomTurns(document, vault);
+      const tlVault = getConvTimelineVault(convId);
+      const beforeStats = getConvVaultStats(convId);
+      const turns = extractDomTurns(document, vault, tlVault);
       for (let i = turns.length - 1; i >= 0; i--) {
         if (turns[i].role === "model") {
           state.lastActiveModelEventId = turns[i].eventId;
           break;
         }
       }
-      const afterChars = getConvVaultStats(convId).liveChars;
-      if (afterChars > beforeChars) {
+      const afterStats = getConvVaultStats(convId);
+      const fp = computeTurnsFingerprint(convId, turns, afterStats);
+      const changed = fp !== state.lastDomFingerprint;
+      if (changed) {
+        state.lastDomFingerprint = fp;
+      }
+
+      // If quota exhaustion happened mid-turn, flush immediately to Local Termux + Cloud DO once
+      const hasQuotaInterrupt = turns.some((t) => t.quotaInterrupted);
+      if (hasQuotaInterrupt && !state.quotaAlertFlushedForConv.has(convId)) {
+        state.quotaAlertFlushedForConv.add(convId);
         markLiveThoughtsCaptured();
-        return afterChars - beforeChars;
+        syncNow(true);
+        broadcastQuotaFailoverSignal(convId);
+        return Math.max(1, afterStats.liveChars - beforeStats.liveChars);
+      }
+
+      if (afterStats.liveChars > beforeStats.liveChars || afterStats.timelineFrames > beforeStats.timelineFrames) {
+        markLiveThoughtsCaptured();
+        return Math.max(1, afterStats.liveChars - beforeStats.liveChars);
+      }
+      if (changed) {
+        scheduleSync();
       }
     } catch (_err) {
       // Never break host page
@@ -1273,7 +1795,7 @@
     if (state.paused || state.liveFlushTimer) return;
     state.liveFlushTimer = setTimeout(() => {
       state.liveFlushTimer = null;
-      if (state.vaultDirty && !state.paused && state.relayUrl && state.pairSecret) {
+      if (state.vaultDirty && !state.paused && state.pairSecret) {
         syncNow(false);
       }
     }, LIVE_FLUSH_MAX_WAIT_MS);
@@ -1283,7 +1805,7 @@
 
   function isInterestingNetworkUrl(urlStr) {
     const u = String(urlStr || "").toLowerCase();
-    if (!u || u.includes("workers.dev")) return false;
+    if (!u || u.includes("workers.dev") || u.includes("127.0.0.1:47921")) return false;
     return (
       u.includes("aistudio.google.com") ||
       u.includes("alkalimakersuite") ||
@@ -1313,17 +1835,22 @@
           state.netSamples.shift();
         }
       }
-      if (parsed.texts.length > 0 || parsed.thoughts.length > 0) {
+      if (parsed.texts.length > 0 || parsed.thoughts.length > 0 || parsed.tools.length > 0) {
+        const convId = extractConvIdFromUrl(window.location.href);
+        const tlVault = getConvTimelineVault(convId);
+        for (const toolName of parsed.tools) {
+          appendTimelineEvent(tlVault, isChunk ? "TOOL_RUN" : "TOOL_DONE", `net:${toolName}`);
+        }
         const mergedText = parsed.texts.join("").trim();
         const mergedThinking = parsed.thoughts.join("").trim();
         if (mergedThinking.length >= 2) {
-          const convId = extractConvIdFromUrl(window.location.href);
           const vault = getConvThoughtVault(convId);
           const key = state.lastActiveModelEventId || "live_stream_thinking";
           const prev = vault[key] || "";
           const next = mergeCapturedThinking(prev, mergedThinking);
           if (next.length > prev.length) {
             vault[key] = next;
+            appendTimelineEvent(tlVault, "THOUGHT_NET", `net_thought_len=${next.length}`, next.slice(-280));
             markLiveThoughtsCaptured();
           }
         }
@@ -1349,7 +1876,6 @@
   function installPassiveNetworkHooks() {
     const pageWin = typeof unsafeWindow !== "undefined" ? unsafeWindow : window;
 
-    // 1. Passive streaming fetch wrapper (reads cloned ReadableStream live while AI Studio thinks!)
     if (typeof pageWin.fetch === "function" && !pageWin.__cavernFetchHooked) {
       const origFetch = pageWin.fetch.bind(pageWin);
       pageWin.__cavernFetchHooked = true;
@@ -1413,7 +1939,6 @@
       };
     }
 
-    // 2. Passive streaming XHR wrapper (captures incremental progress chunks + final load)
     const XHR = pageWin.XMLHttpRequest;
     if (XHR && XHR.prototype && !XHR.prototype.__cavernXhrHooked) {
       XHR.prototype.__cavernXhrHooked = true;
@@ -1462,7 +1987,7 @@
     }
   }
 
-  // ==================== SYNC & X-RAY UPLOAD ====================
+  // ==================== SIMULTANEOUS DUAL-WRITE (LOCAL TERMUX 127.0.0.1 + CLOUDFLARE DO) ====================
 
   function tryAutoSavePendingSecretInput() {
     if (!uiRefs || !uiRefs.inSecret) return;
@@ -1483,8 +2008,8 @@
       updateUi();
       return { ok: false, error: state.lastError };
     }
-    if (!state.relayUrl || !state.pairSecret) {
-      state.lastError = "Configure Relay URL & Pair Secret first.";
+    if (!state.pairSecret) {
+      state.lastError = "Configure Pair Secret first.";
       state.status = "unconfigured";
       updateUi();
       return { ok: false, error: state.lastError };
@@ -1498,21 +2023,72 @@
       const domNodes = buildDomSkeleton(document.body || document.documentElement, 80);
       const report = buildXrayReport(window.location.href, state.netSamples, domNodes, vaultStats);
       const envelope = await encryptEnvelopeV4(state.pairSecret, "transcript:xray", report);
-      const headers = await buildAuthHeaders();
-      const res = await gmPostOrGet("POST", `${state.relayUrl}/v1/transcript/xray`, headers, {
-        source: `tampermonkey/${SCRIPT_VERSION}`,
-        schemaVersion: 2,
-        envelope,
-      });
-      if (res.status >= 400 || !res.json || !res.json.ok) {
-        throw new Error((res.json && res.json.error) || `HTTP ${res.status}`);
+
+      const tasks = [];
+      // 1. Local Termux 127.0.0.1 simultaneous write
+      if (state.localTermuxUrl) {
+        tasks.push(
+          (async () => {
+            const lHeaders = await buildLocalTermuxAuthHeaders();
+            const lRes = await gmPostOrGet(
+              "POST",
+              `${state.localTermuxUrl}/local/transcript/xray`,
+              lHeaders,
+              {
+                source: `tampermonkey/${SCRIPT_VERSION}`,
+                schemaVersion: 2,
+                report,
+                envelope,
+              },
+              3500
+            );
+            if (lRes.status >= 400 || !lRes.json || !lRes.json.ok) {
+              throw new Error((lRes.json && lRes.json.error) || `Local HTTP ${lRes.status}`);
+            }
+            state.localTierStatus = "ok";
+            return lRes.json;
+          })()
+        );
       }
-      state.xrayUploadedUtc = res.json.updatedAtUtc || new Date().toISOString();
+      // 2. Cloudflare DO simultaneous write
+      if (state.relayUrl) {
+        tasks.push(
+          (async () => {
+            const cHeaders = await buildCloudAuthHeaders();
+            const cRes = await gmPostOrGet(
+              "POST",
+              `${state.relayUrl}/v1/transcript/xray`,
+              cHeaders,
+              {
+                source: `tampermonkey/${SCRIPT_VERSION}`,
+                schemaVersion: 2,
+                envelope,
+              },
+              15000
+            );
+            if (cRes.status >= 400 || !cRes.json || !cRes.json.ok) {
+              throw new Error((cRes.json && cRes.json.error) || `Cloud HTTP ${cRes.status}`);
+            }
+            state.cloudTierStatus = "ok";
+            return cRes.json;
+          })()
+        );
+      }
+
+      const settled = await Promise.allSettled(tasks);
+      const okResults = settled.filter((r) => r.status === "fulfilled").map((r) => r.value);
+      if (settled[0] && settled[0].status === "rejected") state.localTierStatus = "offline";
+      if (settled[1] && settled[1].status === "rejected") state.cloudTierStatus = "error";
+      if (okResults.length === 0) {
+        const firstErr = settled.find((r) => r.status === "rejected");
+        throw new Error(String((firstErr && firstErr.reason && firstErr.reason.message) || "Both Local & Cloud tiers failed"));
+      }
+      state.xrayUploadedUtc = (okResults[0] && okResults[0].updatedAtUtc) || new Date().toISOString();
       state.xrayAutoSent = true;
       state.lastError = "";
       state.status = state.paused ? "paused" : "synced";
       updateUi();
-      return { ok: true, bytes: res.json.bytes, report };
+      return { ok: true, report };
     } catch (err) {
       state.lastError = String(err && err.message ? err.message : err);
       state.status = "error";
@@ -1531,7 +2107,7 @@
       updateUi();
       return;
     }
-    if (!state.relayUrl || !state.pairSecret) {
+    if (!state.pairSecret) {
       state.status = "unconfigured";
       updateUi();
       return;
@@ -1547,9 +2123,10 @@
 
     try {
       const convId = extractConvIdFromUrl(window.location.href);
-      await hydrateThoughtVaultFromCloud(convId, false);
+      await hydrateThoughtVaultFromTiers(convId, false);
       const vault = getConvThoughtVault(convId);
-      const domTurns = extractDomTurns(document, vault);
+      const tlVault = getConvTimelineVault(convId);
+      const domTurns = extractDomTurns(document, vault, tlVault);
       for (let i = domTurns.length - 1; i >= 0; i--) {
         if (domTurns[i].role === "model") {
           state.lastActiveModelEventId = domTurns[i].eventId;
@@ -1558,7 +2135,6 @@
       }
       const combined = [...domTurns];
 
-      // Attach any network-captured model turns/thoughts not yet matched in DOM
       while (state.netTurnsBuffer.length > 0) {
         const nt = state.netTurnsBuffer.shift();
         const nid = `net_${nt.tsMs.toString(36)}`;
@@ -1570,6 +2146,8 @@
           text: nt.text,
           thinking: nt.thinking,
           tools: nt.tools || [],
+          quotaInterrupted: false,
+          timeline: tlVault.slice(-60),
           source: nt.source || "network",
         });
       }
@@ -1585,12 +2163,17 @@
         const cleanThinking = redactSecrets(mergedThinking || "", state.pairSecret);
         const cacheKey = `${convId}:${turn.eventId}`;
         const prevSentThinkingLen = state.sentThinkingLens.get(cacheKey) || 0;
-        // Client-side collapse guard: never overwrite previously sent richer thinking with a shorter/collapsed payload
-        if (prevSentThinkingLen > 0 && cleanThinking.length < prevSentThinkingLen) {
+        // Client-side collapse guard: never overwrite richer thinking with shorter thinking, UNLESS text or quotaInterrupted newly appeared
+        const effectiveThinking =
+          prevSentThinkingLen > cleanThinking.length && vault[turn.eventId]
+            ? redactSecrets(vault[turn.eventId], state.pairSecret)
+            : cleanThinking;
+        if (prevSentThinkingLen > 0 && effectiveThinking.length < prevSentThinkingLen && !turn.quotaInterrupted) {
           continue;
         }
+        const turnTimeline = Array.isArray(turn.timeline) ? turn.timeline.slice(-60) : [];
         const payload = {
-          v: 1,
+          v: 2,
           convId,
           eventId: turn.eventId,
           index: turn.index,
@@ -1598,11 +2181,16 @@
           kind: turn.kind,
           source: turn.source,
           text: cleanText,
-          thinking: cleanThinking,
+          thinking: effectiveThinking,
           tools: Array.isArray(turn.tools) ? turn.tools : [],
+          quotaInterrupted: Boolean(turn.quotaInterrupted),
+          timeline: turnTimeline,
+          accountSlot: getCurrentAccountSlot(),
           tsMs: Date.now(),
         };
-        const cHash = await sha256Hex(`${turn.role}|${turn.kind}|${cleanText}|${cleanThinking}`);
+        const cHash = await sha256Hex(
+          `${turn.role}|${turn.kind}|${cleanText}|${effectiveThinking}|${payload.quotaInterrupted ? 1 : 0}|${payload.tools.join(",")}`
+        );
         if (!forceAll && state.sentHashes.get(cacheKey) === cHash) {
           continue;
         }
@@ -1612,14 +2200,15 @@
           kind: turn.kind,
           contentHash: cHash,
           tsMs: payload.tsMs,
-          thinkingChars: cleanThinking.length,
+          thinkingChars: effectiveThinking.length,
           textChars: cleanText.length,
           replace: true,
           envelope: env,
+          _localPayload: payload,
           _cacheKey: cacheKey,
-          _hasThinking: Boolean(cleanThinking),
+          _hasThinking: Boolean(effectiveThinking),
         });
-        if (cleanThinking) thoughtDelta += 1;
+        if (effectiveThinking) thoughtDelta += 1;
       }
 
       let totalSkippedDowngrades = 0;
@@ -1629,23 +2218,89 @@
           title: cleanTitle,
           urlPath: sanitizeUrlPath(window.location.href),
           capturedBy: `tampermonkey/${SCRIPT_VERSION}`,
+          accountSlot: getCurrentAccountSlot(),
           updatedAtUtc: new Date().toISOString(),
         };
         const metaEnvelope = await encryptEnvelopeV4(state.pairSecret, `tr:${convId}:meta`, metaPayload);
-        const headers = await buildAuthHeaders();
-        // Send in batches of <= 25 to stay well under Worker body limits
+
         for (let i = 0; i < eventsToSend.length; i += 25) {
           const batch = eventsToSend.slice(i, i + 25);
-          const wireEvents = batch.map(({ _cacheKey, _hasThinking, ...rest }) => rest);
-          const res = await gmPostOrGet("POST", `${state.relayUrl}/v1/transcript/append`, headers, {
-            convId,
-            metaEnvelope: i === 0 ? metaEnvelope : undefined,
-            events: wireEvents,
-          });
-          if (res.status >= 400 || !res.json || !res.json.ok) {
-            throw new Error((res.json && res.json.error) || `HTTP ${res.status}`);
+          const cloudWireEvents = batch.map(({ _localPayload, _cacheKey, _hasThinking, ...rest }) => rest);
+          const localWireEvents = batch.map(({ _localPayload, _cacheKey, _hasThinking, ...rest }) => ({
+            ...rest,
+            payload: _localPayload,
+          }));
+
+          // SIMULTANEOUS DUAL-WRITE: Local Termux (127.0.0.1:47921 -> Antigravity SQLite + local_transcripts) AND Cloudflare DO
+          const writePromises = [];
+          if (state.localTermuxUrl) {
+            writePromises.push(
+              (async () => {
+                const lHeaders = await buildLocalTermuxAuthHeaders();
+                const lRes = await gmPostOrGet(
+                  "POST",
+                  `${state.localTermuxUrl}/local/transcript/append`,
+                  lHeaders,
+                  {
+                    convId,
+                    meta: i === 0 ? metaPayload : undefined,
+                    metaEnvelope: i === 0 ? metaEnvelope : undefined,
+                    timeline: i === 0 ? tlVault.slice(-120) : undefined,
+                    events: localWireEvents,
+                  },
+                  4000
+                );
+                if (lRes.status >= 400 || !lRes.json || !lRes.json.ok) {
+                  throw new Error((lRes.json && lRes.json.error) || `Local HTTP ${lRes.status}`);
+                }
+                state.localTierStatus = "ok";
+                return { tier: "local", json: lRes.json };
+              })()
+            );
           }
-          totalSkippedDowngrades += Number(res.json.skippedDowngrades) || 0;
+
+          if (state.relayUrl) {
+            writePromises.push(
+              (async () => {
+                const cHeaders = await buildCloudAuthHeaders();
+                const cRes = await gmPostOrGet(
+                  "POST",
+                  `${state.relayUrl}/v1/transcript/append`,
+                  cHeaders,
+                  {
+                    convId,
+                    metaEnvelope: i === 0 ? metaEnvelope : undefined,
+                    events: cloudWireEvents,
+                  },
+                  15000
+                );
+                if (cRes.status >= 400 || !cRes.json || !cRes.json.ok) {
+                  throw new Error((cRes.json && cRes.json.error) || `Cloud HTTP ${cRes.status}`);
+                }
+                state.cloudTierStatus = "ok";
+                return { tier: "cloud", json: cRes.json };
+              })()
+            );
+          }
+
+          const settled = await Promise.allSettled(writePromises);
+          let anyTierSucceeded = false;
+          for (const outcome of settled) {
+            if (outcome.status === "fulfilled" && outcome.value) {
+              anyTierSucceeded = true;
+              totalSkippedDowngrades += Number(outcome.value.json && outcome.value.json.skippedDowngrades) || 0;
+            }
+          }
+          if (settled[0] && settled[0].status === "rejected") state.localTierStatus = "offline";
+          if (settled[1] && settled[1].status === "rejected") state.cloudTierStatus = "error";
+
+          if (!anyTierSucceeded) {
+            const firstRejection = settled.find((r) => r.status === "rejected");
+            throw new Error(
+              String((firstRejection && firstRejection.reason && firstRejection.reason.message) || "Both Local & Cloud sync failed")
+            );
+          }
+
           for (const item of batch) {
             state.sentHashes.set(item._cacheKey, item.contentHash);
             const prevLen = state.sentThinkingLens.get(item._cacheKey) || 0;
@@ -1661,14 +2316,13 @@
       state.vaultDirty = false;
       schedulePersistThoughtVault();
 
-      // If Worker protected a richer cloud thought from another tab/reload, hydrate & re-merge once
+      // Anti-Sync-Loop Guard: only hydrate once if downgrade occurred, and record sentHashes so it never loops infinitely
       if (totalSkippedDowngrades > 0 && retryAfterHydrate) {
         state.syncingNow = false;
-        await hydrateThoughtVaultFromCloud(convId, true);
-        return await syncNow(true, false);
+        await hydrateThoughtVaultFromTiers(convId, true);
+        return;
       }
 
-      // Automatically send 1 sanitized Spike S2 X-Ray once per page session after SPA settles
       if (!state.xrayAutoSent && (state.netSamples.length > 0 || domTurns.length > 0)) {
         await uploadXrayNow();
       }
@@ -1693,9 +2347,129 @@
     }, DEBOUNCE_MS);
   }
 
-  // ==================== SHADOW DOM FLOATING STATUS DOT + MINI PANEL ====================
+  // ==================== 2x2 QUAD-VIEWPORT MESH BUS, AUTO-POKE "." & AUTO-UPDATER ====================
+
+  async function sendPokeSignal(targetSlot, reason, promptText = ".", convId = "") {
+    const sig = {
+      id: `poke_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      tsMs: Date.now(),
+      fromSlot: getCurrentAccountSlot(),
+      targetSlot: String(targetSlot || "all"),
+      reason: String(reason || "AUTO_POKE_DOT"),
+      prompt: String(promptText || "."),
+      convId: convId || extractConvIdFromUrl(window.location.href),
+    };
+    // 1. Write to instant browser GM_setValue / localStorage Quad Bus
+    const bus = readStoredJson(STORAGE_KEY_QUAD_BUS) || { signals: [] };
+    const list = Array.isArray(bus.signals) ? bus.signals : [];
+    list.push(sig);
+    while (list.length > 24) list.shift();
+    writeStoredJson({ signals: list, updatedAtMs: Date.now() }, STORAGE_KEY_QUAD_BUS);
+
+    // 2. Also mirror to Local Termux 127.0.0.1:47921/local/mesh/poke
+    if (state.localTermuxUrl && state.pairSecret) {
+      try {
+        const lHeaders = await buildLocalTermuxAuthHeaders();
+        await gmPostOrGet("POST", `${state.localTermuxUrl}/local/mesh/poke`, lHeaders, sig, 2500);
+      } catch (_err) {
+        // non-fatal
+      }
+    }
+    return sig;
+  }
+
+  function broadcastQuotaFailoverSignal(convId) {
+    const curSlot = getCurrentAccountSlot();
+    const curIdx = parseInt(curSlot.replace("u", ""), 10) || 0;
+    const nextSlot = `u${(curIdx + 1) % 4}`;
+    sendPokeSignal(nextSlot, "QUOTA_FAILOVER", ".", convId);
+  }
+
+  async function pollQuadAndMeshSignals() {
+    if (state.paused || !state.autoPokeEnabled) return;
+    const mySlot = getCurrentAccountSlot();
+    let newestSignal = null;
+
+    // 1. Check in-browser GM_getValue Quad Bus
+    const bus = readStoredJson(STORAGE_KEY_QUAD_BUS);
+    if (bus && Array.isArray(bus.signals)) {
+      for (const s of bus.signals) {
+        if (!s || !s.tsMs || s.tsMs <= state.lastHandledPokeTs) continue;
+        if (s.fromSlot === mySlot && s.targetSlot !== mySlot) continue;
+        if (s.targetSlot === mySlot || s.targetSlot === "all" || s.targetSlot === "*") {
+          newestSignal = s;
+        }
+      }
+    }
+
+    // 2. Check Local Termux 127.0.0.1:47921/local/mesh/signals
+    if (!newestSignal && state.localTermuxUrl && state.pairSecret) {
+      try {
+        const lHeaders = await buildLocalTermuxAuthHeaders();
+        const res = await gmPostOrGet(
+          "GET",
+          `${state.localTermuxUrl}/local/mesh/signals?slot=${encodeURIComponent(mySlot)}&afterTs=${state.lastHandledPokeTs}`,
+          lHeaders,
+          undefined,
+          2000
+        );
+        if (res.status === 200 && res.json && res.json.ok && Array.isArray(res.json.signals) && res.json.signals.length > 0) {
+          state.localTierStatus = "ok";
+          newestSignal = res.json.signals[res.json.signals.length - 1];
+        }
+      } catch (_err) {
+        // offline
+      }
+    }
+
+    if (newestSignal && newestSignal.tsMs > state.lastHandledPokeTs) {
+      state.lastHandledPokeTs = newestSignal.tsMs;
+      const convId = extractConvIdFromUrl(window.location.href);
+      const tlVault = getConvTimelineVault(convId);
+      appendTimelineEvent(tlVault, "AUTO_POKE_RX", `${newestSignal.reason} from ${newestSignal.fromSlot}`, newestSignal.prompt || ".");
+      autoSendPromptToAiStudio(newestSignal.prompt || ".", document);
+      updateUi();
+    }
+  }
+
+  async function checkUserscriptUpdateAvailable() {
+    // Checks Local Termux /local/userscript/meta first (<10ms), then GitHub raw header
+    if (state.localTermuxUrl && state.pairSecret) {
+      try {
+        const lHeaders = await buildLocalTermuxAuthHeaders();
+        const res = await gmPostOrGet("GET", `${state.localTermuxUrl}/local/userscript/meta`, lHeaders, undefined, 2500);
+        if (res.status === 200 && res.json && res.json.ok && res.json.version) {
+          state.localTierStatus = "ok";
+          if (res.json.version !== SCRIPT_VERSION) {
+            state.availableUpdateVersion = res.json.version;
+            state.availableUpdateSource = `${state.localTermuxUrl}/local/userscript/aistudio_cloud_mirror.user.js`;
+            updateUi();
+            return;
+          }
+        }
+      } catch (_err) {
+        // fallback to GitHub raw
+      }
+    }
+    try {
+      const gRes = await gmPostOrGet("GET", `${GITHUB_RAW_USERSCRIPT_URL}?t=${Date.now()}`, {}, undefined, 6000);
+      if (gRes.status === 200 && gRes.rawText) {
+        const m = gRes.rawText.match(/@version\s+([0-9]+\.[0-9]+\.[0-9]+)/);
+        if (m && m[1] && m[1] !== SCRIPT_VERSION) {
+          state.availableUpdateVersion = m[1];
+          state.availableUpdateSource = GITHUB_RAW_USERSCRIPT_URL;
+          updateUi();
+        }
+      }
+    } catch (_err) {
+      // ignore
+    }
+  }
+
+  // ==================== SHADOW-IMMUNE FLOATING UI + 2x2 SCALED QUAD-VIEWPORT GRID ====================
 
   let uiRefs = null;
+  let quadRefs = null;
 
   function statusColor(st) {
     if (st === "synced") return "#10b981";
@@ -1719,11 +2493,264 @@
     return el;
   }
 
+  function toggleQuadView() {
+    if (isQuadChildTile) return;
+    state.quadViewOpen = !state.quadViewOpen;
+    if (!state.quadViewOpen) {
+      if (quadRefs && quadRefs.overlay && quadRefs.overlay.parentNode) {
+        quadRefs.overlay.parentNode.removeChild(quadRefs.overlay);
+      }
+      quadRefs = null;
+      updateUi();
+      return;
+    }
+
+    const rootTarget = document.body || document.documentElement;
+    if (!rootTarget) return;
+
+    const overlay = makeEl("div", {
+      position: "fixed",
+      inset: "0",
+      width: "100vw",
+      height: "100vh",
+      background: "#020617",
+      "z-index": "2147483640",
+      display: "flex",
+      "flex-direction": "column",
+      "font-family": "system-ui, -apple-system, sans-serif",
+    });
+    overlay.id = "cavern-tm-quad-overlay";
+
+    const topBar = makeEl("div", {
+      height: "34px",
+      background: "#0f172a",
+      "border-bottom": "1px solid #334155",
+      display: "flex",
+      "align-items": "center",
+      "justify-content": "space-between",
+      padding: "0 10px",
+      color: "#f8fafc",
+      "font-size": "11.5px",
+      "font-weight": "700",
+    });
+    topBar.appendChild(makeEl("span", null, `Cavern Quad 2x2 Mesh (4 Contas na Mesma Tela · Escala 50%)`));
+
+    const topActions = makeEl("div", { display: "flex", gap: "6px", "align-items": "center" });
+    const btnPokeAll = makeEl(
+      "button",
+      {
+        background: "#2563eb",
+        color: "#f8fafc",
+        border: "1px solid #60a5fa",
+        "border-radius": "6px",
+        padding: "3px 8px",
+        "font-size": "11px",
+        cursor: "pointer",
+        "font-weight": "700",
+      },
+      'Enviar "." nas 4'
+    );
+    btnPokeAll.type = "button";
+    btnPokeAll.addEventListener("click", () => {
+      autoSendPromptToAiStudio(".", document);
+      sendPokeSignal("all", "MANUAL_QUAD_POKE_ALL", ".");
+      if (quadRefs && Array.isArray(quadRefs.iframes)) {
+        for (const ifr of quadRefs.iframes) {
+          try {
+            if (ifr && ifr.contentDocument) {
+              autoSendPromptToAiStudio(".", ifr.contentDocument);
+            }
+          } catch (_err) {
+            // cross-frame fallback handled by STORAGE_KEY_QUAD_BUS poll
+          }
+        }
+      }
+    });
+
+    const btnCloseQuad = makeEl(
+      "button",
+      {
+        background: "#dc2626",
+        color: "#f8fafc",
+        border: "1px solid #f87171",
+        "border-radius": "6px",
+        padding: "3px 8px",
+        "font-size": "11px",
+        cursor: "pointer",
+        "font-weight": "700",
+      },
+      "Sair 2x2"
+    );
+    btnCloseQuad.type = "button";
+    btnCloseQuad.addEventListener("click", () => toggleQuadView());
+
+    topActions.appendChild(btnPokeAll);
+    topActions.appendChild(btnCloseQuad);
+    topBar.appendChild(topActions);
+    overlay.appendChild(topBar);
+
+    const grid = makeEl("div", {
+      flex: "1",
+      display: "grid",
+      "grid-template-columns": "1fr 1fr",
+      "grid-template-rows": "1fr 1fr",
+      gap: "3px",
+      background: "#1e293b",
+      overflow: "hidden",
+    });
+
+    const iframes = [];
+    const tileContainers = [];
+
+    for (let slotIdx = 0; slotIdx < 4; slotIdx++) {
+      const slotName = `u${slotIdx}`;
+      const tile = makeEl("div", {
+        position: "relative",
+        width: "100%",
+        height: "100%",
+        overflow: "hidden",
+        background: "#090d16",
+      });
+
+      const tileBar = makeEl("div", {
+        position: "absolute",
+        top: "4px",
+        left: "6px",
+        "z-index": "10",
+        display: "flex",
+        gap: "4px",
+        "align-items": "center",
+        background: "rgba(15, 23, 42, 0.88)",
+        border: "1px solid #475569",
+        "border-radius": "6px",
+        padding: "2px 6px",
+        color: "#e2e8f0",
+        "font-size": "10px",
+      });
+      tileBar.appendChild(makeEl("span", { "font-weight": "700", color: "#38bdf8" }, `Conta /u/${slotIdx}`));
+
+      const urlInput = makeEl("input", {
+        width: "110px",
+        background: "#020617",
+        color: "#f8fafc",
+        border: "1px solid #334155",
+        "border-radius": "4px",
+        padding: "1px 4px",
+        "font-size": "9.5px",
+      });
+      urlInput.type = "text";
+      const initialTileUrl = buildSlotAccountUrl(slotIdx);
+      urlInput.value = initialTileUrl;
+
+      // Scaled 50% full-viewport iframe (duplicates exact full-window aspect ratio inside 1 quadrant!)
+      const ifr = makeEl("iframe", {
+        width: "200%",
+        height: "200%",
+        border: "0",
+        transform: "scale(0.5)",
+        "transform-origin": "0 0",
+        background: "#090d16",
+      });
+      ifr.src = initialTileUrl;
+      iframes.push(ifr);
+
+      const btnGo = makeEl(
+        "button",
+        {
+          background: "#334155",
+          color: "#f8fafc",
+          border: "0",
+          "border-radius": "4px",
+          padding: "2px 5px",
+          "font-size": "9.5px",
+          cursor: "pointer",
+        },
+        "Ir"
+      );
+      btnGo.type = "button";
+      btnGo.addEventListener("click", () => {
+        ifr.src = urlInput.value.trim() || buildSlotAccountUrl(slotIdx);
+      });
+
+      const btnDot = makeEl(
+        "button",
+        {
+          background: "#059669",
+          color: "#f8fafc",
+          border: "0",
+          "border-radius": "4px",
+          padding: "2px 6px",
+          "font-size": "9.5px",
+          cursor: "pointer",
+          "font-weight": "700",
+        },
+        'Enviar "."'
+      );
+      btnDot.type = "button";
+      btnDot.addEventListener("click", () => {
+        sendPokeSignal(slotName, "MANUAL_TILE_POKE", ".");
+        try {
+          if (ifr.contentDocument) {
+            autoSendPromptToAiStudio(".", ifr.contentDocument);
+          }
+        } catch (_err) {
+          // handled by Quad Bus poll inside tile
+        }
+      });
+
+      let zoomed = false;
+      const btnZoom = makeEl(
+        "button",
+        {
+          background: "#475569",
+          color: "#f8fafc",
+          border: "0",
+          "border-radius": "4px",
+          padding: "2px 5px",
+          "font-size": "9.5px",
+          cursor: "pointer",
+        },
+        "1x"
+      );
+      btnZoom.type = "button";
+      btnZoom.addEventListener("click", () => {
+        zoomed = !zoomed;
+        for (let j = 0; j < tileContainers.length; j++) {
+          if (zoomed) {
+            tileContainers[j].style.setProperty("display", j === slotIdx ? "block" : "none", "important");
+          } else {
+            tileContainers[j].style.setProperty("display", "block", "important");
+          }
+        }
+        grid.style.setProperty("grid-template-columns", zoomed ? "1fr" : "1fr 1fr", "important");
+        grid.style.setProperty("grid-template-rows", zoomed ? "1fr" : "1fr 1fr", "important");
+        ifr.style.setProperty("width", zoomed ? "100%" : "200%", "important");
+        ifr.style.setProperty("height", zoomed ? "100%" : "200%", "important");
+        ifr.style.setProperty("transform", zoomed ? "scale(1)" : "scale(0.5)", "important");
+        btnZoom.textContent = zoomed ? "2x2" : "1x";
+      });
+
+      tileBar.appendChild(urlInput);
+      tileBar.appendChild(btnGo);
+      tileBar.appendChild(btnDot);
+      tileBar.appendChild(btnZoom);
+      tile.appendChild(tileBar);
+      tile.appendChild(ifr);
+      grid.appendChild(tile);
+      tileContainers.push(tile);
+    }
+
+    overlay.appendChild(grid);
+    rootTarget.appendChild(overlay);
+    quadRefs = { overlay, grid, iframes, tileContainers };
+    updateUi();
+  }
+
   function promptQuickPairFallback() {
     try {
       const current = state.pairSecret ? `${state.pairSecret.slice(0, 6)}...${state.pairSecret.slice(-6)}` : "nao configurado";
       const val = window.prompt(
-        `Cavernize AI Studio Mirror v${SCRIPT_VERSION}\nStatus: ${state.status} (secret: ${current})\n\nCole seu CAVERN_BRIDGE_PAIR_SECRET (64 hex) ou deixe em branco para rodar X-Ray + Sync agora:`,
+        `Cavernize AI Studio Mirror v${SCRIPT_VERSION}\nStatus: ${state.status} (secret: ${current})\n\nCole seu CAVERN_BRIDGE_PAIR_SECRET (64 hex) ou deixe em branco para rodar X-Ray + Sync Simultaneous (Local+Cloud) agora:`,
         ""
       );
       if (val === null) return;
@@ -1746,18 +2773,35 @@
     if (uiRefs && uiRefs.host && uiRefs.host.isConnected) return;
     uiRefs = null;
 
-    // 100% CSP-immune light-DOM construction (zero innerHTML, zero <style>, zero inline style attributes!)
     const host = makeEl("div", {
-      position: "fixed", right: "10px", top: "56px", "z-index": "2147483647",
-      display: "flex", "flex-direction": "column", "align-items": "flex-end", gap: "8px",
-      "font-family": "system-ui, -apple-system, sans-serif", "pointer-events": "auto",
+      position: "fixed",
+      right: "10px",
+      top: isQuadChildTile ? "36px" : "56px",
+      "z-index": "2147483647",
+      display: "flex",
+      "flex-direction": "column",
+      "align-items": "flex-end",
+      gap: "8px",
+      "font-family": "system-ui, -apple-system, sans-serif",
+      "pointer-events": "auto",
     });
     host.id = "cavern-tm-mirror-host";
 
     const dot = makeEl("button", {
-      display: "inline-flex", "align-items": "center", gap: "6px", height: "30px", padding: "0 11px",
-      "border-radius": "999px", background: "#0f172a", color: "#f8fafc", border: "1.5px solid #475569",
-      cursor: "pointer", "box-shadow": "0 4px 14px rgba(0,0,0,0.65)", "font-size": "11.5px", "font-weight": "700", "line-height": "1",
+      display: "inline-flex",
+      "align-items": "center",
+      gap: "6px",
+      height: "30px",
+      padding: "0 11px",
+      "border-radius": "999px",
+      background: "#0f172a",
+      color: "#f8fafc",
+      border: "1.5px solid #475569",
+      cursor: "pointer",
+      "box-shadow": "0 4px 14px rgba(0,0,0,0.65)",
+      "font-size": "11.5px",
+      "font-weight": "700",
+      "line-height": "1",
     });
     dot.type = "button";
     const dotLed = makeEl("span", { width: "9px", height: "9px", "border-radius": "999px", background: "#f59e0b", display: "inline-block" });
@@ -1766,53 +2810,118 @@
     dot.appendChild(dotTxt);
 
     const panel = makeEl("div", {
-      display: "none", width: "290px", "max-width": "calc(100vw - 24px)", background: "#0f172a", color: "#e2e8f0",
-      border: "1.5px solid #475569", "border-radius": "14px", padding: "12px",
-      "box-shadow": "0 14px 36px rgba(0,0,0,0.75)", "font-size": "12px", "line-height": "1.4",
+      display: "none",
+      width: "305px",
+      "max-width": "calc(100vw - 24px)",
+      background: "#0f172a",
+      color: "#e2e8f0",
+      border: "1.5px solid #475569",
+      "border-radius": "14px",
+      padding: "12px",
+      "box-shadow": "0 14px 36px rgba(0,0,0,0.75)",
+      "font-size": "12px",
+      "line-height": "1.4",
     });
 
     const hdr = makeEl("div", {
-      display: "flex", "justify-content": "space-between", "align-items": "center",
-      "margin-bottom": "6px", "font-weight": "700", "font-size": "12.5px", color: "#f8fafc",
+      display: "flex",
+      "justify-content": "space-between",
+      "align-items": "center",
+      "margin-bottom": "6px",
+      "font-weight": "700",
+      "font-size": "12.5px",
+      color: "#f8fafc",
     });
-    hdr.appendChild(makeEl("span", null, "Cavernize E2E Mirror"));
-    hdr.appendChild(makeEl("span", { "font-size": "10.5px", color: "#94a3b8" }, `v${SCRIPT_VERSION}`));
+    hdr.appendChild(makeEl("span", null, "Cavernize Dual Mirror + Mesh"));
+    hdr.appendChild(makeEl("span", { "font-size": "10.5px", color: "#94a3b8" }, `v${SCRIPT_VERSION} · ${getCurrentAccountSlot()}`));
     panel.appendChild(hdr);
 
-    const meta = makeEl("div", { color: "#cbd5e1", "font-size": "11px", "margin-bottom": "8px", "white-space": "pre-line", "word-break": "break-word" }, "Status: unconfigured");
-    const err = makeEl("div", { color: "#fca5a5", "font-size": "11px", "margin-bottom": "8px", display: "none", "word-break": "break-word" }, "");
+    const meta = makeEl(
+      "div",
+      { color: "#cbd5e1", "font-size": "11px", "margin-bottom": "8px", "white-space": "pre-line", "word-break": "break-word" },
+      "Status: unconfigured"
+    );
+    const err = makeEl(
+      "div",
+      { color: "#fca5a5", "font-size": "11px", "margin-bottom": "8px", display: "none", "word-break": "break-word" },
+      ""
+    );
     panel.appendChild(meta);
     panel.appendChild(err);
 
     const btnStyle = {
-      flex: "1", "min-width": "80px", background: "#334155", color: "#f8fafc", border: "1px solid #64748b",
-      "border-radius": "8px", padding: "7px 9px", "font-size": "11.5px", cursor: "pointer", "font-weight": "600",
+      flex: "1",
+      "min-width": "72px",
+      background: "#334155",
+      color: "#f8fafc",
+      border: "1px solid #64748b",
+      "border-radius": "8px",
+      padding: "7px 8px",
+      "font-size": "11px",
+      cursor: "pointer",
+      "font-weight": "600",
     };
     const priBtnStyle = { ...btnStyle, background: "#2563eb", border: "1px solid #60a5fa" };
+    const accentBtnStyle = { ...btnStyle, background: "#059669", border: "1px solid #34d399" };
 
     const row1 = makeEl("div", { display: "flex", gap: "6px", "margin-bottom": "6px" });
-    const btnXray = makeEl("button", priBtnStyle, "Run X-Ray (S2)");
+    const btnXray = makeEl("button", priBtnStyle, "X-Ray (S2)");
     btnXray.type = "button";
-    const btnSync = makeEl("button", btnStyle, "Sync Now");
+    const btnSync = makeEl("button", btnStyle, "Sync Local+Cloud");
     btnSync.type = "button";
     row1.appendChild(btnXray);
     row1.appendChild(btnSync);
     panel.appendChild(row1);
 
+    const rowQuad = makeEl("div", { display: "flex", gap: "6px", "margin-bottom": "6px" });
+    const btnQuad = makeEl("button", accentBtnStyle, "Quad 2x2 (4 Telas)");
+    btnQuad.type = "button";
+    const btnSendDot = makeEl("button", btnStyle, 'Enviar "." Agora');
+    btnSendDot.type = "button";
+    rowQuad.appendChild(btnQuad);
+    rowQuad.appendChild(btnSendDot);
+    panel.appendChild(rowQuad);
+
     const row2 = makeEl("div", { display: "flex", gap: "6px", "margin-bottom": "6px" });
+    const btnAutoPoke = makeEl("button", btnStyle, 'Auto ".": ON');
+    btnAutoPoke.type = "button";
     const btnPause = makeEl("button", btnStyle, "Pause");
     btnPause.type = "button";
-    const btnCfg = makeEl("button", btnStyle, "Configure");
+    const btnCfg = makeEl("button", btnStyle, "Config");
     btnCfg.type = "button";
+    row2.appendChild(btnAutoPoke);
     row2.appendChild(btnPause);
     row2.appendChild(btnCfg);
     panel.appendChild(row2);
 
+    const btnUpdate = makeEl(
+      "button",
+      {
+        ...accentBtnStyle,
+        width: "100%",
+        "margin-bottom": "6px",
+        display: "none",
+        background: "#d97706",
+        border: "1px solid #fbbf24",
+      },
+      "Atualizar Userscript"
+    );
+    btnUpdate.type = "button";
+    panel.appendChild(btnUpdate);
+
     const cfg = makeEl("div", { display: "none", "margin-top": "8px", "padding-top": "8px", "border-top": "1px solid #334155" });
     const lblStyle = { display: "block", color: "#94a3b8", "font-size": "10.5px", "margin-bottom": "3px" };
     const inStyle = {
-      width: "100%", "box-sizing": "border-box", background: "#020617", color: "#f8fafc", border: "1px solid #475569",
-      "border-radius": "7px", padding: "7px 8px", "font-size": "11.5px", "margin-bottom": "6px", "font-family": "ui-monospace, monospace",
+      width: "100%",
+      "box-sizing": "border-box",
+      background: "#020617",
+      color: "#f8fafc",
+      border: "1px solid #475569",
+      "border-radius": "7px",
+      padding: "7px 8px",
+      "font-size": "11.5px",
+      "margin-bottom": "6px",
+      "font-family": "ui-monospace, monospace",
     };
 
     cfg.appendChild(makeEl("label", lblStyle, "Pair Secret (64 hex CAVERN_BRIDGE_PAIR_SECRET):"));
@@ -1821,7 +2930,7 @@
     inSecret.placeholder = "Cole aqui seu CAVERN_BRIDGE_PAIR_SECRET";
     cfg.appendChild(inSecret);
 
-    cfg.appendChild(makeEl("label", lblStyle, "Relay URL:"));
+    cfg.appendChild(makeEl("label", lblStyle, "Cloudflare Relay URL:"));
     const inUrl = makeEl("input", inStyle);
     inUrl.type = "text";
     inUrl.value = state.relayUrl || DEFAULT_RELAY_URL;
@@ -1830,7 +2939,7 @@
     const inJson = makeEl("textarea", { ...inStyle, display: "none" });
     cfg.appendChild(inJson);
 
-    const btnSave = makeEl("button", { ...priBtnStyle, width: "100%" }, "Save & Test X-Ray");
+    const btnSave = makeEl("button", { ...priBtnStyle, width: "100%" }, "Save & Test Local+Cloud");
     btnSave.type = "button";
     cfg.appendChild(btnSave);
     panel.appendChild(cfg);
@@ -1839,7 +2948,28 @@
     host.appendChild(panel);
     rootTarget.appendChild(host);
 
-    uiRefs = { host, dot, dotLed, dotTxt, panel, meta, err, cfg, btnXray, btnSync, btnPause, btnCfg, btnSave, inJson, inUrl, inSecret };
+    uiRefs = {
+      host,
+      dot,
+      dotLed,
+      dotTxt,
+      panel,
+      meta,
+      err,
+      cfg,
+      btnXray,
+      btnSync,
+      btnQuad,
+      btnSendDot,
+      btnAutoPoke,
+      btnPause,
+      btnCfg,
+      btnUpdate,
+      btnSave,
+      inJson,
+      inUrl,
+      inSecret,
+    };
 
     uiRefs.dot.addEventListener("click", () => {
       state.uiPanelOpen = !state.uiPanelOpen;
@@ -1847,14 +2977,46 @@
         state.uiConfigOpen = true;
         uiRefs.inUrl.value = state.relayUrl || DEFAULT_RELAY_URL;
       }
+      if (state.uiPanelOpen) {
+        checkUserscriptUpdateAvailable();
+      }
       updateUi();
     });
-    uiRefs.btnXray.addEventListener("click", () => { uploadXrayNow(); });
-    uiRefs.btnSync.addEventListener("click", () => { syncNow(true); });
+    uiRefs.btnXray.addEventListener("click", () => {
+      uploadXrayNow();
+    });
+    uiRefs.btnSync.addEventListener("click", () => {
+      syncNow(true);
+    });
+    uiRefs.btnQuad.addEventListener("click", () => {
+      toggleQuadView();
+    });
+    uiRefs.btnSendDot.addEventListener("click", () => {
+      autoSendPromptToAiStudio(".", document);
+    });
+    uiRefs.btnAutoPoke.addEventListener("click", () => {
+      state.autoPokeEnabled = !state.autoPokeEnabled;
+      writeStoredJson({
+        relayUrl: state.relayUrl,
+        localTermuxUrl: state.localTermuxUrl,
+        pairSecret: state.pairSecret,
+        paused: state.paused,
+        autoPokeEnabled: state.autoPokeEnabled,
+      });
+      updateUi();
+    });
+    uiRefs.btnUpdate.addEventListener("click", () => {
+      const targetUrl = state.availableUpdateSource || GITHUB_RAW_USERSCRIPT_URL;
+      window.location.href = targetUrl;
+    });
     uiRefs.btnPause.addEventListener("click", () => {
       state.paused = !state.paused;
       if (state.relayUrl && state.pairSecret) {
-        try { saveConfig(state.relayUrl, state.pairSecret, state.paused); } catch (_err) { /* ignore */ }
+        try {
+          saveConfig(state.relayUrl, state.pairSecret, state.paused);
+        } catch (_err) {
+          /* ignore */
+        }
       }
       updateUi();
     });
@@ -1878,8 +3040,8 @@
         updateUi();
         await uploadXrayNow();
         await syncNow(true);
-      } catch (err) {
-        state.lastError = String(err && err.message ? err.message : err);
+      } catch (saveErr) {
+        state.lastError = String(saveErr && saveErr.message ? saveErr.message : saveErr);
         state.status = "error";
         updateUi();
       }
@@ -1892,26 +3054,36 @@
     if (!uiRefs) return;
     const isLiveRec = Date.now() < state.liveCapturingUntilMs && !state.paused;
     uiRefs.dotLed.style.setProperty("background", isLiveRec ? "#ef4444" : statusColor(state.status), "important");
+    const updBadge = state.availableUpdateVersion ? " ⬆" : "";
     uiRefs.dotTxt.textContent =
       state.status === "unconfigured"
         ? "Cavern (Setup)"
         : isLiveRec
-        ? "Cavern · Rec"
+        ? `Cavern · Rec${updBadge}`
         : state.status === "synced"
-        ? `Cavern (${state.syncedTurns})`
-        : `Cavern (${state.status})`;
+        ? `Cavern (${state.syncedTurns})${updBadge}`
+        : `Cavern (${state.status})${updBadge}`;
     uiRefs.panel.style.setProperty("display", state.uiPanelOpen ? "block" : "none", "important");
     uiRefs.cfg.style.setProperty("display", state.uiConfigOpen ? "block" : "none", "important");
     uiRefs.btnPause.textContent = state.paused ? "Resume" : "Pause";
+    uiRefs.btnAutoPoke.textContent = state.autoPokeEnabled ? 'Auto ".": ON' : 'Auto ".": OFF';
+    uiRefs.btnQuad.textContent = state.quadViewOpen ? "Fechar 2x2" : "Quad 2x2 (4 Telas)";
+    if (state.availableUpdateVersion) {
+      uiRefs.btnUpdate.style.setProperty("display", "block", "important");
+      uiRefs.btnUpdate.textContent = `Atualizar para v${state.availableUpdateVersion} (1-Toque)`;
+    } else {
+      uiRefs.btnUpdate.style.setProperty("display", "none", "important");
+    }
     const convId = extractConvIdFromUrl(window.location.href);
     const vaultStats = getConvVaultStats(convId);
     const xrayLabel = state.xrayUploadedUtc ? "X-Ray OK" : "X-Ray pending";
     const recLabel = isLiveRec ? " · REC LIVE" : "";
     const keyPreview = state.pairSecret ? `${state.pairSecret.slice(0, 4)}...${state.pairSecret.slice(-4)}` : "none";
     uiRefs.meta.textContent =
-      `Status: ${state.status}${recLabel} · ${xrayLabel} (key: ${keyPreview})\n` +
+      `Status: ${state.status}${recLabel} · ${xrayLabel} (${keyPreview})\n` +
+      `Tiers: Local 127.0.0.1 [${state.localTierStatus}] + Cloud DO [${state.cloudTierStatus}]\n` +
       `Conv: ${convId}\n` +
-      `Vault: ${vaultStats.liveTurns} turns · ${vaultStats.liveChars} thought chars\n` +
+      `Timeline: ${vaultStats.timelineFrames} frames · ${vaultStats.liveTurns} turns · ${vaultStats.liveChars} thought chars\n` +
       `Mirrored: ${state.syncedTurns} turns · ${state.syncedThoughts} thoughts · ${state.netSamples.length} net`;
     if (state.lastError) {
       uiRefs.err.style.setProperty("display", "block", "important");
@@ -1943,14 +3115,19 @@
       updateUi();
       promptQuickPairFallback();
     });
-    GM_registerMenuCommand("Cavernize Mirror: Run Sanitized X-Ray (Spike S2)", () => {
+    GM_registerMenuCommand("Cavernize Mirror: Toggle 2x2 Quad-View (4 Telas)", () => {
       mountUi();
-      if (!state.pairSecret) { promptQuickPairFallback(); return; }
-      uploadXrayNow();
+      toggleQuadView();
     });
-    GM_registerMenuCommand("Cavernize Mirror: Force Sync Now", () => {
+    GM_registerMenuCommand('Cavernize Mirror: Auto-Send "." Prompt Now', () => {
+      autoSendPromptToAiStudio(".", document);
+    });
+    GM_registerMenuCommand("Cavernize Mirror: Force Sync Local+Cloud Now", () => {
       mountUi();
-      if (!state.pairSecret) { promptQuickPairFallback(); return; }
+      if (!state.pairSecret) {
+        promptQuickPairFallback();
+        return;
+      }
       syncNow(true);
     });
   }
@@ -1977,21 +3154,22 @@
       if (state.paused || !Array.isArray(mutations) || mutations.length === 0) return;
       const convId = extractConvIdFromUrl(window.location.href);
       const vault = getConvThoughtVault(convId);
+      const tlVault = getConvTimelineVault(convId);
       let sawExternalMutation = false;
       let capturedChars = 0;
       for (const m of mutations) {
         if (m.target && isInsideMirrorHost(m.target)) continue;
         sawExternalMutation = true;
         if (m.removedNodes && m.removedNodes.length > 0) {
-          capturedChars += harvestThinkingFromNodes(m.removedNodes, state.lastActiveModelEventId, vault);
+          capturedChars += harvestThinkingFromNodes(m.removedNodes, state.lastActiveModelEventId, vault, tlVault);
         }
         if (m.addedNodes && m.addedNodes.length > 0) {
-          capturedChars += harvestThinkingFromNodes(m.addedNodes, state.lastActiveModelEventId, vault);
+          capturedChars += harvestThinkingFromNodes(m.addedNodes, state.lastActiveModelEventId, vault, tlVault);
         }
         if (m.type === "characterData" && m.target) {
           const anc = findThoughtAncestor(m.target);
           if (anc) {
-            capturedChars += harvestThinkingFromNodes([anc], state.lastActiveModelEventId, vault);
+            capturedChars += harvestThinkingFromNodes([anc], state.lastActiveModelEventId, vault, tlVault);
           }
         }
       }
@@ -2000,16 +3178,16 @@
         markLiveThoughtsCaptured();
       }
       scheduleLiveHarvest();
-      scheduleSync();
     });
     obs.observe(target, { childList: true, subtree: true, characterData: true });
-    // Continuous 1.5s watchdog ensures button stays mounted & harvests live thoughts even during quiet frames
+    // Continuous 1.5s watchdog harvests live thoughts, polls 2x2 Quad/Mesh auto-poke signals, and avoids sync loops
     setInterval(() => {
       if (!uiRefs || !uiRefs.host || !uiRefs.host.isConnected) {
         mountUi();
       }
       if (!state.paused) {
         harvestLiveDomThoughtsNow();
+        pollQuadAndMeshSignals();
       }
       if (state.liveCapturingUntilMs > 0 && Date.now() >= state.liveCapturingUntilMs) {
         state.liveCapturingUntilMs = 0;
@@ -2018,10 +3196,11 @@
     }, 1500);
     setTimeout(() => {
       mountUi();
-      if (state.relayUrl && state.pairSecret && !state.paused) {
+      if (state.pairSecret && !state.paused) {
         harvestLiveDomThoughtsNow();
         uploadXrayNow();
         syncNow(false);
+        checkUserscriptUpdateAvailable();
       }
     }, 2000);
   }
@@ -2032,3 +3211,4 @@
     startDomObserver();
   }
 })();
+

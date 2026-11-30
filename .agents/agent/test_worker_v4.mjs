@@ -896,6 +896,174 @@ test("W64 /v1/flight-recorder/save and /latest store E2E hook_state lane with 0 
   assert.equal(kv.putCount, 0);
 });
 
+test("W65.3 Tampermonkey v1.4.0 computeLocalFsKey HMAC parity, merged Build turn splitting, quota-interrupt timeline & autoSendPromptToAiStudio", async () => {
+  const vm = await import("node:vm");
+  const src = fs.readFileSync(path.resolve(__dirname, "aistudio_cloud_mirror.user.js"), "utf8");
+  const sandbox = {
+    globalThis: {},
+    crypto: globalThis.crypto,
+    TextEncoder,
+    TextDecoder,
+    URL,
+    Buffer,
+    Event: class MockEvent {
+      constructor(type, opts) {
+        this.type = type;
+        this.bubbles = Boolean(opts && opts.bubbles);
+      }
+    },
+    CompressionStream: globalThis.CompressionStream,
+    DecompressionStream: globalThis.DecompressionStream,
+    Response: globalThis.Response,
+    console,
+  };
+  sandbox.globalThis = sandbox;
+  vm.runInNewContext(src, sandbox);
+  const tmExports = sandbox.__CAVERN_TM_EXPORTS__;
+  assert.equal(tmExports.SCRIPT_VERSION, "1.4.0");
+  assert.ok(src.includes("// @updateURL    https://raw.githubusercontent.com/guumachadooo/Cavern/master/.agents/agent/aistudio_cloud_mirror.user.js"));
+  assert.ok(src.includes("// @connect      127.0.0.1"));
+
+  // 1. Verify computeLocalFsKey bit-exact HMAC-SHA256 parity with Python omni_agent_daemon.derive_local_fs_key
+  const jsLocalKey = await tmExports.computeLocalFsKey(PAIR_SECRET);
+  const expectedPyHmac = crypto
+    .createHmac("sha256", Buffer.from(PAIR_SECRET, "hex"))
+    .update("omni-local-fs-v1", "utf8")
+    .digest("hex");
+  assert.equal(jsLocalKey, expectedPyHmac);
+
+  // 2. Verify splitMergedBuildTurnText splits AI Studio Build merged user+model quota-interrupted container cleanly
+  const realSeq19MergedText = [
+    "Próximo passo",
+    "check_circle",
+    "Thought for 1 second",
+    "chevron_right",
+    "Edited .agents/agent/aistudio_cloud_mirror.user.js",
+    "check_circle",
+    "Running command",
+    "terminal",
+    "Gemini 4 Argon",
+    "Canceled",
+    "summarize_auto",
+    "Action history",
+    "chevron_right",
+    "Faça upgrade para continuar o fluxo",
+    "Você atingiu o limite diário para este modelo. Para continuar criando, adicione uma chave de API paga.",
+  ].join("\n");
+
+  const splitRes = tmExports.splitMergedBuildTurnText(realSeq19MergedText);
+  assert.equal(splitRes.isMerged, true);
+  assert.equal(splitRes.quotaInterrupted, true);
+  assert.equal(splitRes.userText, "Próximo passo");
+  assert.ok(splitRes.modelText.includes("Thought for 1 second"));
+  assert.ok(splitRes.modelText.includes("Gemini 4 Argon"));
+  assert.ok(splitRes.modelText.includes("Você atingiu o limite diário"));
+
+  // 3. Verify extractDomTurns splits merged Build block into user + model turns, records TOOL_RUN -> TOOL_DONE transitions & preserves 9600+ char thoughts
+  const vault = { dom_turn_0: "Full streaming reasoning before quota collapse: step 1, step 2, step 3." };
+  const timeline = [];
+
+  const makeMockToolNode = (txt, isRunning) => ({
+    nodeType: 1,
+    tagName: "DIV",
+    className: isRunning ? "tool-call running" : "tool-call done",
+    innerText: txt,
+    textContent: txt,
+    getAttribute: () => "",
+    querySelector: () => null,
+    querySelectorAll: () => [],
+  });
+
+  const toolRunningNode = makeMockToolNode("Running command: python3 -B .agents/scripts/flight_recorder.py resume", true);
+  const mergedTurnNode = {
+    nodeType: 1,
+    tagName: "DIV",
+    id: "dom_turn_0",
+    className: "chat-message-container",
+    innerText: realSeq19MergedText,
+    textContent: realSeq19MergedText,
+    getAttribute: (attr) => (attr === "data-turn-id" ? "dom_turn_0" : ""),
+    querySelector: () => null,
+    querySelectorAll: (sel) => {
+      if (sel.includes("tool-call")) return [toolRunningNode];
+      return [];
+    },
+  };
+
+  const mockDoc = {
+    body: {
+      nodeType: 1,
+      innerText: realSeq19MergedText,
+      querySelectorAll: (sel) => {
+        if (sel.includes("tool-call")) return [toolRunningNode];
+        return [];
+      },
+    },
+    querySelectorAll: (sel) => {
+      if (sel === "[class*='chat-message']") return [mergedTurnNode];
+      return [];
+    },
+  };
+
+  const turnsFrame1 = tmExports.extractDomTurns(mockDoc, vault, timeline);
+  assert.equal(turnsFrame1.length, 2);
+  assert.equal(turnsFrame1[0].eventId, "dom_turn_0_u");
+  assert.equal(turnsFrame1[0].role, "user");
+  assert.ok(turnsFrame1[0].text.startsWith("Próximo passo"));
+
+  assert.equal(turnsFrame1[1].eventId, "dom_turn_0_m");
+  assert.equal(turnsFrame1[1].role, "model");
+  assert.equal(turnsFrame1[1].quotaInterrupted, true);
+  assert.ok(turnsFrame1[1].thinking.includes("Full streaming reasoning before quota collapse"));
+  assert.ok(timeline.some((e) => e.kind === "TOOL_RUN" && e.label.includes("Running command")));
+  assert.ok(timeline.some((e) => e.kind === "QUOTA_EXHAUSTED"));
+
+  // Frame 2: tool finishes ("TOOL_RUN" -> "TOOL_DONE"); verify timeline appends TOOL_DONE while preserving TOOL_RUN history
+  toolRunningNode.className = "tool-call done";
+  toolRunningNode.innerText = "Command completed: python3 -B .agents/scripts/flight_recorder.py resume";
+  toolRunningNode.textContent = toolRunningNode.innerText;
+  tmExports.extractDomTurns(mockDoc, vault, timeline);
+  assert.ok(timeline.some((e) => e.kind === "TOOL_RUN"));
+  assert.ok(timeline.some((e) => e.kind === "TOOL_DONE" && e.label.includes("Command completed")));
+
+  // 4. Verify autoSendPromptToAiStudio(".") populates textarea and clicks Run/Send button
+  let clickedSend = false;
+  let dispatchedInput = false;
+  const mockTextarea = {
+    nodeType: 1,
+    tagName: "TEXTAREA",
+    disabled: false,
+    value: "",
+    focus: () => {},
+    dispatchEvent: (ev) => {
+      if (ev && ev.type === "input") dispatchedInput = true;
+      return true;
+    },
+  };
+  const mockSendButton = {
+    nodeType: 1,
+    tagName: "BUTTON",
+    disabled: false,
+    click: () => {
+      clickedSend = true;
+    },
+  };
+  const mockPromptDoc = {
+    querySelectorAll: (sel) => {
+      if (sel.includes("textarea")) return [mockTextarea];
+      if (sel.includes("button[aria-label*='Run' i]")) return [mockSendButton];
+      return [];
+    },
+  };
+  const sendRes = tmExports.autoSendPromptToAiStudio(".", mockPromptDoc);
+  assert.equal(sendRes.ok, true);
+  assert.equal(sendRes.method, "button_click");
+  assert.equal(mockTextarea.value, ".");
+  assert.equal(dispatchedInput, true);
+  assert.equal(clickedSend, true);
+});
+
+
 
 
 

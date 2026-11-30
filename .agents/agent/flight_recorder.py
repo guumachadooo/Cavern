@@ -26,6 +26,7 @@ import gzip
 import hashlib
 import json
 import os
+import re
 import secrets
 import subprocess
 import sys
@@ -2167,11 +2168,70 @@ def render_resume_packet(data: dict[str, Any], *, compact: bool = False) -> str:
     for gl in list(data.get("guardPiggyback") or [])[:3]:
         lines.append(_clip_line(gl, 180))
 
+    bct = data.get("browserChatTail")
+    if isinstance(bct, dict) and bct.get("convId"):
+        q_flag = int(bool(bct.get("quotaInterrupted")))
+        u_txt = _clip_line(bct.get("lastUser") or "", 70)
+        th_txt = _clip_line(bct.get("lastThoughtTail") or "", 80)
+        tl_txt = _clip_line(",".join((bct.get("tools") or [])[-4:]), 50)
+        lines.append(
+            f"BROWSER_CHAT_TAIL|conv={bct.get('convId')}|src={bct.get('source', 'cloud')}|quota_int={q_flag}"
+            f"|user={u_txt or '-'}|thought={th_txt or '-'}|tools={tl_txt or '-'}"
+        )
+
     if data.get("sessionBootLine"):
         lines.append(_clip_line(data["sessionBootLine"], 180))
 
     lines.append(f"ACTION|{data.get('action') or 'READY_TO_RESUME'}")
     return "\n".join(lines[:35])
+
+
+def _extract_chat_tail_summary(conv_id: str, events: list[dict[str, Any]], source: str, quota_flag: bool = False) -> dict[str, Any]:
+    last_user = ""
+    last_thought = ""
+    last_text = ""
+    tools: list[str] = []
+    q_int = bool(quota_flag)
+    quota_re = re.compile(
+        r"(?:atingiu o limite di[aá]rio|reached your daily limit|quota exceeded|resource_exhausted|\bcanceled\b)",
+        re.I,
+    )
+    for ev in events:
+        if not isinstance(ev, dict):
+            continue
+        role = str(ev.get("role") or "").lower()
+        txt = str(ev.get("text") or "").strip()
+        th = str(ev.get("thinking") or "").strip()
+        if ev.get("quotaInterrupted") or quota_re.search(txt):
+            q_int = True
+        if role == "user" and txt:
+            # Strip trailing collapsed model chrome if an older script merged user+model
+            clean_u = re.split(r"\n(?:Gemini \d|Canceled\n|Action history\n|Faça upgrade para continuar)", txt)[0].strip()
+            if clean_u:
+                last_user = clean_u
+        elif txt:
+            last_text = txt
+        if th:
+            last_thought = th
+        for t in ev.get("tools") or []:
+            ts = str(t).strip()
+            if ts and ts not in tools:
+                tools.append(ts)
+        for tl in ev.get("timeline") or []:
+            if isinstance(tl, dict) and str(tl.get("kind") or "").startswith("TOOL"):
+                lbl = str(tl.get("label") or "").strip()
+                if lbl and lbl not in tools:
+                    tools.append(lbl)
+    return {
+        "convId": conv_id,
+        "source": source,
+        "quotaInterrupted": q_int,
+        "eventCount": len(events),
+        "lastUser": last_user[-220:] if last_user else "",
+        "lastThoughtTail": last_thought[-240:] if last_thought else "",
+        "lastModelTail": last_text[-200:] if last_text else "",
+        "tools": tools[-8:],
+    }
 
 
 def resume_session(
@@ -2253,7 +2313,74 @@ def resume_session(
             pass
         return {}
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+    def _probe_browser_chat_tail() -> dict[str, Any]:
+        # 1. Check local disk transcripts first (instant <5ms when available on Termux or local_bridge)
+        local_candidates = [
+            Path("/root/.gemini/antigravity/ai_studio_bridge/local_transcripts"),
+            workspace / ".agents" / "local_bridge" / "local_transcripts",
+            local_dir / "local_transcripts",
+        ]
+        best_local: dict[str, Any] | None = None
+        best_local_mtime = 0.0
+        for ldir in local_candidates:
+            if not ldir.is_dir():
+                continue
+            for fp in sorted(ldir.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True)[:4]:
+                try:
+                    doc = json.loads(fp.read_text(encoding="utf-8"))
+                    cid = str(doc.get("convId") or fp.stem)
+                    evs = doc.get("events") or []
+                    if evs:
+                        best_local = _extract_chat_tail_summary(cid, evs, "local", bool(doc.get("quotaInterrupted")))
+                        best_local_mtime = fp.stat().st_mtime
+                        break
+                except Exception:
+                    continue
+            if best_local:
+                break
+
+        if not use_remote:
+            return best_local or {}
+
+        # 2. Check Cloudflare DO /v1/transcript/list + pull
+        try:
+            import antigravity_chat_sync as agcs
+
+            auth = _try_resolve_remote_auth(url_arg, pair_secret_arg, admin_key_arg)
+            if not auth:
+                return best_local or {}
+            relay, secret, admin = auth
+            listed = agcs.list_cloud_conversations(relay, secret, admin)
+            convs = [
+                c
+                for c in (listed.get("conversations") or [])
+                if isinstance(c, dict) and c.get("convId") and not agcs.is_gallery_stub_conv_id(str(c.get("convId")))
+            ]
+            if not convs:
+                return best_local or {}
+            top_cid = str(convs[0]["convId"])
+            pulled = agcs.pull_cloud_conversation(relay, secret, top_cid, admin_key=admin, limit=25)
+            evs = pulled.get("events") or []
+            if evs:
+                cloud_tail = _extract_chat_tail_summary(
+                    top_cid,
+                    evs,
+                    "local+cloud" if best_local else "cloud",
+                    bool((pulled.get("meta") or {}).get("quotaInterrupted")),
+                )
+                if best_local and best_local.get("convId") == top_cid:
+                    # Merge whichever has richer thought tail
+                    if len(best_local.get("lastThoughtTail", "")) > len(cloud_tail.get("lastThoughtTail", "")):
+                        cloud_tail["lastThoughtTail"] = best_local["lastThoughtTail"]
+                    cloud_tail["quotaInterrupted"] = bool(cloud_tail.get("quotaInterrupted") or best_local.get("quotaInterrupted"))
+                elif best_local and time.time() - best_local_mtime < 120 and best_local.get("quotaInterrupted"):
+                    return best_local
+                return cloud_tail
+        except Exception:
+            pass
+        return best_local or {}
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:
         f_rec = pool.submit(
             recover_session,
             workspace=workspace,
@@ -2267,11 +2394,13 @@ def resume_session(
         f_gh = pool.submit(_probe_github_dirty)
         f_env = pool.submit(_probe_env_alert)
         f_mesh = pool.submit(_probe_mesh_status)
+        f_chat = pool.submit(_probe_browser_chat_tail)
 
         rec = f_rec.result()
         gh_dirty = f_gh.result()
         env_alert = f_env.result()
         mesh_st = f_mesh.result()
+        browser_chat_tail = f_chat.result()
 
     handoff = _read_compact_handoff(workspace)
     extra_req = _read_pending_extra_requests(workspace)
@@ -2424,6 +2553,7 @@ def resume_session(
         "pendingExtraRequests": extra_req,
         "envAlert": env_alert,
         "guardPiggyback": guard_piggyback,
+        "browserChatTail": browser_chat_tail,
         "sessionBootLine": session_boot_line,
         "errors": rec.get("errors") or {},
         "action": action,
