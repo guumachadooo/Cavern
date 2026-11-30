@@ -612,6 +612,13 @@ test("Tampermonkey aistudio_cloud_mirror.user.js v4 WebCrypto, secret redaction,
   assert.ok(!xrayJson.includes("secret_query"));
   assert.equal(xray.thinkingObservedInNet, true);
   assert.equal(tm.extractConvIdFromUrl("https://aistudio.google.com/app/prompts/1AbCdEfGhIj"), "ais_1AbCdEfGhIj");
+  assert.equal(
+    tm.extractConvIdFromUrl("https://aistudio.google.com/u/3/apps/69b4acf7-d901-4be8-b1ca-5cb7f47"),
+    "ais_69b4acf7-d901-4be8-b1ca-5cb7f47"
+  );
+  assert.equal(tm.isGalleryOrIndexPage("https://aistudio.google.com/u/2/apps"), true);
+  assert.equal(tm.isGalleryOrIndexPage("https://aistudio.google.com/apps"), true);
+  assert.equal(tm.isGalleryOrIndexPage("https://aistudio.google.com/u/3/apps/69b4acf7-d901-4be8-b1ca-5cb7f47"), false);
   assert.ok(src.includes("// @grant        unsafeWindow"), "Userscript must grant unsafeWindow to hook page fetch/XHR");
   assert.ok(!src.includes("https://*.run.app/*"), "Userscript must not match nested preview *.run.app iframes");
   assert.ok(!src.includes(".innerHTML"), "Userscript must never assign .innerHTML (Google TrustedTypes CSP blocks it)");

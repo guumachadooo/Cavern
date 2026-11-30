@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Cavernize AI Studio Cloud Mirror (E2E Zero-Token)
 // @namespace    https://github.com/guumachadooo/Cavern
-// @version      1.3.1
+// @version      1.3.2
 // @description  Zero-token E2E encrypted AI Studio chat & live Thinking recorder (collapse-immune) to Cloudflare DO + 1-click sanitized Spike S2 X-Ray
 // @author       Cavernize Ecosystem
 // @match        https://aistudio.google.com/*
@@ -19,7 +19,7 @@
 (function () {
   "use strict";
 
-  const SCRIPT_VERSION = "1.3.1";
+  const SCRIPT_VERSION = "1.3.2";
   const DEFAULT_RELAY_URL = "https://cavernize-diag-relay.gustavomponciano2.workers.dev";
   // Non-secret double-hashed public knockId from .agents/bridge_profile.json (catches pasting wrong 64-hex keys!)
   const EXPECTED_PUBLIC_KNOCK_ID = "b10baa8d4d41d4a3086c283be66e96c7e7e1006e004ddaf637dc31b301d0009c";
@@ -331,11 +331,12 @@
     try {
       const u = new URL(String(rawUrl || ""), "https://aistudio.google.com");
       const patterns = [
-        /\/(?:app\/)?prompts\/([A-Za-z0-9_-]{3,64})/,
-        /\/apps\/drive\/([A-Za-z0-9_-]{3,64})/,
-        /\/apps\/bundled\/([A-Za-z0-9_-]{3,64})/,
-        /\/chat\/([A-Za-z0-9_-]{3,64})/,
-        /\/build\/([A-Za-z0-9_-]{3,64})/,
+        /\/(?:u\/\d+\/)?(?:app\/)?prompts\/(?!new_chat(?:\/|$))([A-Za-z0-9_-]{3,64})/,
+        /\/(?:u\/\d+\/)?apps\/drive\/([A-Za-z0-9_-]{3,64})/,
+        /\/(?:u\/\d+\/)?apps\/bundled\/([A-Za-z0-9_-]{3,64})/,
+        /\/(?:u\/\d+\/)?apps\/(?!drive(?:\/|$)|bundled(?:\/|$))([A-Za-z0-9_-]{6,64})/,
+        /\/(?:u\/\d+\/)?chat\/([A-Za-z0-9_-]{3,64})/,
+        /\/(?:u\/\d+\/)?build\/([A-Za-z0-9_-]{3,64})/,
       ];
       for (const re of patterns) {
         const m = u.pathname.match(re);
@@ -347,6 +348,16 @@
       return `ais_path_${slug}`;
     } catch (_err) {
       return "ais_unknown";
+    }
+  }
+
+  function isGalleryOrIndexPage(rawUrl) {
+    try {
+      const u = new URL(String(rawUrl || ""), "https://aistudio.google.com");
+      const p = u.pathname.replace(/\/+$/, "") || "/";
+      return /^(?:\/u\/\d+)?(?:\/|\/apps|\/prompts|\/app|\/library|\/gallery|\/apikey)?$/i.test(p);
+    } catch (_err) {
+      return false;
     }
   }
 
@@ -668,11 +679,19 @@
     }
 
     // Check line/paragraph deduplication when AI Studio Build transitions between live thinking steps
-    const existingNormSet = new Set(segments.map((s) => s.trim()));
+    const stripMd = (s) => s.replace(/[*_\x60~#]+/g, "").replace(/\s+/g, " ").trim().toLowerCase();
+    const existingPlain = stripMd(existing);
+    const existingNormSet = new Set(segments.map((s) => stripMd(s)));
     const incomingParas = incoming
       .split(/\n{2,}/)
       .map((p) => p.trim())
-      .filter((p) => p && !existingNormSet.has(p) && !existing.includes(p));
+      .filter((p) => {
+        if (!p) return false;
+        const pPlain = stripMd(p);
+        if (!pPlain || existingNormSet.has(pPlain)) return false;
+        if (pPlain.length >= 24 && existingPlain.includes(pPlain)) return false;
+        return !existing.includes(p);
+      });
     if (incomingParas.length === 0) {
       return existing.slice(0, MAX_THINKING_CHARS);
     }
@@ -889,6 +908,7 @@
     scrubValueForXray,
     sanitizeUrlPath,
     extractConvIdFromUrl,
+    isGalleryOrIndexPage,
     parseNetworkPayload,
     buildDomSkeleton,
     buildXrayReport,
@@ -1513,6 +1533,11 @@
     }
     if (!state.relayUrl || !state.pairSecret) {
       state.status = "unconfigured";
+      updateUi();
+      return;
+    }
+    if (!forceAll && isGalleryOrIndexPage(window.location.href)) {
+      state.status = state.paused ? "paused" : "synced";
       updateUi();
       return;
     }

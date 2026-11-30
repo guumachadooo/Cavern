@@ -1972,6 +1972,11 @@ class OmniAgentProtocolTests(unittest.TestCase):
             self.assertIn(b"Analisando protobuf f20.f3", steps[1][2])
             self.assertIn(b"Pronto com E2E v4!", steps[1][2])
 
+            self.assertTrue(agcs.is_gallery_stub_conv_id("ais_path_u_2_apps"))
+            self.assertTrue(agcs.is_gallery_stub_conv_id("ais_path_u_3_apps"))
+            self.assertFalse(agcs.is_gallery_stub_conv_id("ais_path_u_3_apps_69b4acf7_d901_4be8_b1ca_5cb7f47"))
+            self.assertEqual(agcs.format_aistudio_title("Cavern | Google AI Studio", "ais_123"), "[AI Studio] Cavern")
+
     def test_w63_daemon_secret_quarantine_and_non_bypassable_ship_gate(self) -> None:
         from unittest import mock
         import github_direct as ghdirect
