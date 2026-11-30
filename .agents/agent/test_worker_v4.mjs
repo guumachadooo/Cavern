@@ -920,9 +920,10 @@ test("W65.3 Tampermonkey v1.4.0 computeLocalFsKey HMAC parity, merged Build turn
   sandbox.globalThis = sandbox;
   vm.runInNewContext(src, sandbox);
   const tmExports = sandbox.__CAVERN_TM_EXPORTS__;
-  assert.equal(tmExports.SCRIPT_VERSION, "1.4.0");
+  assert.equal(tmExports.SCRIPT_VERSION, "1.4.1");
   assert.ok(src.includes("// @updateURL    https://raw.githubusercontent.com/guumachadooo/Cavern/master/.agents/agent/aistudio_cloud_mirror.user.js"));
   assert.ok(src.includes("// @connect      127.0.0.1"));
+  assert.ok(src.includes("https://www.google.com/webhp?igu=1"));
 
   // 1. Verify computeLocalFsKey bit-exact HMAC-SHA256 parity with Python omni_agent_daemon.derive_local_fs_key
   const jsLocalKey = await tmExports.computeLocalFsKey(PAIR_SECRET);

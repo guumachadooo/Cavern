@@ -1,10 +1,12 @@
 // ==UserScript==
 // @name         Cavernize AI Studio Cloud Mirror (E2E Zero-Token)
 // @namespace    https://github.com/guumachadooo/Cavern
-// @version      1.4.0
-// @description  Zero-token E2E AI Studio chat & append-only DOM Timeline/Thinking recorder (Simultaneous Local Termux 127.0.0.1 + Cloudflare DO) + 2x2 Quad-View & Auto-Dot Sender
+// @version      1.4.1
+// @description  Zero-token E2E AI Studio chat & append-only DOM Timeline/Thinking recorder (Simultaneous Local Termux 127.0.0.1 + Cloudflare DO) + 2x2 Google Search Quad-View & Auto-Dot Sender
 // @author       Cavernize Ecosystem
 // @match        https://aistudio.google.com/*
+// @match        https://www.google.com/*
+// @match        https://www.google.com.br/*
 // @updateURL    https://raw.githubusercontent.com/guumachadooo/Cavern/master/.agents/agent/aistudio_cloud_mirror.user.js
 // @downloadURL  https://raw.githubusercontent.com/guumachadooo/Cavern/master/.agents/agent/aistudio_cloud_mirror.user.js
 // @run-at       document-start
@@ -24,7 +26,7 @@
 (function () {
   "use strict";
 
-  const SCRIPT_VERSION = "1.4.0";
+  const SCRIPT_VERSION = "1.4.1";
   const DEFAULT_RELAY_URL = "https://cavernize-diag-relay.gustavomponciano2.workers.dev";
   const DEFAULT_LOCAL_TERMUX_URL = "http://127.0.0.1:47921";
   const GITHUB_RAW_USERSCRIPT_URL =
@@ -1302,11 +1304,17 @@
     return;
   }
 
-  // Allow running inside same-origin Quad-View tile iframes (?cavern_quad_tile=1..4) while blocking preview *.run.app iframes
+  // Allow running inside Quad-View tile iframes (?cavern_quad_tile=1..4) while blocking preview *.run.app iframes
   const isQuadChildTile =
     typeof window.location !== "undefined" && /[?&]cavern_quad_tile=[1-4]\b/.test(String(window.location.search || ""));
+  const isAiStudioHost =
+    typeof window.location !== "undefined" && /^aistudio\.google\.com$/i.test(String(window.location.hostname || ""));
   try {
     if (window.self !== window.top && !isQuadChildTile) {
+      return;
+    }
+    // On google.com / google.com.br, only activate if top-level or inside a Quad-View tile
+    if (!isAiStudioHost && !isQuadChildTile && window.self !== window.top) {
       return;
     }
   } catch (_err) {
@@ -1360,22 +1368,33 @@
   function getCurrentAccountSlot() {
     const p = String((window.location && window.location.pathname) || "");
     const m = p.match(/\/u\/(\d+)\b/);
-    return m ? `u${m[1]}` : "u0";
+    if (m) return `u${m[1]}`;
+    const s = String((window.location && window.location.search) || "");
+    const qm = s.match(/[?&]authuser=(\d+)\b/);
+    return qm ? `u${qm[1]}` : "u0";
+  }
+
+  function buildGoogleSearchTileUrl(slotIndex, query = "") {
+    // ?igu=1 tells Google Search to omit X-Frame-Options: SAMEORIGIN so all 4 tiles load cleanly inside the 2x2 grid!
+    const qParam = query ? `&q=${encodeURIComponent(query)}` : "";
+    return `https://www.google.com/webhp?igu=1&hl=pt-BR&authuser=${slotIndex}${qParam}&cavern_quad_tile=${slotIndex + 1}`;
   }
 
   function buildSlotAccountUrl(slotIndex) {
-    const curPath = String((window.location && window.location.pathname) || "/");
+    return buildGoogleSearchTileUrl(slotIndex);
+  }
+
+  function buildAiStudioAccountTabUrl(slotIndex) {
+    const curPath = isAiStudioHost
+      ? String((window.location && window.location.pathname) || "/")
+      : `/u/${slotIndex}/apps`;
     let targetPath = curPath;
     if (/\/u\/\d+\b/.test(curPath)) {
       targetPath = curPath.replace(/\/u\/\d+\b/, `/u/${slotIndex}`);
     } else {
       targetPath = `/u/${slotIndex}${curPath.startsWith("/") ? curPath : `/${curPath}`}`;
     }
-    const baseSearch = String((window.location && window.location.search) || "")
-      .replace(/[?&]cavern_quad_tile=\d+/g, "")
-      .replace(/^&/, "?");
-    const sep = baseSearch ? "&" : "?";
-    return `https://aistudio.google.com${targetPath}${baseSearch}${sep}cavern_quad_tile=${slotIndex + 1}`;
+    return `https://aistudio.google.com${targetPath}`;
   }
 
   function readStoredJson(storageKey = STORAGE_KEY_CFG) {
@@ -2627,10 +2646,10 @@
         color: "#e2e8f0",
         "font-size": "10px",
       });
-      tileBar.appendChild(makeEl("span", { "font-weight": "700", color: "#38bdf8" }, `Conta /u/${slotIdx}`));
+      tileBar.appendChild(makeEl("span", { "font-weight": "700", color: "#38bdf8" }, `Tela ${slotIdx + 1}`));
 
       const urlInput = makeEl("input", {
-        width: "110px",
+        width: "92px",
         background: "#020617",
         color: "#f8fafc",
         border: "1px solid #334155",
@@ -2639,20 +2658,66 @@
         "font-size": "9.5px",
       });
       urlInput.type = "text";
-      const initialTileUrl = buildSlotAccountUrl(slotIdx);
-      urlInput.value = initialTileUrl;
+      urlInput.placeholder = "Pesquisar no Google ou URL...";
+      const initialTileUrl = buildGoogleSearchTileUrl(slotIdx);
+      urlInput.value = "";
 
-      // Scaled 50% full-viewport iframe (duplicates exact full-window aspect ratio inside 1 quadrant!)
+      // Scaled 50% full-viewport iframe (loads Google Search ?igu=1 without X-Frame-Options block!)
       const ifr = makeEl("iframe", {
         width: "200%",
         height: "200%",
         border: "0",
         transform: "scale(0.5)",
         "transform-origin": "0 0",
-        background: "#090d16",
+        background: "#ffffff",
       });
       ifr.src = initialTileUrl;
       iframes.push(ifr);
+
+      const navigateTileInput = () => {
+        const raw = urlInput.value.trim();
+        if (!raw) {
+          ifr.src = buildGoogleSearchTileUrl(slotIdx);
+          return;
+        }
+        const lowerRaw = raw.toLowerCase();
+        if (lowerRaw.startsWith("http://") || lowerRaw.startsWith("https://")) {
+          let targetUrl = raw;
+          if ((lowerRaw.includes("google.com") || lowerRaw.includes("google.com.br")) && !lowerRaw.includes("igu=1")) {
+            targetUrl += (targetUrl.includes("?") ? "&" : "?") + "igu=1";
+          }
+          ifr.src = targetUrl;
+          return;
+        }
+        ifr.src = buildGoogleSearchTileUrl(slotIdx, raw);
+      };
+
+      urlInput.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter") {
+          ev.preventDefault();
+          navigateTileInput();
+        }
+      });
+
+      const btnGoogle = makeEl(
+        "button",
+        {
+          background: "#2563eb",
+          color: "#f8fafc",
+          border: "0",
+          "border-radius": "4px",
+          padding: "2px 5px",
+          "font-size": "9.5px",
+          cursor: "pointer",
+          "font-weight": "700",
+        },
+        "Google"
+      );
+      btnGoogle.type = "button";
+      btnGoogle.addEventListener("click", () => {
+        urlInput.value = "";
+        ifr.src = buildGoogleSearchTileUrl(slotIdx);
+      });
 
       const btnGo = makeEl(
         "button",
@@ -2668,9 +2733,7 @@
         "Ir"
       );
       btnGo.type = "button";
-      btnGo.addEventListener("click", () => {
-        ifr.src = urlInput.value.trim() || buildSlotAccountUrl(slotIdx);
-      });
+      btnGo.addEventListener("click", navigateTileInput);
 
       const btnDot = makeEl(
         "button",
@@ -2679,14 +2742,15 @@
           color: "#f8fafc",
           border: "0",
           "border-radius": "4px",
-          padding: "2px 6px",
+          padding: "2px 5px",
           "font-size": "9.5px",
           cursor: "pointer",
           "font-weight": "700",
         },
-        'Enviar "."'
+        '"."'
       );
       btnDot.type = "button";
+      btnDot.title = 'Enviar "." para a Conta ' + slotName;
       btnDot.addEventListener("click", () => {
         sendPokeSignal(slotName, "MANUAL_TILE_POKE", ".");
         try {
@@ -2732,6 +2796,7 @@
 
       tileBar.appendChild(urlInput);
       tileBar.appendChild(btnGo);
+      tileBar.appendChild(btnGoogle);
       tileBar.appendChild(btnDot);
       tileBar.appendChild(btnZoom);
       tile.appendChild(tileBar);
@@ -3185,7 +3250,7 @@
       if (!uiRefs || !uiRefs.host || !uiRefs.host.isConnected) {
         mountUi();
       }
-      if (!state.paused) {
+      if (!state.paused && isAiStudioHost) {
         harvestLiveDomThoughtsNow();
         pollQuadAndMeshSignals();
       }
@@ -3197,9 +3262,11 @@
     setTimeout(() => {
       mountUi();
       if (state.pairSecret && !state.paused) {
-        harvestLiveDomThoughtsNow();
-        uploadXrayNow();
-        syncNow(false);
+        if (isAiStudioHost) {
+          harvestLiveDomThoughtsNow();
+          uploadXrayNow();
+          syncNow(false);
+        }
         checkUserscriptUpdateAvailable();
       }
     }, 2000);

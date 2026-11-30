@@ -802,9 +802,30 @@ class OmniAgentDaemon:
         last_knock_wake = 0.0
         idle_ticks = 0
         reset_streak = 0
+        daemon_script_file = Path(__file__).resolve()
+        try:
+            boot_mtime = daemon_script_file.stat().st_mtime
+        except OSError:
+            boot_mtime = 0.0
+        last_mtime_check = time.time()
         try:
             while self.running:
                 now = time.time()
+                if boot_mtime > 0 and now - last_mtime_check >= 12.0:
+                    last_mtime_check = now
+                    try:
+                        cur_mtime = daemon_script_file.stat().st_mtime
+                        if cur_mtime > boot_mtime + 0.5:
+                            print(f"[OmniAgent] Detected updated daemon script on disk (mtime {cur_mtime:.0f} > {boot_mtime:.0f}); hot-reloading process...", flush=True)
+                            if local_server is not None:
+                                try:
+                                    local_server.shutdown()
+                                    local_server.server_close()
+                                except Exception:
+                                    pass
+                            os.execv(sys.executable, [sys.executable, "-B"] + sys.argv)
+                    except OSError:
+                        pass
                 if now - last_probe >= 1800.0:
                     hb_interval = self.probe_heartbeat_interval()
                     last_probe = now
@@ -1108,7 +1129,10 @@ def start_local_fs_server(
 
         def _send_cors_headers(self) -> None:
             origin = (self.headers.get("Origin") or "").strip()
-            allow_origin = origin if origin.startswith("https://aistudio.google.com") else "https://aistudio.google.com"
+            if origin.startswith("https://aistudio.google.com") or origin.startswith("https://www.google.com"):
+                allow_origin = origin
+            else:
+                allow_origin = "https://aistudio.google.com"
             self.send_header("Access-Control-Allow-Origin", allow_origin)
             self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
             self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Omni-Local-Key, X-Device-Hash, X-Agent-Key, X-Agent-Channel")

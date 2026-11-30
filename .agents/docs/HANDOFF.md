@@ -1,7 +1,7 @@
 # Session Handoff
-ts=1796075693|branch=-|head=-|dirty=0|host=ai-studio-cloud|fmt=1
+ts=1796077403|branch=-|head=-|dirty=0|host=ai-studio-cloud|fmt=1
 ROADMAP|BP_AISTUDIO_STRUCTURAL_PARITY_V2.md
-WAVE|W65.3
+WAVE|W65.4
 ARCHIVE|.agents/docs/archive/{PROJECT_HISTORY_ARCHIVE,EXTERNAL_AI_SYNC_ARCHIVE,BLUEPRINTS_DONE_LEDGER}.md + {completed_roadmaps_and_reports,blueprints_done}.tar.gz (!read_full; slice only on demand)
-summary|Shipped W65.3: Tampermonkey v1.4.0 auto-update (@updateURL + 1-tap local/GitHub updater), simultaneous Local Termux 127.0.0.1:47921 + Cloudflare DO dual-write, anti-sync-loop guard, append-only DOM timeline/tool/quota recorder, Build turn splitter, Flight Recorder BROWSER_CHAT_TAIL resume, 2x2 Scale
-next|User does 1-time Tampermonkey update to v1.4.0 (future updates automatic), tests Quad 2x2 + Local+Cloud sync, then proceeds to W66 / S25U v2.9.118 Floating Bug Recorder verification.
+summary|Shipped W65.4 Tampermonkey v1.4.1: Google Search (?igu=1) in all 4 Quad 2x2 screens (bypasses X-Frame-Options block), added @match google.com, and added Termux daemon hot-reload on disk update
+next|User updates Tampermonkey to v1.4.1 (1 tap or local/GitHub link), opens Quad 2x2 with Google Search loaded in all 4 tiles, then proceeds to W66
