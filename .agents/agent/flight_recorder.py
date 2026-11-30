@@ -2232,7 +2232,28 @@ def resume_session(
         except Exception:
             return ""
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+    def _probe_mesh_status() -> dict[str, Any]:
+        if not use_remote:
+            return {}
+        try:
+            auth = _try_resolve_remote_auth(url_arg, pair_secret_arg, admin_key_arg)
+            if not auth:
+                return {}
+            relay, secret, admin = auth
+            headers = proto.derive_agent_headers(secret, channel="termux", admin_key=admin)
+            st, resp = proto.http_json(
+                "GET",
+                f"{proto.validate_https_url(relay)}/v1/mesh/status?envelopes=0",
+                headers,
+                timeout=3,
+            )
+            if st < 400 and isinstance(resp, dict) and resp.get("ok"):
+                return resp
+        except Exception:
+            pass
+        return {}
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
         f_rec = pool.submit(
             recover_session,
             workspace=workspace,
@@ -2245,10 +2266,12 @@ def resume_session(
         )
         f_gh = pool.submit(_probe_github_dirty)
         f_env = pool.submit(_probe_env_alert)
+        f_mesh = pool.submit(_probe_mesh_status)
 
         rec = f_rec.result()
         gh_dirty = f_gh.result()
         env_alert = f_env.result()
+        mesh_st = f_mesh.result()
 
     handoff = _read_compact_handoff(workspace)
     extra_req = _read_pending_extra_requests(workspace)
@@ -2271,6 +2294,33 @@ def resume_session(
             )
     except Exception:
         pass
+
+    if isinstance(mesh_st, dict) and mesh_st.get("ok"):
+        m_slices = mesh_st.get("slices") or []
+        pending_subs = [s for s in m_slices if isinstance(s, dict) and s.get("kind") == "subagent" and s.get("status") == "pending"]
+        staged_subs = [s for s in m_slices if isinstance(s, dict) and s.get("kind") == "subagent" and s.get("status") == "staged"]
+        active_mesh_slices = [s for s in m_slices if isinstance(s, dict) and s.get("kind") == "slice" and s.get("status") in ("pending", "claimed", "staged")]
+        if pending_subs:
+            ps = pending_subs[0]
+            sub_line = f"SUBAGENT_JOB_PENDING|id={ps.get('sliceId')}|role={ps.get('role', 'subagent')}|act=run `omni_agent.py mesh subagent-work`"
+            if not any(ln.startswith("SUBAGENT_JOB_PENDING|") for ln in guard_piggyback):
+                guard_piggyback.append(sub_line)
+            if session_boot_line:
+                session_boot_line += f"|subagent=PENDING:{ps.get('sliceId')}"
+        elif staged_subs:
+            ss = staged_subs[-1]
+            done_line = f"SUBAGENT_DONE|id={ss.get('sliceId')}|act=run `omni_agent.py mesh subagent-apply`"
+            if not any(ln.startswith("SUBAGENT_DONE|") for ln in guard_piggyback):
+                guard_piggyback.append(done_line)
+            if session_boot_line:
+                session_boot_line += f"|subagent=DONE:{ss.get('sliceId')}"
+        if active_mesh_slices and mesh_st.get("mode") == "mesh":
+            wid = mesh_st.get("waveId") or "wave"
+            m_line = f"MESH_ACTIVE|wave={wid}|slices={len(active_mesh_slices)}|done={int(bool(mesh_st.get('waveDone')))}"
+            if not any(ln.startswith(("MESH_ACTIVE|", "MESH_SIGNAL|")) for ln in guard_piggyback):
+                guard_piggyback.append(m_line)
+            if session_boot_line:
+                session_boot_line += f"|mesh={wid}"
 
     cp = rec.get("checkpoint") or {}
     rb = rec.get("rollback") or {}

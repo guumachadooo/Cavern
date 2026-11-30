@@ -182,6 +182,7 @@
         ".agents/agent/local_capabilities.py",
         ".agents/agent/cavern_bug_hunter.py",
         ".agents/agent/chaos_user_simulator.py",
+        ".agents/agent/mesh_coordinator.py",
         ".agents/scripts/omni_agent.py",
         ".agents/bridge_profile.json"
       ],

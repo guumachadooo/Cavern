@@ -42,7 +42,23 @@ function makeMockDoNamespace(doEnv = {}) {
     get(id) {
       if (!instances.has(id)) {
         const backing = new Map();
+        let lockChain = Promise.resolve();
         const state = {
+          backing,
+          async blockConcurrencyWhile(fn) {
+            const prev = lockChain;
+            let release = () => {};
+            const gate = new Promise((r) => {
+              release = r;
+            });
+            lockChain = prev.then(() => gate);
+            await prev;
+            try {
+              return await fn();
+            } finally {
+              release();
+            }
+          },
           storage: {
             async get(k) {
               return backing.has(k) ? backing.get(k) : undefined;
@@ -668,6 +684,204 @@ test("Tampermonkey aistudio_cloud_mirror.user.js v4 WebCrypto, secret redaction,
   assert.ok(added > 0);
   assert.ok(vault.turn_live_1.includes("Final sanity check before unmount."));
 });
+
+test("W64 QAS Q3: /v1/mesh/* enforces 0 duplicate claims, 0 overlapping leases across 10 concurrent requests, 240s TTL reaper, E2E subagent overlay, and 0 plaintext bytes", async () => {
+  const kv = makeMockKv();
+  const doNs = makeMockDoNamespace();
+  const env = { RELAY_KV: kv, HUB_DO: doNs };
+  const hAgent = { "X-Device-Hash": DEV_HASH, "X-Agent-Key": AGENT_KEY };
+
+  const makeBox = (seed, secretMarker = "") => ({
+    v: 4,
+    gz: false,
+    nonce: sha256(`nonce:${seed}`).slice(0, 32),
+    ct: Buffer.from(`e2e_ciphertext_payload_${seed}`).toString("base64"),
+    tag: sha256(`tag:${seed}`),
+    ...(secretMarker ? { leakedPlaintextField: secretMarker } : {}),
+  });
+
+  // 0. Plaintext rejection gate (Kill K3)
+  const badInit = await req(env, "POST", "/v1/mesh/plan-init", hAgent, {
+    waveId: "W64_TEST",
+    baseSha256: "a".repeat(40),
+    slices: [{ sliceId: "W64.1", writes: ["Foo.cs"], envelope: { v: 3, plaintext: "FORBIDDEN_PLAINTEXT" } }],
+  });
+  assert.equal(badInit.status, 400);
+
+  // 1. Initialize wave with 3 slices:
+  //    - S1 writes Foo.cs (no deps)
+  //    - S2 also writes Foo.cs (overlaps S1! Cannot be claimed while S1 is claimed)
+  //    - S3 writes Bar.cs (disjoint! Can be claimed concurrently with S1)
+  const baseSha = "deadbeef".repeat(5);
+  const t0 = 1_700_000_000_000;
+  const initRes = await req(env, "POST", "/v1/mesh/plan-init", hAgent, {
+    waveId: "W64_CONCURRENT",
+    baseSha256: baseSha,
+    slices: [
+      { sliceId: "S1", role: "worker", deps: [], writes: ["Cavern/Foo.cs"], reads: [], envelope: makeBox("s1", "STRIP_ME_1") },
+      { sliceId: "S2", role: "worker", deps: [], writes: ["Cavern/Foo.cs"], reads: [], envelope: makeBox("s2", "STRIP_ME_2") },
+      { sliceId: "S3", role: "worker", deps: [], writes: ["Cavern/Bar.cs"], reads: [], envelope: makeBox("s3", "STRIP_ME_3") },
+    ],
+  });
+  assert.equal(initRes.status, 200);
+  assert.equal(initRes.json.sliceCount, 3);
+
+  // 2. Fire 10 concurrent /v1/mesh/claim requests!
+  //    Expected: exactly 2 claims succeed (S1 on Foo.cs and S3 on Bar.cs); S2 is blocked by Foo.cs lease overlap (409).
+  const claimPromises = Array.from({ length: 10 }, (_, idx) =>
+    req(env, "POST", "/v1/mesh/claim", hAgent, {
+      workerId: `account_${idx}`,
+      role: "worker",
+      nowMs: t0,
+      leaseTtlSec: 240,
+    })
+  );
+  const claimResults = await Promise.all(claimPromises);
+  const winners = claimResults.filter((r) => r.status === 200 && r.json.claimed === true);
+  const conflicts = claimResults.filter((r) => r.status === 409 && r.json.reason === "lease_conflict");
+  assert.equal(winners.length, 2, `Expected exactly 2 disjoint slices claimed, got ${winners.length}`);
+  assert.equal(conflicts.length, 8, `Expected remaining 8 concurrent claims to hit 409 lease_conflict, got ${conflicts.length}`);
+
+  const claimedSliceIds = winners.map((w) => w.json.slice.sliceId).sort();
+  assert.deepEqual(claimedSliceIds, ["S1", "S3"]);
+
+  // Verify explicit claim on S2 also returns 409 lease_conflict naming S1
+  const explicitOverlap = await req(env, "POST", "/v1/mesh/claim", hAgent, {
+    workerId: "account_overlap",
+    sliceId: "S2",
+    nowMs: t0 + 1000,
+  });
+  assert.equal(explicitOverlap.status, 409);
+  assert.equal(explicitOverlap.json.reason, "lease_conflict");
+  assert.equal(explicitOverlap.json.conflictSliceId, "S1");
+
+  // 3. Test 240s lease TTL reaper: advance clock by 241s without heartbeat on S3 -> S3 is reaped and re-claimed!
+  //    First renew S1 heartbeat at t0 + 120s so S1 stays active while S3 expires at t0 + 240s.
+  const s1Winner = winners.find((w) => w.json.slice.sliceId === "S1").json.slice;
+  const hbS1 = await req(env, "POST", "/v1/mesh/heartbeat", hAgent, {
+    sliceId: "S1",
+    leaseToken: s1Winner.leaseToken,
+    nowMs: t0 + 120_000,
+    leaseTtlSec: 240,
+  });
+  assert.equal(hbS1.status, 200);
+
+  const reapClaim = await req(env, "POST", "/v1/mesh/claim", hAgent, {
+    workerId: "account_reaper",
+    role: "worker",
+    nowMs: t0 + 245_000,
+  });
+  assert.equal(reapClaim.status, 200);
+  assert.equal(reapClaim.json.claimed, true);
+  assert.equal(reapClaim.json.slice.sliceId, "S3");
+  assert.equal(reapClaim.json.slice.reapCount, 1);
+
+  // 4. Stale baseSha256 rejection (409) when staging S1, then valid stage releases Foo.cs lease so S2 can be claimed!
+  const staleStage = await req(env, "POST", "/v1/mesh/stage", hAgent, {
+    sliceId: "S1",
+    workerId: s1Winner.claimedBy,
+    leaseToken: s1Winner.leaseToken,
+    baseSha256: "bad00000".repeat(5),
+    verdictLines: 4,
+    envelope: makeBox("s1_result"),
+  });
+  assert.equal(staleStage.status, 409);
+  assert.equal(staleStage.json.reason, "base_sha_mismatch");
+
+  const validStageS1 = await req(env, "POST", "/v1/mesh/stage", hAgent, {
+    sliceId: "S1",
+    workerId: s1Winner.claimedBy,
+    leaseToken: s1Winner.leaseToken,
+    baseSha256: baseSha,
+    verdictLines: 5,
+    envelope: makeBox("s1_result", "STRIP_STAGE_PLAINTEXT"),
+  });
+  assert.equal(validStageS1.status, 200);
+  assert.equal(validStageS1.json.status, "staged");
+
+  // Now Foo.cs lease is released -> S2 can be claimed!
+  const claimS2 = await req(env, "POST", "/v1/mesh/claim", hAgent, {
+    workerId: "account_b",
+    nowMs: t0 + 246_000,
+  });
+  assert.equal(claimS2.status, 200);
+  assert.equal(claimS2.json.claimed, true);
+  assert.equal(claimS2.json.slice.sliceId, "S2");
+
+  // 5. Mode 1 On-Demand Cold-Context Subagent spawn -> claim -> complete w/ E2E overlayBlobId & <=20L verdict
+  const spawnRes = await req(env, "POST", "/v1/mesh/subagent-spawn", hAgent, {
+    jobId: "sub_destroyer_1",
+    role: "destroyer",
+    baseSha256: baseSha,
+    writes: [],
+    reads: ["Cavern/Foo.cs"],
+    overlayBlobId: "blob_overlay_123",
+    envelope: makeBox("sub_prompt_overlay", "SECRET_PROMPT_TEXT"),
+  });
+  assert.equal(spawnRes.status, 200);
+  assert.equal(spawnRes.json.jobId, "sub_destroyer_1");
+
+  const claimSub = await req(env, "POST", "/v1/mesh/claim", hAgent, {
+    workerId: "account_secondary",
+    kind: "subagent",
+    role: "destroyer",
+    nowMs: t0 + 247_000,
+  });
+  assert.equal(claimSub.status, 200);
+  assert.equal(claimSub.json.claimed, true);
+  assert.equal(claimSub.json.slice.sliceId, "sub_destroyer_1");
+  assert.equal(claimSub.json.slice.overlayBlobId, "blob_overlay_123");
+
+  const completeSub = await req(env, "POST", "/v1/mesh/complete", hAgent, {
+    jobId: "sub_destroyer_1",
+    workerId: "account_secondary",
+    leaseToken: claimSub.json.slice.leaseToken,
+    baseSha256: baseSha,
+    verdictLines: 12,
+    envelope: makeBox("sub_verdict_12L", "SECRET_VERDICT_TEXT"),
+  });
+  assert.equal(completeSub.status, 200);
+  assert.equal(completeSub.json.status, "staged");
+
+  // 6. Verify 0 KV writes and 0 plaintext leaked into Durable Object SQLite storage
+  assert.equal(kv.putCount, 0);
+  const doInstance = doNs.get(doNs.idFromName("hub-primary"));
+  const serializedDoStorage = JSON.stringify([...doInstance.state.backing.entries()]);
+  assert.ok(!serializedDoStorage.includes("STRIP_ME_"));
+  assert.ok(!serializedDoStorage.includes("STRIP_STAGE_PLAINTEXT"));
+  assert.ok(!serializedDoStorage.includes("SECRET_PROMPT_TEXT"));
+  assert.ok(!serializedDoStorage.includes("SECRET_VERDICT_TEXT"));
+});
+
+test("W64 /v1/flight-recorder/save and /latest store E2E hook_state lane with 0 KV writes", async () => {
+  const kv = makeMockKv();
+  const env = { RELAY_KV: kv, HUB_DO: makeMockDoNamespace() };
+  const hAgent = { "X-Device-Hash": DEV_HASH, "X-Agent-Key": AGENT_KEY };
+
+  const box = {
+    v: 4,
+    gz: false,
+    nonce: "1234567890abcdef12345678",
+    ct: Buffer.from("encrypted_hook_state").toString("base64"),
+    tag: sha256("hook_tag"),
+  };
+  const saveRes = await req(env, "POST", "/v1/flight-recorder/save", hAgent, {
+    lane: "hook_state",
+    sessionId: "dfp_hook_state",
+    seq: 7,
+    envelope: box,
+  });
+  assert.equal(saveRes.status, 200);
+  assert.equal(saveRes.json.seq, 7);
+
+  const latestRes = await req(env, "GET", "/v1/flight-recorder/latest?lane=hook_state", hAgent);
+  assert.equal(latestRes.status, 200);
+  assert.equal(latestRes.json.ok, true);
+  assert.equal(latestRes.json.seq, 7);
+  assert.equal(latestRes.json.envelope.ct, box.ct);
+  assert.equal(kv.putCount, 0);
+});
+
 
 
 

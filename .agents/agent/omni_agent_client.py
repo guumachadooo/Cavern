@@ -1497,6 +1497,9 @@ def main() -> int:
     p_tr = sub.add_parser("transcript", help="W65 E2E AI Studio Tampermonkey transcript & X-Ray manager (xray|list|pull|tail|sync|delete|setup)")
     p_tr.add_argument("tr_args", nargs=argparse.REMAINDER, help="Arguments passed to antigravity_chat_sync.py")
 
+    p_mesh = sub.add_parser("mesh", help="W64 Cloudflare DO Multi-Account Subagent & Cooperative Mesh Engine (subagent-spawn|subagent-work|subagent-complete|subagent-apply|plan-init|claim|heartbeat|stage|integrate|status|wait|clear)")
+    p_mesh.add_argument("mesh_args", nargs=argparse.REMAINDER, help="Arguments passed to mesh_coordinator.py")
+
     p_hunt = sub.add_parser("hunt", help="Live Adversarial Bug-Hunter & Chaos Fuzzer against running Cavernize app (Q1-Q4 gates + --mode watch)")
     p_hunt.add_argument("--mode", choices=("quick", "standard", "deep", "watch"), default="standard")
     p_hunt.add_argument("--vectors", default="")
@@ -1576,6 +1579,18 @@ def main() -> int:
             tr_fwd += ["--admin-key", args.admin_key]
         tr_fwd += list(args.tr_args or [])
         return agcs.main(tr_fwd)
+
+    if args.action == "mesh":
+        import mesh_coordinator as mcoord
+        m_fwd: list[str] = []
+        if args.url:
+            m_fwd += ["--url", args.url]
+        if args.pair_secret:
+            m_fwd += ["--pair-secret", args.pair_secret]
+        if args.admin_key:
+            m_fwd += ["--admin-key", args.admin_key]
+        m_fwd += list(args.mesh_args or [])
+        return mcoord.main(m_fwd)
 
     if args.action in ("checkpoint", "resume", "pin"):
         import flight_recorder as fr

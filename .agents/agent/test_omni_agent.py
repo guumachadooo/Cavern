@@ -2039,9 +2039,292 @@ class OmniAgentProtocolTests(unittest.TestCase):
                     )
                 self.assertIn("DFP Guard Gate BLOCKED", str(ctx.exception))
 
+    def test_w64_mode1_subagent_e2e_overlay_and_mode2_cooperative_mesh(self) -> None:
+        from unittest import mock
+        import mesh_coordinator as mcoord
+
+        secret = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        relay = "https://relay.example.workers.dev"
+
+        # In-memory mock of Worker v7.0 /v1/mesh/* routes
+        mesh_state: dict[str, Any] = {
+            "waveId": "",
+            "mode": "mesh",
+            "baseSha256": "",
+            "waveDone": False,
+            "slices": [],
+        }
+        raw_http_payloads: list[str] = []
+
+        def _fake_http_json(
+            method: str,
+            url: str,
+            headers: dict[str, str] | None = None,
+            body: dict[str, Any] | None = None,
+            timeout: int = 15,
+        ) -> tuple[int, dict[str, Any]]:
+            if body is not None:
+                raw_http_payloads.append(json.dumps(body))
+            if method == "POST" and url.endswith("/v1/mesh/subagent-spawn"):
+                assert body is not None
+                job_id = str(body["jobId"])
+                rec = {
+                    "sliceId": job_id,
+                    "kind": "subagent",
+                    "role": body.get("role", "destroyer"),
+                    "baseSha256": body.get("baseSha256", ""),
+                    "writes": body.get("writes") or [],
+                    "reads": body.get("reads") or [],
+                    "deps": [],
+                    "locks": [],
+                    "overlayBlobId": body.get("overlayBlobId", ""),
+                    "status": "pending",
+                    "claimedBy": "",
+                    "leaseToken": "",
+                    "envelope": body["envelope"],
+                    "result": None,
+                }
+                mesh_state["mode"] = "subagent"
+                mesh_state["baseSha256"] = rec["baseSha256"]
+                mesh_state["slices"] = [s for s in mesh_state["slices"] if s["sliceId"] != job_id] + [rec]
+                return 200, {"ok": True, "jobId": job_id, "status": "pending"}
+
+            if method == "POST" and url.endswith("/v1/mesh/plan-init"):
+                assert body is not None
+                mesh_state["waveId"] = body["waveId"]
+                mesh_state["mode"] = "mesh"
+                mesh_state["baseSha256"] = body["baseSha256"]
+                mesh_state["waveDone"] = False
+                mesh_state["slices"] = [
+                    {
+                        "sliceId": s["sliceId"],
+                        "kind": "slice",
+                        "role": s.get("role", "worker"),
+                        "deps": s.get("deps") or [],
+                        "writes": s.get("writes") or [],
+                        "reads": s.get("reads") or [],
+                        "locks": s.get("locks") or [],
+                        "baseSha256": body["baseSha256"],
+                        "overlayBlobId": s.get("overlayBlobId", ""),
+                        "status": "pending",
+                        "claimedBy": "",
+                        "leaseToken": "",
+                        "envelope": s["envelope"],
+                        "result": None,
+                    }
+                    for s in body["slices"]
+                ]
+                return 200, {"ok": True, "waveId": mesh_state["waveId"], "sliceCount": len(mesh_state["slices"])}
+
+            if method == "POST" and url.endswith("/v1/mesh/claim"):
+                assert body is not None
+                kind_f = body.get("kind", "")
+                specific = body.get("sliceId") or body.get("jobId") or ""
+                active_writes = [w for s in mesh_state["slices"] if s["status"] == "claimed" for w in s["writes"]]
+                for s in mesh_state["slices"]:
+                    if specific and s["sliceId"] != specific:
+                        continue
+                    if s["status"] != "pending":
+                        continue
+                    if kind_f and s["kind"] != kind_f:
+                        continue
+                    if any(w in active_writes for w in s["writes"]):
+                        return 409, {"ok": False, "claimed": False, "reason": "lease_conflict"}
+                    s["status"] = "claimed"
+                    s["claimedBy"] = body.get("workerId", "worker")
+                    s["leaseToken"] = f"lt_{s['sliceId']}"
+                    return 200, {"ok": True, "claimed": True, "slice": s}
+                return 200, {"ok": True, "claimed": False, "slice": None}
+
+            if method == "POST" and (url.endswith("/v1/mesh/complete") or url.endswith("/v1/mesh/stage")):
+                assert body is not None
+                sid = body.get("sliceId") or body.get("jobId")
+                for s in mesh_state["slices"]:
+                    if s["sliceId"] == sid:
+                        if s["baseSha256"] and body.get("baseSha256") != s["baseSha256"]:
+                            return 409, {"ok": False, "reason": "base_sha_mismatch"}
+                        s["status"] = "staged"
+                        s["result"] = {
+                            "ok": body.get("ok", True),
+                            "workerId": body.get("workerId", ""),
+                            "baseSha256": body.get("baseSha256", ""),
+                            "verdictLines": body.get("verdictLines", 1),
+                            "overlayBlobId": body.get("overlayBlobId", ""),
+                            "envelope": body["envelope"],
+                        }
+                        mesh_state["waveDone"] = all(x["status"] in ("staged", "integrated") for x in mesh_state["slices"])
+                        return 200, {"ok": True, "sliceId": sid, "status": "staged", "waveDone": mesh_state["waveDone"]}
+                return 404, {"ok": False, "error": "not found"}
+
+            if method == "POST" and url.endswith("/v1/mesh/integrate"):
+                assert body is not None
+                if mesh_state["baseSha256"] and body.get("baseSha256") != mesh_state["baseSha256"]:
+                    return 409, {"ok": False, "reason": "base_sha_mismatch"}
+                req_ids = set(body.get("sliceIds") or [])
+                integrated = []
+                for s in mesh_state["slices"]:
+                    if s["status"] == "staged" and (not req_ids or s["sliceId"] in req_ids):
+                        s["status"] = "integrated"
+                        integrated.append(s["sliceId"])
+                if body.get("nextBaseSha256"):
+                    mesh_state["baseSha256"] = body["nextBaseSha256"]
+                mesh_state["waveDone"] = all(x["status"] in ("staged", "integrated") for x in mesh_state["slices"])
+                return 200, {"ok": True, "integratedIds": integrated, "waveDone": mesh_state["waveDone"]}
+
+            if method == "GET" and "/v1/mesh/status" in url:
+                pending_subs = sum(1 for s in mesh_state["slices"] if s["kind"] == "subagent" and s["status"] == "pending")
+                staged_subs = sum(1 for s in mesh_state["slices"] if s["kind"] == "subagent" and s["status"] == "staged")
+                return 200, {
+                    "ok": True,
+                    "waveId": mesh_state["waveId"],
+                    "mode": mesh_state["mode"],
+                    "baseSha256": mesh_state["baseSha256"],
+                    "waveDone": mesh_state["waveDone"],
+                    "pendingSubagents": pending_subs,
+                    "stagedSubagents": staged_subs,
+                    "slices": mesh_state["slices"],
+                }
+
+            return 200, {"ok": True}
+
+        with tempfile.TemporaryDirectory() as td_a, tempfile.TemporaryDirectory() as td_b, tempfile.TemporaryDirectory() as st_dir:
+            ws_a = Path(td_a)
+            ws_b = Path(td_b)
+            for ws in (ws_a, ws_b):
+                (ws / "Cavern").mkdir(parents=True)
+                (ws / ".agents" / ".flight_recorder").mkdir(parents=True)
+                (ws / "Cavern" / "Foo.cs").write_text("public class Foo { public int X = 1; }\n", encoding="utf-8")
+                (ws / "Cavern" / "Bar.cs").write_text("public class Bar { public int Y = 2; }\n", encoding="utf-8")
+                fr.save_local_baseline(ws / ".agents" / ".flight_recorder", ws)
+
+            # Account A edits Foo.cs locally BEFORE pushing to GitHub master
+            unpushed_code = "public class Foo { public int X = 42; // unpushed edit }\n"
+            (ws_a / "Cavern" / "Foo.cs").write_text(unpushed_code, encoding="utf-8")
+
+            env_patch = {
+                "DFP_AISTUDIO_STATE_DIR": st_dir,
+                "DFP_GUARD_STATUS_PATH": str(Path(st_dir) / "guard_status.json"),
+                "DFP_DISABLE_DO_HOOK_MIRROR": "1",
+            }
+            with mock.patch.dict("os.environ", env_patch, clear=False), mock.patch.object(
+                proto, "http_json", side_effect=_fake_http_json
+            ):
+                # 1. Mode 1 On-Demand Cold-Context Subagent: Account A spawns Destroyer job with E2E pre-push overlay
+                sp_res = mcoord.spawn_subagent(
+                    relay,
+                    secret,
+                    workspace=ws_a,
+                    role="destroyer",
+                    prompt="SECRET_DESTROYER_PROMPT: Audit Foo.cs unpushed change.",
+                    reads=["Cavern/Foo.cs"],
+                    job_id="sub_q3_1",
+                )
+                self.assertTrue(sp_res["ok"])
+                self.assertIn("Cavern/Foo.cs", sp_res["overlayFiles"])
+                self.assertIn("PAUSE_AND_SEND_DOT_IN_SECONDARY_ACCOUNT", sp_res["handoffLine"])
+
+                # 2. Account B claims pending subagent job & applies E2E pre-push diff overlay
+                wk_res = mcoord.work_pending_subagent(
+                    relay,
+                    secret,
+                    workspace=ws_b,
+                    worker_id="account_b",
+                )
+                self.assertTrue(wk_res["ok"] and wk_res["claimed"])
+                self.assertEqual(wk_res["jobId"], "sub_q3_1")
+                self.assertEqual((ws_b / "Cavern" / "Foo.cs").read_text(encoding="utf-8"), unpushed_code)
+
+                # 3. Account B posts a 25-line verdict -> clamped to <=20L, and readonly overlay is restored in Account B!
+                long_verdict = "\n".join(f"FINDING_{i}|Checked invariant {i}" for i in range(1, 26))
+                cp_res = mcoord.complete_subagent(
+                    relay,
+                    secret,
+                    workspace=ws_b,
+                    worker_id="account_b",
+                    verdict=long_verdict,
+                )
+                self.assertTrue(cp_res["ok"])
+                self.assertLessEqual(cp_res["verdictLines"], 20)
+                # Account B readonly workspace restored cleanly back to X = 1
+                self.assertIn("X = 1;", (ws_b / "Cavern" / "Foo.cs").read_text(encoding="utf-8"))
+
+                # 4. Account A ingests the <=20L verdict
+                ap_res = mcoord.apply_subagent_result(relay, secret, workspace=ws_a, job_id="sub_q3_1")
+                self.assertTrue(ap_res["ok"] and ap_res["subagentOk"])
+                self.assertEqual(ap_res["verdictLines"], 20)
+                self.assertIn("FINDING_1|", ap_res["verdict"])
+
+                # 5. Mode 2 Parallel SLICE_DAG Cooperative Mesh:
+                #    Reset Foo.cs in ws_a to clean baseline, init 2 disjoint slices (W64.A on Foo.cs, W64.B on Bar.cs)
+                (ws_a / "Cavern" / "Foo.cs").write_text("public class Foo { public int X = 1; }\n", encoding="utf-8")
+                pi_res = mcoord.init_mesh_plan(
+                    relay,
+                    secret,
+                    workspace=ws_a,
+                    wave_id="W64_MESH",
+                    slices_spec=[
+                        {
+                            "sliceId": "W64.A",
+                            "writes": ["Cavern/Foo.cs"],
+                            "description": "SECRET_SLICE_A_SPEC",
+                        },
+                        {
+                            "sliceId": "W64.B",
+                            "writes": ["Cavern/Bar.cs"],
+                            "description": "SECRET_SLICE_B_SPEC",
+                        },
+                    ],
+                )
+                self.assertTrue(pi_res["ok"])
+                self.assertEqual(pi_res["sliceCount"], 2)
+
+                # Worker B claims W64.A, edits Foo.cs, and stages E2E delta bundle
+                cl_a = mcoord.claim_mesh_slice(relay, secret, workspace=ws_b, worker_id="worker_b", slice_id="W64.A")
+                self.assertTrue(cl_a["ok"] and cl_a["claimed"])
+                (ws_b / "Cavern" / "Foo.cs").write_text("public class Foo { public int X = 999; }\n", encoding="utf-8")
+                st_a = mcoord.stage_mesh_slice(
+                    relay,
+                    secret,
+                    workspace=ws_b,
+                    worker_id="worker_b",
+                    verdict="W64.A|PASS",
+                )
+                self.assertTrue(st_a["ok"])
+                self.assertIn("Cavern/Foo.cs", st_a["stagedFiles"])
+
+                # Single-Integrator Account A integrates staged W64.A into ws_a
+                int_res = mcoord.integrate_mesh_wave(relay, secret, workspace=ws_a)
+                self.assertTrue(int_res["ok"])
+                self.assertEqual(int_res["integratedSlices"], ["W64.A"])
+                self.assertIn("X = 999;", (ws_a / "Cavern" / "Foo.cs").read_text(encoding="utf-8"))
+
+                # 6. Kill K4 bounded waiter test: halts after max_idle_ticks <= 4 when W64.B remains unclaimed
+                wait_res = mcoord.wait_for_mesh(
+                    relay,
+                    secret,
+                    max_wait_sec=500.0,  # clamped to <=105s
+                    poll_interval_sec=0.05,
+                    max_idle_ticks=10,  # clamped to <=4
+                    sleep_fn=lambda _s: None,
+                )
+                self.assertTrue(wait_res["ok"])
+                self.assertFalse(wait_res["completed"])
+                self.assertTrue(wait_res["haltedByKillK4"])
+                self.assertEqual(wait_res["idleTicks"], 4)
+                self.assertLessEqual(wait_res["maxWaitSec"], 105.0)
+
+                # 7. Kill K3 zero-plaintext check across all wire payloads sent to Cloudflare DO
+                all_wire = "\n".join(raw_http_payloads)
+                self.assertNotIn("SECRET_DESTROYER_PROMPT", all_wire)
+                self.assertNotIn("unpushed edit", all_wire)
+                self.assertNotIn("FINDING_1|", all_wire)
+                self.assertNotIn("SECRET_SLICE_A_SPEC", all_wire)
+                self.assertNotIn("X = 999;", all_wire)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
 
 
 
