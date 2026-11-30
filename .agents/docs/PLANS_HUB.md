@@ -50,13 +50,13 @@
 
 ## 4. Live Machine-Synced Inventory
 <!-- HUB:AUTO_START -->
-HUB_STATS|blueprints=15 (done=5, partial=7, active=1, deferred=2, superseded=0)|archived_done=12|min_score=100/100|open_conflicts=0|monoliths_gt2000=0
+HUB_STATS|blueprints=15 (done=5, partial=7, active=1, deferred=1, superseded=1)|archived_done=12|min_score=100/100|open_conflicts=0|monoliths_gt2000=0
 
 | Blueprint ID | Status | Score | Tier | H2+ Stubs | Hygiene / Lineage Note |
 | :--- | :---: | :---: | :---: | :---: | :--- |
 | `BP_AISTUDIO_ANTIGRAVITY_COMPAT_LAYER` | `DONE` | `100/100` | `T3` | `1` | - |
-| `BP_AISTUDIO_STRUCTURAL_PARITY_V2` | `DRAFT` | `100/100` | `T3` | `2` | - |
-| `BP_CLOUDFLARE_MULTI_AGENT_MESH` | `DEFERRED` | `100/100` | `T3` | `2` | Deferred to SAVED_IDEAS future backlog per user; prioritize CavernizeAndroid app work first |
+| `BP_AISTUDIO_STRUCTURAL_PARITY_V2` | `DRAFT` | `100/100` | `T3` | `2` | Supersedes DEFERRED `BP_CLOUDFLARE_MULTI_AGENT_MESH` into W64 Multi-Account Subagent+Mesh (0 Antigravity dep)  |
+| `BP_CLOUDFLARE_MULTI_AGENT_MESH` | `SUPERSEDED` | `100/100` | `T3` | `2` | superseded_by=BP_AISTUDIO_STRUCTURAL_PARITY_V2 ; Subsumed into unified BP_AISTUDIO_STRUCTURAL_PARITY_V2 W64 Multi-Account Subagent+Mesh Engine (0 Antigravity d |
 | `BP_ECOSYSTEM_COHERENCE_AND_SELF_GOVERNANCE` | `PARTIAL` | `100/100` | `T3` | `3` | ALL H1 Track A slices (`W56.1->W56.5`, `DFP v2.24.0`) DONE & verified: Zero-Accumulation Token-Tax & Side-Effe |
 | `BP_FLOATING_DIAGNOSTIC_FLIGHT_RECORDER` | `PARTIAL` | `100/100` | `T3` | `2` | W64.1-W64.5 implemented + W64.5b S25U v2.9.117 ApplicationSubPanel ViewRootImpl detach crash fixed; pending po |
 | `BP_FULL_APP_SOTA_AUDIT` | `PARTIAL` | `100/100` | `T3` | `2` | W1-W3 DONE (T6); W4 monolith backlog updated to 5 files >2000L (added AndroidAudioOutput.cs 2157L); W5 speaker |
