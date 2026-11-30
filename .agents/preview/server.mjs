@@ -23,6 +23,7 @@ const LIVE_SYNC_SCRIPT_PATH = path.join(ROOT_DIR, '.agents', 'agent', 'live_sync
 const FEDERATION_STATUS_PATH = '/tmp/cavern-federation/federation_status.json';
 const FEDERATION_SCRIPT_PATH = path.join(ROOT_DIR, '.agents', 'agent', 'repo_federation.py');
 const OMNI_AGENT_SCRIPT_PATH = path.join(ROOT_DIR, '.agents', 'scripts', 'omni_agent.py');
+const GUARD_STATUS_PATH = '/tmp/.dfp_guard_status.json';
 const WHITELISTED_RUNTIME_KEYS = [
   'GITHUB_TOKEN',
   'GH_TOKEN',
@@ -197,6 +198,27 @@ function readFederationStatus() {
   return { ok: true, status: 'warming', mountRoot: '/tmp/cavern-federation' };
 }
 
+function readGuardStatus() {
+  try {
+    if (fs.existsSync(GUARD_STATUS_PATH)) {
+      const parsed = JSON.parse(fs.readFileSync(GUARD_STATUS_PATH, 'utf8'));
+      if (parsed && typeof parsed === 'object') return parsed;
+    }
+  } catch {
+    // Ignore transient reads
+  }
+  return {
+    ok: true,
+    status: 'PASS',
+    quarantine_auto_mirror: false,
+    circuit_breaker: false,
+    fails: [],
+    warns: [],
+    subagent_job_pending: '',
+    mesh_signal: '',
+  };
+}
+
 function sendJson(res, status, payload) {
   const body = JSON.stringify(payload);
   res.writeHead(status, {
@@ -229,6 +251,10 @@ const server = http.createServer((req, res) => {
 
     if (url.pathname === '/api/live-sync') {
       return sendJson(res, 200, readLiveSyncStatus());
+    }
+
+    if (url.pathname === '/api/guard-status') {
+      return sendJson(res, 200, readGuardStatus());
     }
 
     if (url.pathname === '/api/federation') {

@@ -3,9 +3,9 @@
 > STYLE|symbolic-EN
 
 ## 0. Meta & Lineage
-BP_META|id=BP_AISTUDIO_STRUCTURAL_PARITY_V2|format=full|domain_vec=ai-ml:1.00,infra-ops:0.85,software:1.00,ux-product:1.00|door=1-way|tier=T3|status=PARTIAL|h1_wave=W63
+BP_META|id=BP_AISTUDIO_STRUCTURAL_PARITY_V2|format=full|domain_vec=ai-ml:1.00,infra-ops:0.85,software:1.00,ux-product:1.00|door=1-way|tier=T3|status=PARTIAL|h1_wave=W64
 PARENT_ADR|BP_AISTUDIO_ANTIGRAVITY_COMPAT_LAYER|BP_CLOUDFLARE_MULTI_AGENT_MESH|BP_HORIZONTAL_FINE_GRAIN_ORCHESTRATION|BP_ECOSYSTEM_COHERENCE_AND_SELF_GOVERNANCE
-HYGIENE_NOTE|W65 Tampermonkey E2E chat mirror, Worker v6.3 /v1/transcript/* DO routes (live deployed), Spike S3 live S25U schema verification, & Antigravity SQLite sync shipped; awaiting user Spike S2 browser X-Ray + W63/W64
+HYGIENE_NOTE|W65 (Tampermonkey E2E chat mirror + Worker v6.3 /v1/transcript/* DO + Spike S3 live S25U SQLite sync) & W63.1–W63.4 (DFP v2.27.0 local 1.5s FS-guard daemon, secret quarantine, GitHub-HEAD SHA diff, DO hook-state mirror, :3000 Guard Gate banner, non-bypassable ship gate, & map/read/exec CLI tools) DONE; next wave W64 Multi-Account Subagent & Cooperative Mesh Engine + live Spike S2 browser X-Ray verification
 
 ## 1. Value & Non-Goals
 VALUE|Deliver automatic, non-bypassable Antigravity parity on `ai-studio-cloud` w/o requiring Antigravity online: (W63) local `<=1.5s` 0-token FS-guard daemon anchored on GitHub HEAD SHAs + Cloudflare-mirrored hook state + CLI alert piggyback + hard `ship` gate; (W64) Cloudflare DO Multi-Account Subagents (clean pause + `"."` + E2E pre-push diff overlay) & parallel `SLICE_DAG|` Mesh; (W65) 0-token Tampermonkey chat/Thinking capture -> E2E Cloudflare DO -> native Antigravity chat-list sync (`[AI Studio]`).

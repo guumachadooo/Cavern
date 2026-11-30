@@ -2164,6 +2164,12 @@ def render_resume_packet(data: dict[str, Any], *, compact: bool = False) -> str:
     if data.get("envAlert"):
         lines.append(f"ENV_ALERT|{_clip_line(data['envAlert'], 160)}")
 
+    for gl in list(data.get("guardPiggyback") or [])[:3]:
+        lines.append(_clip_line(gl, 180))
+
+    if data.get("sessionBootLine"):
+        lines.append(_clip_line(data["sessionBootLine"], 180))
+
     lines.append(f"ACTION|{data.get('action') or 'READY_TO_RESUME'}")
     return "\n".join(lines[:35])
 
@@ -2195,6 +2201,20 @@ def resume_session(
             if not tok:
                 return {}
             diff = ghdirect.diff_workspace_against_github(workspace, token=tok, sync_deletes=True)
+            if isinstance(diff.get("ghBlobs"), dict) and diff["ghBlobs"]:
+                try:
+                    dfp_scripts = workspace / ".agents" / "plugins" / "dynamic-fractal-planner" / "scripts"
+                    if str(dfp_scripts) not in sys.path:
+                        sys.path.insert(0, str(dfp_scripts))
+                    import aistudio_guard_core  # noqa: E402
+
+                    aistudio_guard_core.save_github_head_blobs_cache(
+                        workspace,
+                        {k: v[0] if isinstance(v, (list, tuple)) else str(v) for k, v in diff["ghBlobs"].items()},
+                        head_sha=str(diff.get("headSha") or ""),
+                    )
+                except Exception:
+                    pass
             return {
                 "changed": diff.get("changed") or [],
                 "deleted": diff.get("deleted") or [],
@@ -2232,6 +2252,25 @@ def resume_session(
 
     handoff = _read_compact_handoff(workspace)
     extra_req = _read_pending_extra_requests(workspace)
+
+    guard_piggyback: list[str] = []
+    session_boot_line = ""
+    try:
+        dfp_scripts = workspace / ".agents" / "plugins" / "dynamic-fractal-planner" / "scripts"
+        if dfp_scripts.is_dir():
+            if str(dfp_scripts) not in sys.path:
+                sys.path.insert(0, str(dfp_scripts))
+            import aistudio_guard_core  # noqa: E402
+
+            ai_state = aistudio_guard_core.load_aistudio_state(workspace)
+            guard_st = aistudio_guard_core.read_guard_status()
+            guard_piggyback = aistudio_guard_core.format_cli_piggyback_lines(workspace, max_lines=3)
+            session_boot_line = (
+                f"SESSION_BOOT|guard={guard_st.get('status', 'PASS')}|turn={ai_state.get('turn_count', 0)}"
+                f"|edits={ai_state.get('edit_count', 0)}|cb={int(bool(guard_st.get('circuit_breaker')))}"
+            )
+    except Exception:
+        pass
 
     cp = rec.get("checkpoint") or {}
     rb = rec.get("rollback") or {}
@@ -2334,6 +2373,8 @@ def resume_session(
         "handoff": handoff,
         "pendingExtraRequests": extra_req,
         "envAlert": env_alert,
+        "guardPiggyback": guard_piggyback,
+        "sessionBootLine": session_boot_line,
         "errors": rec.get("errors") or {},
         "action": action,
         "elapsedSec": round(time.monotonic() - t0, 3),

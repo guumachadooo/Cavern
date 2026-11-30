@@ -37,11 +37,14 @@ from typing import Any
 
 AGENT_DIR = Path(__file__).resolve().parent
 REPO_ROOT = AGENT_DIR.parent.parent
-if str(AGENT_DIR) not in sys.path:
-    sys.path.insert(0, str(AGENT_DIR))
+DFP_SCRIPTS_DIR = REPO_ROOT / ".agents" / "plugins" / "dynamic-fractal-planner" / "scripts"
+for _p in (str(AGENT_DIR), str(DFP_SCRIPTS_DIR)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
-import flight_recorder as fr
-import omni_protocol as proto
+import aistudio_guard_core  # noqa: E402
+import flight_recorder as fr  # noqa: E402
+import omni_protocol as proto  # noqa: E402
 
 DEFAULT_POLL_SEC = 1.5
 DEFAULT_DEBOUNCE_SEC = 1.5
@@ -234,10 +237,14 @@ class LiveSyncWatcher:
             tok = lcap.get_secret("GITHUB_TOKEN", aliases=("GH_TOKEN",))
             if not tok:
                 return None
-            _, tree = ghdirect.fetch_remote_tree("guumachadooo/Cavern", "master", tok)
+            head_sha, tree = ghdirect.fetch_remote_tree("guumachadooo/Cavern", "master", tok)
             if isinstance(tree, dict) and tree:
                 self._gh_tree_cache = tree
                 self._gh_tree_fetched_at = now
+                try:
+                    aistudio_guard_core.save_github_head_blobs_cache(self.workspace, tree, head_sha=str(head_sha or ""))
+                except Exception:
+                    pass
                 return tree
         except Exception:
             pass
@@ -409,6 +416,33 @@ class LiveSyncWatcher:
             self.write_status(running=self.running, note=f"hydration_filtered:{filtered_cnt}")
             return {"ok": True, "synced": False, "reason": "hydration_filtered", "filtered": filtered_cnt, "changed": [], "deleted": []}
 
+        # W63.2 Real-Time Guard Evaluation & Secret Quarantine BEFORE any remote auto_mirror push
+        guard_res = aistudio_guard_core.evaluate_file_guards(
+            self.workspace,
+            changed,
+            deleted_files=deleted,
+            update_state=True,
+            sync_do=self.use_remote,
+        )
+        if guard_res.get("quarantine_auto_mirror"):
+            self.last_result = {
+                "quarantined": True,
+                "secretMirrored": False,
+                "guardStatus": guard_res.get("status", "FAIL"),
+                "fails": list(guard_res.get("fails") or [])[:5],
+            }
+            self.write_status(running=self.running, note="quarantined_secret")
+            return {
+                "ok": False,
+                "synced": False,
+                "quarantined": True,
+                "secret_mirrored": False,
+                "reason": "secret_quarantined",
+                "changed": changed,
+                "deleted": deleted,
+                "guard": guard_res,
+            }
+
         # Fresh-container safety guard: NEVER overwrite an active remote checkpoint with un-restored rollback edits!
         protected, protect_reason = self._is_remote_rollback_protected()
         if protected:
@@ -464,6 +498,8 @@ class LiveSyncWatcher:
             "writtenOnPhone": len(lm.get("written") or []),
             "alreadySyncedOnPhone": int(lm.get("alreadySynced") or 0),
             "skippedConflicts": self.skipped_conflicts,
+            "guardStatus": guard_res.get("status", "PASS"),
+            "secretMirrored": False,
             "termuxError": str(t2.get("error") or "")[:200],
             "cloudError": str((tiers.get("cloud") or {}).get("error") or "")[:200],
         }
@@ -471,8 +507,10 @@ class LiveSyncWatcher:
         return {
             "ok": True,
             "synced": True,
+            "secret_mirrored": False,
             "changed": changed,
             "deleted": deleted,
+            "guard": guard_res,
             "result": self.last_result,
         }
 

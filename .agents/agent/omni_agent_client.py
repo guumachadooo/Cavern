@@ -426,6 +426,8 @@ def _push_workspace_impl(
                 sync_deletes=bool(args.sync_deletes),
                 precomputed_diff=precomputed_diff,
                 progress_cb=progress_cb,
+                enforce_guard=not bool(getattr(args, "force_bypass_reason", "")),
+                force_bypass_reason=str(getattr(args, "force_bypass_reason", "") or ""),
             )
             # Refresh local Flight Recorder / live-sync watcher baseline immediately so pushed files aren't re-mirrored.
             try:
@@ -1056,6 +1058,59 @@ def cmd_ship(args: argparse.Namespace) -> int:
     touched = changed + deleted
     _progress(f"diff ready ({len(changed)} modified/added, {len(deleted)} deleted) in {timings_ms['diffAndBudget']}ms")
 
+    force_bypass_reason = str(getattr(args, "force_bypass_reason", "") or "").strip()
+    if args.no_verify and not force_bypass_reason:
+        print(
+            json.dumps(
+                {
+                    "ok": False,
+                    "stage": "guard_gate",
+                    "error": "Cannot pass --no-verify without an auditable --force-bypass-reason \"<why>\".",
+                },
+                indent=2,
+            ),
+            flush=True,
+        )
+        return 2
+
+    # Stage 2a: Real-time AI Studio File Guard & Secret Quarantine check (<50ms)
+    if not force_bypass_reason:
+        try:
+            dfp_scripts = ws / ".agents" / "plugins" / "dynamic-fractal-planner" / "scripts"
+            if not dfp_scripts.is_dir():
+                dfp_scripts = REPO_ROOT / ".agents" / "plugins" / "dynamic-fractal-planner" / "scripts"
+            if dfp_scripts.is_dir():
+                if str(dfp_scripts) not in sys.path:
+                    sys.path.insert(0, str(dfp_scripts))
+                import aistudio_guard_core  # noqa: E402
+
+                guard_res = aistudio_guard_core.evaluate_file_guards(
+                    ws,
+                    changed,
+                    deleted_files=deleted,
+                    update_state=True,
+                    sync_do=False,
+                )
+                if not guard_res.get("ok") or guard_res.get("quarantine_auto_mirror"):
+                    _progress(f"DFP Guard Gate BLOCKED ship ({guard_res.get('status', 'FAIL')})")
+                    print(
+                        json.dumps(
+                            {
+                                "ok": False,
+                                "stage": "guard_gate",
+                                "status": guard_res.get("status", "FAIL"),
+                                "quarantine_auto_mirror": bool(guard_res.get("quarantine_auto_mirror")),
+                                "fails": guard_res.get("fails") or [],
+                                "warns": guard_res.get("warns") or [],
+                            },
+                            indent=2,
+                        ),
+                        flush=True,
+                    )
+                    return 1
+        except Exception:
+            pass
+
     # Stage 2: Scoped verify_universal (--files <changed> takes ~0.5s non-plugin / ~6s plugin vs 43s for --all!)
     if not args.no_verify:
         t_v = time.monotonic()
@@ -1107,6 +1162,7 @@ def cmd_ship(args: argparse.Namespace) -> int:
         repo=args.repo,
         timeout=args.timeout,
         termux_timeout=termux_timeout,
+        force_bypass_reason=force_bypass_reason,
     )
     rc, push_res = _push_workspace_impl(push_ns, precomputed_diff=diff, progress_cb=_progress, emit_json=False)
     timings_ms["primaryPush"] = int((time.monotonic() - t_p1) * 1000)
@@ -1309,6 +1365,7 @@ def main() -> int:
     p_push.add_argument("--sync-deletes", action="store_true")
     p_push.add_argument("--files", nargs="*")
     p_push.add_argument("--delete", nargs="*")
+    p_push.add_argument("--force-bypass-reason", default="", help="Auditable escape hatch reason if bypassing DFP Guard Gate")
 
     p_pull = sub.add_parser("pull-workspace", help="1:1 exact mirror pull from GitHub (zero phone dep) or phone repo into AI Studio workspace")
     p_pull.add_argument("--workspace", default=str(REPO_ROOT))
@@ -1432,6 +1489,7 @@ def main() -> int:
     p_ship.add_argument("--no-sync-termux", action="store_true")
     p_ship.add_argument("--termux-timeout", type=int, default=18, help="Max seconds to wait for batched Termux pull (0=fire-and-forget async, default=18)")
     p_ship.add_argument("--no-close-fr", action="store_true")
+    p_ship.add_argument("--force-bypass-reason", default="", help="Auditable escape hatch reason required when using --no-verify or bypassing DFP Guard Gate")
 
     p_rep = sub.add_parser("repos", help="3-Repo Federation manager (status|hydrate|diff|push|sync-mirrors across Cavern, OmniAgent & Fractal)")
     p_rep.add_argument("fed_args", nargs=argparse.REMAINDER, help="Arguments passed to repo_federation.py")
@@ -1825,5 +1883,25 @@ def main() -> int:
     return 0 if res.get("ok") else 1
 
 
+def _emit_cli_piggyback_if_any() -> None:
+    """Append <=5L compact guard/circuit-breaker/subagent alerts to stderr on AI Studio CLI calls."""
+    try:
+        dfp_scripts = REPO_ROOT / ".agents" / "plugins" / "dynamic-fractal-planner" / "scripts"
+        if dfp_scripts.is_dir():
+            if str(dfp_scripts) not in sys.path:
+                sys.path.insert(0, str(dfp_scripts))
+            import aistudio_guard_core  # noqa: E402
+
+            lines = aistudio_guard_core.format_cli_piggyback_lines(REPO_ROOT, max_lines=5)
+            if lines:
+                print("\n".join(lines), file=sys.stderr, flush=True)
+    except Exception:
+        pass
+
+
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        _rc = main()
+    finally:
+        _emit_cli_piggyback_if_any()
+    raise SystemExit(_rc)

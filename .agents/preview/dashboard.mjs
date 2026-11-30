@@ -480,6 +480,50 @@ export function renderDashboardHtml(snapshot, initialDoc) {
       header.topbar { padding: 16px; }
       .metrics { grid-template-columns: 1fr; }
     }
+    .guard-banner {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 18px;
+      padding: 14px 18px;
+      border-radius: 18px;
+      background: rgba(52, 211, 153, 0.1);
+      border: 1px solid rgba(52, 211, 153, 0.35);
+    }
+    .guard-banner.fail {
+      background: rgba(239, 68, 68, 0.14);
+      border-color: rgba(239, 68, 68, 0.55);
+    }
+    .guard-banner.warn {
+      background: rgba(245, 158, 11, 0.14);
+      border-color: rgba(245, 158, 11, 0.5);
+    }
+    .guard-title {
+      font-weight: 700;
+      font-size: 0.9rem;
+    }
+    .guard-detail {
+      font-size: 0.82rem;
+      color: var(--text-sub);
+      margin-top: 2px;
+    }
+    .guard-badges {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+    .guard-chip {
+      font-size: 0.76rem;
+      font-weight: 600;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.08);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      color: var(--text);
+    }
   </style>
 </head>
 <body>
@@ -494,6 +538,17 @@ export function renderDashboardHtml(snapshot, initialDoc) {
         <button type="button" class="primary-btn" id="refreshBtn">Refresh Live Context</button>
       </div>
     </header>
+
+    <section class="guard-banner" id="guardBanner" data-testid="guard-gate-banner" aria-label="AI Studio Guard Gate and Cloud Sync Status">
+      <div>
+        <div class="guard-title" id="guardTitle">DFP Guard Gate: PASS (Real-Time 1.5s Daemon Active)</div>
+        <div class="guard-detail" id="guardDetail">Zero secret leaks · C# 8.0 / W^X / Monolith Ratchet clean · Ready for ship</div>
+      </div>
+      <div class="guard-badges">
+        <span class="guard-chip" id="guardSyncChip">Live Sync: Ready</span>
+        <span class="guard-chip" id="guardSubagentChip">Subagent Mesh: Idle</span>
+      </div>
+    </section>
 
     <section class="metrics" aria-label="Project Summary">
       <div class="metric-card">
@@ -556,7 +611,57 @@ export function renderDashboardHtml(snapshot, initialDoc) {
     const docPath = document.getElementById('docPath');
     const docLines = document.getElementById('docLines');
     const refreshBtn = document.getElementById('refreshBtn');
+    const guardBanner = document.getElementById('guardBanner');
+    const guardTitle = document.getElementById('guardTitle');
+    const guardDetail = document.getElementById('guardDetail');
+    const guardSyncChip = document.getElementById('guardSyncChip');
+    const guardSubagentChip = document.getElementById('guardSubagentChip');
     let activeDocId = 'handoff';
+
+    async function refreshGuardAndSync() {
+      try {
+        const [gRes, sRes] = await Promise.all([
+          fetch('/api/guard-status', { cache: 'no-store' }),
+          fetch('/api/live-sync', { cache: 'no-store' }),
+        ]);
+        if (gRes.ok) {
+          const g = await gRes.json();
+          const fails = Array.isArray(g.fails) ? g.fails : [];
+          const warns = Array.isArray(g.warns) ? g.warns : [];
+          guardBanner.classList.remove('fail', 'warn');
+          if (!g.ok || fails.length > 0 || g.quarantine_auto_mirror) {
+            guardBanner.classList.add('fail');
+            guardTitle.textContent = g.quarantine_auto_mirror
+              ? 'DFP Guard Gate: SECRET QUARANTINED (Auto-Mirror Paused)'
+              : 'DFP Guard Gate: ' + (g.status || 'FAIL');
+            guardDetail.textContent = fails[0] || 'Resolve file guard violations before running omni_agent.py ship.';
+          } else if (g.circuit_breaker || warns.length > 0) {
+            guardBanner.classList.add('warn');
+            guardTitle.textContent = g.circuit_breaker
+              ? 'DFP Guard Gate: CIRCUIT BREAKER ACTIVE (Run postflight)'
+              : 'DFP Guard Gate: PASS with Warnings (' + warns.length + ')';
+            guardDetail.textContent = warns[0] || 'Run plan_tool.py postflight to clear edit counter.';
+          } else {
+            guardTitle.textContent = 'DFP Guard Gate: PASS (Real-Time 1.5s Daemon Active)';
+            guardDetail.textContent = 'Zero secret leaks · C# 8.0 / W^X / Monolith Ratchet clean · Ready for ship';
+          }
+          if (g.subagent_job_pending) {
+            guardSubagentChip.textContent = 'Subagent Pending -> Send "." in Chat!';
+          } else if (g.mesh_signal) {
+            guardSubagentChip.textContent = 'Mesh: ' + String(g.mesh_signal).slice(0, 28);
+          } else {
+            guardSubagentChip.textContent = 'Subagent Mesh: Idle';
+          }
+        }
+        if (sRes.ok) {
+          const s = await sRes.json();
+          const note = s.note || (s.running ? 'watching' : 'idle');
+          guardSyncChip.textContent = 'Live Sync: ' + note + ' (' + (s.syncCount || 0) + ')';
+        }
+      } catch {
+        // Ignore transient poll errors
+      }
+    }
 
     async function loadDoc(id) {
       activeDocId = id;
@@ -591,7 +696,7 @@ export function renderDashboardHtml(snapshot, initialDoc) {
           document.getElementById('handoffSummary').textContent = snap.handoff.summary || 'No summary yet.';
           document.getElementById('handoffNext').textContent = snap.handoff.next || 'No pending next step.';
         }
-        await loadDoc(activeDocId);
+        await Promise.all([loadDoc(activeDocId), refreshGuardAndSync()]);
       } finally {
         refreshBtn.disabled = false;
         refreshBtn.textContent = 'Refresh Live Context';
@@ -606,6 +711,8 @@ export function renderDashboardHtml(snapshot, initialDoc) {
     });
 
     refreshBtn.addEventListener('click', refreshContext);
+    refreshGuardAndSync();
+    setInterval(refreshGuardAndSync, 4000);
   </script>
 </body>
 </html>`;

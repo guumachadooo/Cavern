@@ -105,4 +105,6 @@ test('loadWorkspaceSnapshot and renderDashboardHtml work on live repository', ()
   const html = renderDashboardHtml(snap, doc);
   assert.ok(html.includes('Cavernize Android — Workspace Preview'));
   assert.ok(html.includes('Dev Server Ready'));
+  assert.ok(html.includes('data-testid="guard-gate-banner"'));
+  assert.ok(html.includes('/api/guard-status'));
 });

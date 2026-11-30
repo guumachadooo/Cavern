@@ -1972,6 +1972,73 @@ class OmniAgentProtocolTests(unittest.TestCase):
             self.assertIn(b"Analisando protobuf f20.f3", steps[1][2])
             self.assertIn(b"Pronto com E2E v4!", steps[1][2])
 
+    def test_w63_daemon_secret_quarantine_and_non_bypassable_ship_gate(self) -> None:
+        from unittest import mock
+        import github_direct as ghdirect
+        import live_sync_watcher as lsw
+
+        with tempfile.TemporaryDirectory() as td, tempfile.TemporaryDirectory() as state_td:
+            ws = Path(td)
+            (ws / ".agents").mkdir(parents=True)
+            (ws / "Cavern").mkdir(parents=True)
+            profile = {
+                "schema_version": 5,
+                "planner_mode": "lean",
+                "diff_rules": [
+                    {
+                        "path_regex": r"^Cavern/.*\.cs$",
+                        "forbid_regex": r"\bis\s+not\b",
+                        "severity": "fail",
+                        "message": "C# 8.0 violation: 'is not' forbidden.",
+                    }
+                ],
+            }
+            (ws / ".agents" / "planner_profile.json").write_text(json.dumps(profile), encoding="utf-8")
+            env_patch = {
+                "AI_STUDIO": "1",
+                "DFP_AISTUDIO_STATE_DIR": state_td,
+                "DFP_GUARD_STATUS_PATH": str(Path(state_td) / "guard_status.json"),
+            }
+            with mock.patch.dict("os.environ", env_patch, clear=False):
+                watcher = lsw.LiveSyncWatcher(
+                    workspace=ws,
+                    local_dir=Path(state_td) / "fr",
+                    debounce_sec=0.0,
+                    use_remote=False,
+                    apply_live_mirror=False,
+                    enable_github_head_filter=False,
+                    enable_remote_rollback_guard=False,
+                )
+                watcher.ensure_baseline()
+                tok = "ghp_" + ("Z" * 36)
+                (ws / "Cavern" / "Leak.cs").write_text(
+                    f"public class Leak {{ public string S = \"{tok}\"; public bool Bad(object o) => o is not null; }}\n",
+                    encoding="utf-8",
+                )
+                with mock.patch.object(fr, "save_checkpoint") as m_save:
+                    sync_res = watcher.sync_once(force_immediate=True)
+                self.assertTrue(sync_res.get("quarantined"))
+                self.assertFalse(sync_res.get("secret_mirrored", True))
+                self.assertEqual(sync_res.get("reason"), "secret_quarantined")
+                m_save.assert_not_called()
+
+                precomputed = {
+                    "headSha": "a" * 40,
+                    "baseTreeSha": "b" * 40,
+                    "ghBlobs": {},
+                    "changed": ["Cavern/Leak.cs"],
+                    "deleted": [],
+                }
+                with self.assertRaises(RuntimeError) as ctx:
+                    ghdirect.push_workspace_direct(
+                        ws,
+                        "feat: attempt leaky push",
+                        token="ghp_test",
+                        precomputed_diff=precomputed,
+                        enforce_guard=True,
+                    )
+                self.assertIn("DFP Guard Gate BLOCKED", str(ctx.exception))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
