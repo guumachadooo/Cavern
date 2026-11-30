@@ -563,9 +563,16 @@ test("Tampermonkey aistudio_cloud_mirror.user.js v4 WebCrypto, secret redaction,
   const tm = sandbox.__CAVERN_TM_EXPORTS__;
   assert.ok(tm, "Expected __CAVERN_TM_EXPORTS__");
 
-  // 1. Key derivation matches Worker / omni_protocol.py
+  // 1. Key derivation matches Worker / omni_protocol.py & public knockId verifier rejects wrong 64-hex keys
   assert.equal(await tm.computeDeviceHash(PAIR_SECRET), DEV_HASH);
   assert.equal(await tm.computeAgentKey(PAIR_SECRET), AGENT_KEY);
+  const testKnockId = await tm.computePublicKnockId(PAIR_SECRET);
+  const okVerify = await tm.verifyPairSecretMatchesPublicProfile(PAIR_SECRET, testKnockId);
+  assert.equal(okVerify.ok, true);
+  await assert.rejects(
+    () => tm.verifyPairSecretMatchesPublicProfile("f".repeat(64), testKnockId),
+    /Chave 64-hex incorreta/
+  );
 
   // 2. v4 Encrypt-then-MAC roundtrip + tamper rejection
   const payload = { role: "model", text: "Hello Cavern!", thinking: "Internal CoT" };

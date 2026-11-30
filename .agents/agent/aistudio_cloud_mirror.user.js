@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Cavernize AI Studio Cloud Mirror (E2E Zero-Token)
 // @namespace    https://github.com/guumachadooo/Cavern
-// @version      1.3.0
+// @version      1.3.1
 // @description  Zero-token E2E encrypted AI Studio chat & live Thinking recorder (collapse-immune) to Cloudflare DO + 1-click sanitized Spike S2 X-Ray
 // @author       Cavernize Ecosystem
 // @match        https://aistudio.google.com/*
@@ -19,8 +19,10 @@
 (function () {
   "use strict";
 
-  const SCRIPT_VERSION = "1.3.0";
+  const SCRIPT_VERSION = "1.3.1";
   const DEFAULT_RELAY_URL = "https://cavernize-diag-relay.gustavomponciano2.workers.dev";
+  // Non-secret double-hashed public knockId from .agents/bridge_profile.json (catches pasting wrong 64-hex keys!)
+  const EXPECTED_PUBLIC_KNOCK_ID = "b10baa8d4d41d4a3086c283be66e96c7e7e1006e004ddaf637dc31b301d0009c";
   const DEBOUNCE_MS = 2000;
   const LIVE_HARVEST_THROTTLE_MS = 150; // Capture streaming thoughts within 150ms before DOM collapse
   const LIVE_FLUSH_MAX_WAIT_MS = 3500; // Continuously back up active thoughts to DO every 3.5s
@@ -107,6 +109,24 @@
 
   async function computeDeviceHash(pairSecretHex) {
     return await sha256Hex(`wake-channel-v2:${normalizePairSecretHex(pairSecretHex)}`);
+  }
+
+  async function computePublicKnockId(pairSecretHex) {
+    const devHash = await computeDeviceHash(pairSecretHex);
+    return await sha256Hex(`knock-channel-v5:${devHash}`);
+  }
+
+  async function verifyPairSecretMatchesPublicProfile(pairSecretHex, expectedKnockId = EXPECTED_PUBLIC_KNOCK_ID) {
+    const clean = normalizePairSecretHex(pairSecretHex);
+    if (!expectedKnockId) return { ok: true, knockId: "" };
+    const actualKnockId = await computePublicKnockId(clean);
+    if (actualKnockId !== expectedKnockId.toLowerCase()) {
+      const preview = `${clean.slice(0, 4)}...${clean.slice(-4)}`;
+      throw new Error(
+        `Chave 64-hex incorreta (${preview} != CAVERN_BRIDGE_PAIR_SECRET; knockId ${actualKnockId.slice(0, 8)} != ${expectedKnockId.slice(0, 8)}). Cole o CAVERN_BRIDGE_PAIR_SECRET (0e40...8cac) do OmniAgent.`
+      );
+    }
+    return { ok: true, knockId: actualKnockId };
   }
 
   async function computeAgentKey(pairSecretHex) {
@@ -859,6 +879,8 @@
     SCRIPT_VERSION,
     normalizePairSecretHex,
     computeDeviceHash,
+    computePublicKnockId,
+    verifyPairSecretMatchesPublicProfile,
     computeAgentKey,
     encryptEnvelopeV4,
     decryptEnvelopeV4,
@@ -1000,6 +1022,13 @@
     tryAutoPairFromUrlHash();
     if (state.relayUrl && state.pairSecret) {
       state.status = state.paused ? "paused" : "synced";
+      verifyPairSecretMatchesPublicProfile(state.pairSecret).catch((err) => {
+        state.lastError = String(err && err.message ? err.message : err);
+        state.status = "error";
+        state.uiPanelOpen = true;
+        state.uiConfigOpen = true;
+        updateUi();
+      });
     } else {
       state.status = "unconfigured";
     }
@@ -1055,6 +1084,7 @@
   }
 
   async function buildAuthHeaders() {
+    await verifyPairSecretMatchesPublicProfile(state.pairSecret);
     return {
       Accept: "application/json",
       "X-Device-Hash": await computeDeviceHash(state.pairSecret),
@@ -1816,6 +1846,7 @@
         const u = uiRefs.inUrl.value.trim() || DEFAULT_RELAY_URL;
         let s = uiRefs.inSecret.value.trim();
         if (!s && state.pairSecret) s = state.pairSecret;
+        await verifyPairSecretMatchesPublicProfile(s);
         saveConfig(u, s, false);
         uiRefs.inSecret.value = "";
         state.uiConfigOpen = false;
@@ -1851,8 +1882,9 @@
     const vaultStats = getConvVaultStats(convId);
     const xrayLabel = state.xrayUploadedUtc ? "X-Ray OK" : "X-Ray pending";
     const recLabel = isLiveRec ? " · REC LIVE" : "";
+    const keyPreview = state.pairSecret ? `${state.pairSecret.slice(0, 4)}...${state.pairSecret.slice(-4)}` : "none";
     uiRefs.meta.textContent =
-      `Status: ${state.status}${recLabel} · ${xrayLabel}\n` +
+      `Status: ${state.status}${recLabel} · ${xrayLabel} (key: ${keyPreview})\n` +
       `Conv: ${convId}\n` +
       `Vault: ${vaultStats.liveTurns} turns · ${vaultStats.liveChars} thought chars\n` +
       `Mirrored: ${state.syncedTurns} turns · ${state.syncedThoughts} thoughts · ${state.netSamples.length} net`;
