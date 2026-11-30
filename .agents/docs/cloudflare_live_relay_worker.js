@@ -1085,11 +1085,19 @@ async function handleRealtimeRoutes(request, url, path, store, env) {
         const kind = String(item.kind || "turn").replace(/[^a-z0-9_-]/gi, "").toLowerCase().slice(0, 24) || "turn";
         const contentHash = String(item.contentHash || "").replace(/[^0-9a-f]/gi, "").toLowerCase().slice(0, 64);
         const tsMs = Number.isFinite(Number(item.tsMs)) && Number(item.tsMs) > 0 ? Math.floor(Number(item.tsMs)) : Date.now();
+        const thinkingChars = Number.isFinite(Number(item.thinkingChars))
+          ? Math.max(0, Math.min(200000, Math.floor(Number(item.thinkingChars))))
+          : 0;
+        const textChars = Number.isFinite(Number(item.textChars))
+          ? Math.max(0, Math.min(200000, Math.floor(Number(item.textChars))))
+          : 0;
         validated.push({
           eventId,
           kind,
           contentHash,
           tsMs,
+          thinkingChars,
+          textChars,
           replace: Boolean(item.replace),
           envelope: normalizeV4Envelope(item.envelope),
         });
@@ -1126,6 +1134,7 @@ async function handleRealtimeRoutes(request, url, path, store, env) {
       let accepted = 0;
       let updated = 0;
       let skippedDuplicates = 0;
+      let skippedDowngrades = 0;
       for (const item of validated) {
         const existingIdx = byId.get(item.eventId);
         if (existingIdx !== undefined) {
@@ -1135,6 +1144,11 @@ async function handleRealtimeRoutes(request, url, path, store, env) {
             continue;
           }
           if (item.replace) {
+            const prevThinkingChars = Math.max(0, Number(prev.thinkingChars) || 0);
+            if (prevThinkingChars > 0 && item.thinkingChars < prevThinkingChars) {
+              skippedDowngrades++;
+              continue;
+            }
             conv.lastSeq += 1;
             conv.events[existingIdx] = {
               seq: conv.lastSeq,
@@ -1142,6 +1156,8 @@ async function handleRealtimeRoutes(request, url, path, store, env) {
               kind: item.kind,
               contentHash: item.contentHash,
               tsMs: item.tsMs,
+              thinkingChars: Math.max(prevThinkingChars, item.thinkingChars),
+              textChars: item.textChars,
               receivedAtUtc: nowUtc,
               envelope: item.envelope,
             };
@@ -1159,6 +1175,8 @@ async function handleRealtimeRoutes(request, url, path, store, env) {
           kind: item.kind,
           contentHash: item.contentHash,
           tsMs: item.tsMs,
+          thinkingChars: item.thinkingChars,
+          textChars: item.textChars,
           receivedAtUtc: nowUtc,
           envelope: item.envelope,
         });
@@ -1195,6 +1213,7 @@ async function handleRealtimeRoutes(request, url, path, store, env) {
         accepted,
         updated,
         skippedDuplicates,
+        skippedDowngrades,
         lastSeq: conv.lastSeq,
         eventCount: conv.events.length,
         updatedAtUtc: nowUtc,

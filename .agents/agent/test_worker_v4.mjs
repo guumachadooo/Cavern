@@ -472,29 +472,42 @@ test("Worker v6.3 /v1/transcript/* enforces auth, strict v4 E2E (0 plaintext), D
   assert.equal(xGet.status, 200);
   assert.equal(xGet.json.xray.envelope.ct, "XRAY_CT_1");
 
-  // Append events with dedup and streaming replace
+  // Append events with dedup, streaming replace, and thinkingChars collapse-downgrade protection
   const a1 = await req(env, "POST", "/v1/transcript/append", h, {
     convId: "ais_demo1",
     metaEnvelope: validEnv("META_CT_1"),
     events: [
-      { eventId: "turn_0", kind: "turn", contentHash: "aaaa", tsMs: 1700000001000, envelope: validEnv("TURN0_V1") },
-      { eventId: "turn_1", kind: "thinking", contentHash: "bbbb", tsMs: 1700000002000, envelope: validEnv("TURN1_V1") },
+      { eventId: "turn_0", kind: "turn", contentHash: "aaaa", tsMs: 1700000001000, thinkingChars: 0, textChars: 12, envelope: validEnv("TURN0_V1") },
+      { eventId: "turn_1", kind: "thinking", contentHash: "bbbb", tsMs: 1700000002000, thinkingChars: 420, textChars: 0, envelope: validEnv("TURN1_V1") },
     ],
   });
   assert.equal(a1.status, 200);
   assert.equal(a1.json.accepted, 2);
   assert.equal(a1.json.lastSeq, 2);
 
-  // Duplicate hash skipped; changed hash with replace=true increments seq
+  // Collapsed DOM reload attempting to overwrite thinkingChars=420 with thinkingChars=0 MUST be rejected!
+  const aDowngrade = await req(env, "POST", "/v1/transcript/append", h, {
+    convId: "ais_demo1",
+    events: [
+      { eventId: "turn_1", kind: "turn", contentHash: "dddd", thinkingChars: 0, textChars: 55, replace: true, envelope: validEnv("TURN1_COLLAPSED_BAD") },
+    ],
+  });
+  assert.equal(aDowngrade.status, 200);
+  assert.equal(aDowngrade.json.skippedDowngrades, 1);
+  assert.equal(aDowngrade.json.updated, 0);
+  assert.equal(aDowngrade.json.lastSeq, 2);
+
+  // Duplicate hash skipped; richer thinkingChars (>=420) with replace=true increments seq
   const a2 = await req(env, "POST", "/v1/transcript/append", h, {
     convId: "ais_demo1",
     events: [
-      { eventId: "turn_0", kind: "turn", contentHash: "aaaa", replace: true, envelope: validEnv("TURN0_V1") },
-      { eventId: "turn_1", kind: "turn", contentHash: "cccc", replace: true, envelope: validEnv("TURN1_V2") },
+      { eventId: "turn_0", kind: "turn", contentHash: "aaaa", thinkingChars: 0, textChars: 12, replace: true, envelope: validEnv("TURN0_V1") },
+      { eventId: "turn_1", kind: "turn", contentHash: "cccc", thinkingChars: 512, textChars: 55, replace: true, envelope: validEnv("TURN1_V2") },
     ],
   });
   assert.equal(a2.status, 200);
   assert.equal(a2.json.skippedDuplicates, 1);
+  assert.equal(a2.json.skippedDowngrades, 0);
   assert.equal(a2.json.updated, 1);
   assert.equal(a2.json.lastSeq, 3);
 
@@ -576,9 +589,84 @@ test("Tampermonkey aistudio_cloud_mirror.user.js v4 WebCrypto, secret redaction,
   assert.ok(!xrayJson.includes("secret_query"));
   assert.equal(xray.thinkingObservedInNet, true);
   assert.equal(tm.extractConvIdFromUrl("https://aistudio.google.com/app/prompts/1AbCdEfGhIj"), "ais_1AbCdEfGhIj");
+  assert.ok(src.includes("// @grant        unsafeWindow"), "Userscript must grant unsafeWindow to hook page fetch/XHR");
+  assert.ok(!src.includes("https://*.run.app/*"), "Userscript must not match nested preview *.run.app iframes");
   assert.ok(!src.includes(".innerHTML"), "Userscript must never assign .innerHTML (Google TrustedTypes CSP blocks it)");
   assert.ok(!src.includes('createElement("style")'), "Userscript must never inject <style> tags (Google style-src CSP blocks nonceless style tags)");
   assert.ok(!src.includes(".cssText"), "Userscript must use style.setProperty instead of .cssText");
+
+  // 5. Collapse-immune Live Thought Vault (streaming -> multi-step -> DOM collapse to "Pensou por 18 segundos")
+  assert.equal(tm.isCollapsedThoughtPlaceholder("Thought for 28 seconds"), true);
+  assert.equal(tm.isCollapsedThoughtPlaceholder("Pensou por 14 segundos"), true);
+  assert.equal(tm.isCollapsedThoughtPlaceholder("Expand to view model thoughts\nchevron_right"), true);
+  assert.equal(tm.isCollapsedThoughtPlaceholder("Investigating X-Ray upload route in Worker."), false);
+
+  let merged = tm.mergeCapturedThinking("", "Prioritizing Initial Steps\nChecking Worker DO keys...");
+  merged = tm.mergeCapturedThinking(merged, "Prioritizing Initial Steps\nChecking Worker DO keys and validating HMAC.");
+  assert.ok(merged.includes("validating HMAC."));
+  // Step 2 replaces visible thought text in AI Studio Build -> BOTH steps must be preserved!
+  merged = tm.mergeCapturedThinking(merged, "Investigating Collapse Bug\nNeed 150ms live DOM harvester.");
+  assert.ok(merged.includes("validating HMAC."));
+  assert.ok(merged.includes("Need 150ms live DOM harvester."));
+  // Turn ends & DOM collapses to Portuguese/English summary -> MUST NOT overwrite or shrink!
+  const afterCollapsePt = tm.mergeCapturedThinking(merged, "Pensou por 28 segundos");
+  const afterCollapseEn = tm.mergeCapturedThinking(afterCollapsePt, "Thought for 28 seconds");
+  const afterCollapseEmpty = tm.mergeCapturedThinking(afterCollapseEn, "");
+  assert.equal(afterCollapseEmpty, merged);
+
+  // 6. Full DOM lifecycle simulation: live stream -> collapse -> removedNodes capture
+  const vault = {};
+  const makeFakeTurnDoc = (thoughtText, replyText) => {
+    const thoughtEl = {
+      nodeType: 1,
+      tagName: "MS-THOUGHT-CHUNK",
+      className: "thought-panel",
+      innerText: thoughtText,
+      textContent: thoughtText,
+      getAttribute: () => "",
+      querySelectorAll: () => [],
+    };
+    const turnEl = {
+      nodeType: 1,
+      tagName: "MS-CHAT-TURN",
+      id: "turn_live_1",
+      className: "model-turn",
+      innerText: `${thoughtText}\n${replyText}`.trim(),
+      textContent: `${thoughtText}\n${replyText}`.trim(),
+      getAttribute: (k) => (k === "data-turn-role" ? "model" : k === "data-turn-id" ? "turn_live_1" : ""),
+      querySelector: (s) => (s.includes("thought") ? thoughtEl : null),
+      querySelectorAll: (s) => (s.includes("thought") ? [thoughtEl] : []),
+    };
+    return {
+      querySelectorAll: (s) => (s === "ms-chat-turn" ? [turnEl] : s.includes("thought") ? [thoughtEl] : []),
+      body: { querySelectorAll: (s) => (s.includes("thought") ? [thoughtEl] : []) },
+    };
+  };
+
+  // Frame 1: AI Studio actively thinking
+  const t1 = tm.extractDomTurns(makeFakeTurnDoc("Thought for 5 seconds\nAnalyzing why thoughts disappear on collapse.", ""), vault);
+  assert.equal(t1.length, 1);
+  assert.equal(t1[0].thinking, "Analyzing why thoughts disappear on collapse.");
+
+  // Frame 2: AI Studio finishes & collapses thoughts to "Pensou por 14 segundos" while showing reply
+  const t2 = tm.extractDomTurns(makeFakeTurnDoc("Pensou por 14 segundos", "Pronto! Agora grava ao vivo."), vault);
+  assert.equal(t2.length, 1);
+  assert.equal(t2[0].text, "Pronto! Agora grava ao vivo.");
+  assert.equal(t2[0].thinking, "Analyzing why thoughts disappear on collapse.");
+
+  // Frame 3: Angular unmounts a detached ephemeral thought node -> harvestThinkingFromNodes saves it!
+  const detachedNode = {
+    nodeType: 1,
+    tagName: "MS-THOUGHT-CHUNK",
+    className: "live-thought",
+    innerText: "Final sanity check before unmount.",
+    textContent: "Final sanity check before unmount.",
+    getAttribute: () => "",
+    querySelectorAll: () => [],
+  };
+  const added = tm.harvestThinkingFromNodes([detachedNode], "turn_live_1", vault);
+  assert.ok(added > 0);
+  assert.ok(vault.turn_live_1.includes("Final sanity check before unmount."));
 });
 
 
