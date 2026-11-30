@@ -8772,8 +8772,15 @@ def _py_stage29_w64_2_to_w64_5_overlay_hooks_ui_bridge_contracts() -> None:
         "confirmDestructiveAction?.Invoke",
         "OneUiModalDialog.DialogShown",
         "OneUiModalDialog.DialogDismissed",
+        "isAttachedToWindowManager",
+        "RemoveViewImmediate",
+        "EnsureDetachedForReattach()",
     ):
         assert tok in ov_cs, f"W64.2 missing {tok} in FloatingRecorderOverlayController.cs"
+    assert "pillContainer.Parent == null" not in ov_cs, (
+        "W64.2 regression: WindowManager-attached views have ViewRootImpl as Parent (!= null); "
+        "never gate RemoveViewImmediate on pillContainer.Parent == null"
+    )
     assert "TYPE_APPLICATION_OVERLAY" not in ov_cs and "ApplicationOverlay" not in ov_cs, (
         "W64.2 overlay must NEVER use TYPE_APPLICATION_OVERLAY"
     )

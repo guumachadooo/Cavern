@@ -50,6 +50,7 @@ public sealed class FloatingRecorderOverlayController : IDisposable {
     bool pulseBright = true;
 
     // Anchor state: either inside rootHost (attachedDialog == null) or promoted as TYPE_APPLICATION_SUB_PANEL
+    bool isAttachedToWindowManager;
     Dialog attachedDialog;
     WindowManagerLayoutParams subPanelParams;
     Dialog suppressedNamingDialog;
@@ -156,7 +157,7 @@ public sealed class FloatingRecorderOverlayController : IDisposable {
         isActivityResumed = false;
         StopTimerTick();
         // Always detach sub-panel before Activity pauses so no window token leaks
-        if (attachedDialog != null) {
+        if (isAttachedToWindowManager || attachedDialog != null) {
             DetachSubPanelOnly();
         }
     }
@@ -576,15 +577,23 @@ public sealed class FloatingRecorderOverlayController : IDisposable {
         if (isDisposed) {
             return;
         }
-        if (ReferenceEquals(dialog, suppressedNamingDialog)) {
+        bool wasSuppressedNaming = ReferenceEquals(dialog, suppressedNamingDialog);
+        if (wasSuppressedNaming) {
             suppressedNamingDialog = null;
         }
-        if (ReferenceEquals(attachedDialog, dialog)) {
+        bool wasAttached = ReferenceEquals(attachedDialog, dialog);
+        if (wasAttached && Looper.MainLooper == Looper.MyLooper()) {
+            // Detach synchronously before Android tears down the dialog's parent window token (zero WindowLeaked)
+            DetachSubPanelOnly();
+        }
+        if (wasAttached || wasSuppressedNaming) {
             uiHandler.Post(() => {
                 if (isDisposed) {
                     return;
                 }
-                DetachSubPanelOnly();
+                if (ReferenceEquals(attachedDialog, dialog)) {
+                    DetachSubPanelOnly();
+                }
                 if (isEnabled && isActivityResumed) {
                     AttachToBestHost();
                 }
@@ -604,35 +613,38 @@ public sealed class FloatingRecorderOverlayController : IDisposable {
     }
 
     void AttachToRootHost() {
-        if (isDisposed || pillContainer == null) {
+        if (isDisposed || pillContainer == null || activity.IsFinishing || activity.IsDestroyed) {
             return;
         }
-        DetachSubPanelOnly();
-        if (ReferenceEquals(pillContainer.Parent, rootHost)) {
+        if (!isAttachedToWindowManager && attachedDialog == null && ReferenceEquals(pillContainer.Parent, rootHost)) {
             pillContainer.Visibility = ViewStates.Visible;
             pillContainer.BringToFront();
             ApplyClampedPosition(animateSnap: false);
             return;
         }
-        RemoveFromViewParentIfAny();
-        FrameLayout.LayoutParams lp = new(ViewGroup.LayoutParams.WrapContent, ViewGroup.LayoutParams.WrapContent) {
-            Gravity = GravityFlags.Top | GravityFlags.Start
-        };
-        rootHost.AddView(pillContainer, lp);
-        pillContainer.Visibility = ViewStates.Visible;
-        pillContainer.BringToFront();
-        pillContainer.Post(() => {
-            if (!isDisposed && isEnabled) {
-                ApplyClampedPosition(animateSnap: false);
-            }
-        });
+        EnsureDetachedForReattach();
+        try {
+            FrameLayout.LayoutParams lp = new(ViewGroup.LayoutParams.WrapContent, ViewGroup.LayoutParams.WrapContent) {
+                Gravity = GravityFlags.Top | GravityFlags.Start
+            };
+            rootHost.AddView(pillContainer, lp);
+            pillContainer.Visibility = ViewStates.Visible;
+            pillContainer.BringToFront();
+            pillContainer.Post(() => {
+                if (!isDisposed && isEnabled) {
+                    ApplyClampedPosition(animateSnap: false);
+                }
+            });
+        } catch (Exception ex) {
+            AppLogger.Warn("RECORDER", $"AttachToRootHost failed cleanly: {ex.Message}");
+        }
     }
 
     bool TryPromoteToDialogSubPanel(Dialog dialog) {
         if (isDisposed || activity.IsFinishing || activity.IsDestroyed || dialog == null || !dialog.IsShowing) {
             return false;
         }
-        if (ReferenceEquals(attachedDialog, dialog) && pillContainer.IsAttachedToWindow) {
+        if (isAttachedToWindowManager && ReferenceEquals(attachedDialog, dialog) && pillContainer.IsAttachedToWindow) {
             return true;
         }
         View decor = dialog.Window?.DecorView;
@@ -645,7 +657,7 @@ public sealed class FloatingRecorderOverlayController : IDisposable {
             return false;
         }
 
-        DetachFromCurrentHost();
+        EnsureDetachedForReattach();
         EnsurePositionInitialized();
         (float minX, float maxX, float minY, float maxY) = GetSafeBounds();
         currentX = Math.Clamp(currentX, minX, maxX);
@@ -668,16 +680,29 @@ public sealed class FloatingRecorderOverlayController : IDisposable {
             pillContainer.TranslationY = 0f;
             pillContainer.Visibility = ViewStates.Visible;
             wm.AddView(pillContainer, lp);
+            isAttachedToWindowManager = true;
             attachedDialog = dialog;
             subPanelParams = lp;
             return true;
         } catch (Exception ex) {
             // KILL W64-WIN-03: Never crash on BadTokenException; fall back cleanly to MainActivity rootFrameHost
             AppLogger.Warn("RECORDER", $"SubPanel attach fallback to rootHost: {ex.Message}");
+            isAttachedToWindowManager = false;
             attachedDialog = null;
             subPanelParams = null;
+            EnsureDetachedForReattach();
             AttachToRootHost();
             return false;
+        }
+    }
+
+    void EnsureDetachedForReattach() {
+        DetachFromCurrentHost();
+        if (pillContainer != null && pillContainer.Parent != null) {
+            // Defensive safety net: if Android left a stale ViewRootImpl/parent on a dying dialog window,
+            // rebuild a fresh detached pill so ViewGroup.AddView / WindowManager.AddView can NEVER throw IllegalStateException.
+            AppLogger.Warn("RECORDER", $"Pill retained parent ({pillContainer.Parent.GetType().Name}) after detach; rebuilding clean pill.");
+            BuildPillView();
         }
     }
 
@@ -687,16 +712,20 @@ public sealed class FloatingRecorderOverlayController : IDisposable {
     }
 
     void DetachSubPanelOnly() {
-        if (attachedDialog == null && subPanelParams == null) {
+        // WindowManager-attached root views have android.view.ViewRootImpl as Parent (non-null, non-ViewGroup).
+        bool hasNonViewGroupParent = pillContainer?.Parent != null && pillContainer.Parent is not ViewGroup;
+        if (!isAttachedToWindowManager && attachedDialog == null && subPanelParams == null && !hasNonViewGroupParent) {
             return;
         }
+        isAttachedToWindowManager = false;
         attachedDialog = null;
         subPanelParams = null;
-        if (pillContainer != null && pillContainer.IsAttachedToWindow && pillContainer.Parent == null) {
+        if (pillContainer != null) {
             try {
+                // RemoveViewImmediate synchronously clears ViewRootImpl parent before returning (unlike async RemoveView)
                 activity.WindowManager?.RemoveViewImmediate(pillContainer);
             } catch {
-                // Window already torn down
+                // Window already torn down or not registered in WindowManager
             }
         }
     }
@@ -744,7 +773,7 @@ public sealed class FloatingRecorderOverlayController : IDisposable {
         (float minX, float maxX, float minY, float maxY) = GetSafeBounds();
         currentX = Math.Clamp(currentX, minX, maxX);
         currentY = Math.Clamp(currentY, minY, maxY);
-        if (animateSnap && attachedDialog == null) {
+        if (animateSnap && !isAttachedToWindowManager && attachedDialog == null) {
             pillContainer.Animate()
                 .TranslationX(currentX)
                 .TranslationY(currentY)
@@ -760,7 +789,7 @@ public sealed class FloatingRecorderOverlayController : IDisposable {
         if (pillContainer == null) {
             return;
         }
-        if (attachedDialog != null && subPanelParams != null && pillContainer.IsAttachedToWindow) {
+        if (isAttachedToWindowManager && attachedDialog != null && subPanelParams != null && pillContainer.IsAttachedToWindow) {
             subPanelParams.X = (int)Math.Round(currentX);
             subPanelParams.Y = (int)Math.Round(currentY);
             try {
@@ -790,6 +819,10 @@ public sealed class FloatingRecorderOverlayController : IDisposable {
     void ShowPostStopNamingModal(FlightRecordingManifest manifest) {
         if (isDisposed || manifest == null || activity.IsFinishing || activity.IsDestroyed) {
             return;
+        }
+        // Drop pill cleanly behind the naming modal while the user types bug title & notes
+        if (isEnabled && isAttachedToWindowManager) {
+            AttachToRootHost();
         }
 
         LinearLayout body = new(activity) { Orientation = Orientation.Vertical };
