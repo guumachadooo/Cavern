@@ -920,7 +920,7 @@ test("W65.3 Tampermonkey v1.4.0 computeLocalFsKey HMAC parity, merged Build turn
   sandbox.globalThis = sandbox;
   vm.runInNewContext(src, sandbox);
   const tmExports = sandbox.__CAVERN_TM_EXPORTS__;
-  assert.equal(tmExports.SCRIPT_VERSION, "1.4.6");
+  assert.equal(tmExports.SCRIPT_VERSION, "1.4.7");
   assert.ok(src.includes("// @grant        GM_cookie"));
   assert.ok(src.includes("// @updateURL    https://raw.githubusercontent.com/guumachadooo/Cavern/master/.agents/agent/aistudio_cloud_mirror.user.js"));
   assert.ok(src.includes("// @connect      127.0.0.1"));
@@ -1085,7 +1085,7 @@ test("W65.5 Tampermonkey v1.4.2 host classifier, first-party Quad 2x2 host URL, 
   const tm = sandbox.__CAVERN_TM_EXPORTS__;
 
   // 1. Metadata & CSP invariants preserved
-  assert.equal(tm.SCRIPT_VERSION, "1.4.6");
+  assert.equal(tm.SCRIPT_VERSION, "1.4.7");
   assert.ok(src.includes("// @match        https://www.bing.com/*"));
   assert.ok(src.includes("// @match        https://ntp.msn.com/*"));
   assert.ok(src.includes("// @grant        GM_openInTab"));
@@ -1430,16 +1430,39 @@ test("W65.10 BP_QUAD_AUTH_COOKIE_AND_ANTISTALL Q1: userscript v1.4.5 hard timeou
   assert.equal(fullBundle.hasStrictGoogleSid, true);
   assert.equal(fullBundle.hasAiStudioAuth, true);
 
-  // 7. Edge MV3 extension upgraded to 1.0.3 with strict HttpOnly/HSID/LSID telemetry
+  // 7. Edge MV3 extension upgraded to 1.0.4 with 1-shot copy-all across all cookieStores & full Google/AI Studio/Cloud domains
   const extDir = path.resolve(__dirname, "edge_unframe_ext");
   const manifest = JSON.parse(fs.readFileSync(path.join(extDir, "manifest.json"), "utf8"));
-  assert.equal(manifest.version, "1.0.3");
+  assert.equal(manifest.version, "1.0.4");
   assert.ok(manifest.host_permissions.includes("https://accounts.google.com/*"));
+  assert.ok(manifest.host_permissions.includes("https://*.googleapis.com/*"));
   const popupJs = fs.readFileSync(path.join(extDir, "popup.js"), "utf8");
   assert.ok(popupJs.includes("hasStrictAccountsLsid"));
   assert.ok(popupJs.includes("hasStrictGoogleSid"));
+  assert.ok(popupJs.includes("hasGooglePsidTs"));
+  assert.ok(popupJs.includes("getAllCookieStoreIds"));
+  assert.ok(popupJs.includes("all_available"));
   assert.ok(popupJs.includes("httpOnlyCount"));
-  assert.ok(popupJs.includes("cavern-edge-unframe-ext/1.0.3"));
+  assert.ok(popupJs.includes("cavern-edge-unframe-ext/1.0.4"));
+
+  // 8. W65.15 copy-all Google ecosystem bundle accepts googleapis/gstatic/googleusercontent/withgoogle & reports hasGooglePsidTs
+  const ecoBundle = tm.buildOmniAgentCookieBundle(
+    [
+      { name: "__Secure-1PSID", value: "s1", domain: ".google.com", path: "/", secure: true, httpOnly: true },
+      { name: "__Secure-1PSIDTS", value: "ts1", domain: ".google.com", path: "/", secure: true, httpOnly: true },
+      { name: "OSID", value: "os1", domain: "aistudio.google.com", path: "/", secure: true, httpOnly: true, hostOnly: true },
+      { name: "API_TOK", value: "g1", domain: ".googleapis.com", path: "/", secure: true, httpOnly: true },
+      { name: "STATIC_C", value: "gs1", domain: ".gstatic.com", path: "/", secure: true },
+      { name: "EVIL_C", value: "no", domain: ".evil.example.com", path: "/", secure: true },
+    ],
+    "tampermonkey/1.4.7",
+    nowSec
+  );
+  assert.equal(ecoBundle.copyMode, "all_available");
+  assert.equal(ecoBundle.cookieCount, 5);
+  assert.equal(ecoBundle.hasGooglePsidTs, true);
+  assert.ok(ecoBundle.cookies.some((c) => c.domain === ".googleapis.com"));
+  assert.ok(ecoBundle.cookies.every((c) => c.name !== "EVIL_C"));
 });
 
 test("W65.12 QuadEmbeddedBridgeScript busy-guard, top + new_chat menu, dynamic Max/Plan/Default set_mode & Settings set_model", async () => {
@@ -1991,5 +2014,36 @@ test("W65.12 QuadEmbeddedBridgeScript busy-guard, top + new_chat menu, dynamic M
     hStop.composer.appendChild(hStop.makeEl("button", { className: "send-button ms-button-primary", attrs: { "aria-label": "Send" }, text: "", disabled: false, rect: { left: 306, top: 820, width: 32, height: 32 } }));
     const inspStop = await new Promise((r) => hStop.win.__omniInspectDom({}, r));
     assert.ok(inspStop.isBusy === true && inspStop.busyReason === "stop_button:send_stop_svg");
+
+    // 7. W65.15 (v2.3.35): no phantom "Gemini 4 Neon" user split, reject bottom suggestion-card chip, live SyncUpdates pill, copy-all importer
+    const importerCs = fs.readFileSync("/tmp/cavern-federation/omniagent/OmniAgentAndroid/Services/GoogleSessionCookieImporter.cs", "utf8");
+    const ctrlCs = fs.readFileSync("/tmp/cavern-federation/omniagent/OmniAgentAndroid/Services/QuadWorkspaceController.cs", "utf8");
+    assert.ok(importerCs.includes("googleapis.com") && importerCs.includes("SplitConcatenatedJsonChunks") && importerCs.includes("HasGooglePsidTs") && importerCs.includes("HasFullAiStudioSession"));
+    assert.ok(ctrlCs.includes("QuadBridgePillLiveFmt") && ctrlCs.includes("TotalSyncUpdates") && ctrlCs.includes("OnAuthExpiredDetected"));
+
+    const hW4 = createHarness({ busy: false });
+    hW4.chatHeader.removeChild(hW4.topPlusBtn);
+    // Bottom suggestion chip "Add chat error handling" MUST NEVER match plusButton
+    hW4.body.appendChild(hW4.makeEl("button", {
+      className: "suggestion-card chip ms-button-borderless",
+      attrs: { "aria-label": "Design: Add chat error handling" },
+      text: "Add chat error handling",
+      rect: { left: 327, top: 1033, width: 153, height: 27 },
+    }));
+    const inspChip = await new Promise((r) => hW4.win.__omniInspectDom({}, r));
+    assert.equal(inspChip.plusButton, null);
+
+    // Model-only Build card starting with "Gemini 4 Neon\nRan for 6m 15s" MUST NOT split into phantom user: "Gemini 4 Neon"
+    hW4.turnsWrap.children = [];
+    const modelOnlyCard = hW4.makeEl("div", {
+      className: "turn-card",
+      text: "Gemini 4 Neon\nRan for 6m 15s\nAction history\nTodos os pontos corrigidos.",
+      rect: { left: 16, top: 140, width: 320, height: 120 },
+    });
+    modelOnlyCard.appendChild(hW4.makeEl("button", { className: "model-name", text: "Gemini 4 Neon", rect: { left: 16, top: 145, width: 84, height: 16 } }));
+    hW4.turnsWrap.appendChild(modelOnlyCard);
+    hW4.win.__omniForceSync(true);
+    const syncW4 = hW4.sentMsgs.find((m) => m.type === "sync_turns");
+    assert.ok(syncW4 && syncW4.turns.length === 1 && syncW4.turns[0].role === "model" && !syncW4.turns.some((t) => t.role === "user" && t.text === "Gemini 4 Neon"));
   }
 });

@@ -4,11 +4,11 @@
 
   const ALLOWED_DOMAIN_SUFFIXES = [
     "google.com",
-    "aistudio.google.com",
-    "accounts.google.com",
-    "clients6.google.com",
-    "apis.google.com",
     "google.com.br",
+    "googleapis.com",
+    "gstatic.com",
+    "googleusercontent.com",
+    "withgoogle.com",
   ];
 
   const statusBox = document.getElementById("statusBox");
@@ -78,25 +78,37 @@
     });
   }
 
+  function getAllCookieStoreIds() {
+    return new Promise((resolve) => {
+      try {
+        if (!chrome.cookies || typeof chrome.cookies.getAllCookieStores !== "function") {
+          resolve([]);
+          return;
+        }
+        chrome.cookies.getAllCookieStores((stores) => {
+          if (chrome.runtime && chrome.runtime.lastError || !Array.isArray(stores)) {
+            resolve([]);
+            return;
+          }
+          resolve(stores.map((s) => s && s.id).filter(Boolean));
+        });
+      } catch (_err) {
+        resolve([]);
+      }
+    });
+  }
+
   async function handleCopySession() {
     if (!btnCopy) return;
     btnCopy.disabled = true;
-    setStatus("Lendo cookies de sessao do Google (incluindo HttpOnly e accounts.google.com)...", "");
+    setStatus("Copiando TODOS os cookies Google/AI Studio disponiveis (todos os stores + HttpOnly)...", "");
     try {
-      const queries = [
-        { url: "https://aistudio.google.com/" },
-        { url: "https://accounts.google.com/" },
-        { url: "https://www.google.com/" },
-        { url: "https://clients6.google.com/" },
-        { url: "https://apis.google.com/" },
-        { url: "https://www.google.com.br/" },
-        { domain: "google.com" },
-        { domain: "aistudio.google.com" },
-        { domain: "accounts.google.com" },
-        { domain: "clients6.google.com" },
-        { domain: "apis.google.com" },
-        { domain: "google.com.br" },
-      ];
+      // Single-shot dump of ALL available cookies across every cookie store (no cherry-picking)
+      const storeIds = await getAllCookieStoreIds();
+      const queries = [{}];
+      for (const storeId of storeIds) {
+        queries.push({ storeId });
+      }
       const lists = await Promise.all(queries.map((q) => getAllCookiesForQuery(q)));
       const merged = lists.flat();
       const nowSec = Math.floor(Date.now() / 1000);
@@ -130,6 +142,9 @@
       const hasStrictGoogleSid = cookies.some((c) =>
         /^(?:HSID|SSID|__Secure-1PSID|__Secure-3PSID|__Secure-1PSIDTS|__Secure-3PSIDTS)$/i.test(c.name)
       );
+      const hasGooglePsidTs = cookies.some((c) =>
+        /^(?:__Secure-1PSIDTS|__Secure-3PSIDTS|SIDCC|__Secure-1PSIDCC|__Secure-3PSIDCC)$/i.test(c.name)
+      );
       const hasStrictAccountsLsid = cookies.some((c) => /^(?:LSID|__Host-1PLSID|__Host-3PLSID)$/i.test(c.name));
       const hasGoogleSid = hasStrictGoogleSid;
       const hasAccountsAuth = hasStrictAccountsLsid;
@@ -137,13 +152,15 @@
       const hasAuth = hasStrictGoogleSid || hasStrictAccountsLsid || hasAiStudioAuth;
       const bundle = {
         format: "cavern_cookie_bundle_v1",
+        copyMode: "all_available",
         exportedAtUtc: new Date().toISOString(),
-        source: "cavern-edge-unframe-ext/1.0.3",
+        source: "cavern-edge-unframe-ext/1.0.4",
         cookieCount: cookies.length,
         httpOnlyCount,
         hasAuth,
         hasGoogleSid,
         hasStrictGoogleSid,
+        hasGooglePsidTs,
         hasAccountsAuth,
         hasStrictAccountsLsid,
         hasAiStudioAuth,
@@ -154,13 +171,15 @@
         setStatus("Nao foi possivel acessar a area de transferencia neste popup.", "err");
         return;
       }
-      let authNote = `sessao Google completa (${httpOnlyCount} HttpOnly, HSID+LSID OK)`;
+      let authNote = `todos os cookies copiados (${httpOnlyCount} HttpOnly, HSID+LSID${hasAiStudioAuth ? "+OSID" : ""}${hasGooglePsidTs ? "+TS" : ""} OK)`;
       if (!hasAuth || httpOnlyCount === 0) {
         authNote = "aviso: faltaram cookies HttpOnly (faca login no AI Studio antes)";
       } else if (!hasStrictAccountsLsid) {
         authNote = `aviso: ${httpOnlyCount} HttpOnly copiados, mas faltou LSID de accounts.google.com`;
+      } else if (!hasAiStudioAuth) {
+        authNote = `aviso: ${httpOnlyCount} HttpOnly + LSID OK, mas faltou OSID de aistudio.google.com (abra uma aba do AI Studio antes)`;
       }
-      setStatus(`Copiado! ${cookies.length} cookies (${authNote}). Abra o OmniAgent -> Quad 2x2 -> Colar Sessao.`, hasStrictAccountsLsid && httpOnlyCount > 0 ? "ok" : "");
+      setStatus(`Copiado! ${cookies.length} cookies (${authNote}). Abra o OmniAgent -> Quad 2x2 -> Colar Sessao.`, hasStrictAccountsLsid && hasAiStudioAuth && httpOnlyCount > 0 ? "ok" : "");
     } catch (err) {
       setStatus(`Erro: ${err && err.message ? err.message : String(err)}`, "err");
     } finally {

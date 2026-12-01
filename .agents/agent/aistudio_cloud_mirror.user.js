@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Cavernize AI Studio Cloud Mirror (E2E Zero-Token)
 // @namespace    https://github.com/guumachadooo/Cavern
-// @version      1.4.6
-// @description  Zero-token E2E AI Studio chat & Timeline/Thinking recorder (Local Termux + Cloudflare DO) + Anti-Resuming Keep-Alive + Direct AI Studio 2x2 Quad-View + 1-Tap OmniAgent Session Export
+// @version      1.4.7
+// @description  Zero-token E2E AI Studio chat & Timeline/Thinking recorder (Local Termux + Cloudflare DO) + Anti-Resuming Keep-Alive + Direct AI Studio 2x2 Quad-View + 1-Tap Copy-All OmniAgent Session Export
 // @author       Cavernize Ecosystem
 // @match        https://aistudio.google.com/*
 // @match        https://www.google.com/*
@@ -35,7 +35,7 @@
 (function () {
   "use strict";
 
-  const SCRIPT_VERSION = "1.4.6";
+  const SCRIPT_VERSION = "1.4.7";
   const DEFAULT_RELAY_URL = "https://cavernize-diag-relay.gustavomponciano2.workers.dev";
   const DEFAULT_LOCAL_TERMUX_URL = "http://127.0.0.1:47921";
   const GITHUB_RAW_USERSCRIPT_URL =
@@ -1523,7 +1523,15 @@
       d === "google.com" ||
       d.endsWith(".google.com") ||
       d === "google.com.br" ||
-      d.endsWith(".google.com.br")
+      d.endsWith(".google.com.br") ||
+      d === "googleapis.com" ||
+      d.endsWith(".googleapis.com") ||
+      d === "gstatic.com" ||
+      d.endsWith(".gstatic.com") ||
+      d === "googleusercontent.com" ||
+      d.endsWith(".googleusercontent.com") ||
+      d === "withgoogle.com" ||
+      d.endsWith(".withgoogle.com")
     );
   }
 
@@ -1631,6 +1639,9 @@
     const hasStrictGoogleSid = cookies.some((c) =>
       /^(?:HSID|SSID|__Secure-1PSID|__Secure-3PSID|__Secure-1PSIDTS|__Secure-3PSIDTS)$/i.test(c.name)
     );
+    const hasGooglePsidTs = cookies.some((c) =>
+      /^(?:__Secure-1PSIDTS|__Secure-3PSIDTS|SIDCC|__Secure-1PSIDCC|__Secure-3PSIDCC)$/i.test(c.name)
+    );
     const hasStrictAccountsLsid = cookies.some((c) => /^(?:LSID|__Host-1PLSID|__Host-3PLSID)$/i.test(c.name));
     const hasGoogleSid = hasStrictGoogleSid;
     const hasAccountsAuth = hasStrictAccountsLsid;
@@ -1638,6 +1649,7 @@
     const hasAuth = hasStrictGoogleSid || hasStrictAccountsLsid || hasAiStudioAuth;
     return {
       format: "cavern_cookie_bundle_v1",
+      copyMode: "all_available",
       exportedAtUtc: new Date().toISOString(),
       source: String(sourceLabel || `tampermonkey/${SCRIPT_VERSION}`),
       cookieCount: cookies.length,
@@ -1645,6 +1657,7 @@
       hasAuth,
       hasGoogleSid,
       hasStrictGoogleSid,
+      hasGooglePsidTs,
       hasAccountsAuth,
       hasStrictAccountsLsid,
       hasAiStudioAuth,
@@ -4540,28 +4553,28 @@
         }
       });
     try {
-      const queries = [
-        {},
-        { url: "https://aistudio.google.com/" },
-        { url: "https://aistudio.google.com/u/2/apps" },
-        { url: "https://accounts.google.com/" },
-        { url: "https://accounts.google.com/ServiceLogin" },
-        { url: "https://www.google.com/" },
-        { url: "https://clients6.google.com/" },
-        { url: "https://apis.google.com/" },
-        { url: "https://www.google.com.br/" },
-        { domain: "google.com" },
-        { domain: "aistudio.google.com" },
-        { domain: "accounts.google.com" },
-        { domain: "clients6.google.com" },
-        { domain: "apis.google.com" },
-        { domain: "google.com.br" },
-      ];
-      const lists = await Promise.all(queries.map((q) => readQuery(q)));
-      const bundle = buildOmniAgentCookieBundle(lists.flat(), `tampermonkey/${SCRIPT_VERSION}`);
+      // Prefer 1-shot all-available dump via GM_cookie.list({}), falling back to broad Google domains only if empty
+      const allAvailable = await readQuery({});
+      let rawMerged = Array.isArray(allAvailable) ? allAvailable.slice() : [];
+      if (rawMerged.length === 0) {
+        const fallbackQueries = [
+          { domain: "google.com" },
+          { domain: "google.com.br" },
+          { domain: "googleapis.com" },
+          { domain: "gstatic.com" },
+          { domain: "googleusercontent.com" },
+          { domain: "withgoogle.com" },
+          { url: "https://aistudio.google.com/" },
+          { url: "https://accounts.google.com/" },
+          { url: "https://alkalimakersuite-pa.clients6.google.com/" },
+        ];
+        const lists = await Promise.all(fallbackQueries.map((q) => readQuery(q)));
+        rawMerged = lists.flat();
+      }
+      const bundle = buildOmniAgentCookieBundle(rawMerged, `tampermonkey/${SCRIPT_VERSION}`);
       if (!bundle.cookies.length || bundle.httpOnlyCount === 0 || !bundle.hasAuth) {
         state.lastError =
-          `Tampermonkey bloqueou cookies HttpOnly (${bundle.cookieCount} cookies, HttpOnly=${bundle.httpOnlyCount}, HSID=${bundle.hasStrictGoogleSid ? "OK" : "X"}, LSID=${bundle.hasStrictAccountsLsid ? "OK" : "X"}, OSID=${bundle.hasAiStudioAuth ? "OK" : "X"}). Use a extensão Cookie-Editor da Loja do Edge (Export JSON em aistudio.google.com e accounts.google.com) ou Tampermonkey Beta!`;
+          `Tampermonkey bloqueou cookies HttpOnly (${bundle.cookieCount} cookies, HttpOnly=${bundle.httpOnlyCount}, HSID=${bundle.hasStrictGoogleSid ? "OK" : "X"}, LSID=${bundle.hasStrictAccountsLsid ? "OK" : "X"}, OSID=${bundle.hasAiStudioAuth ? "OK" : "X"}). Use a extensão Cookie-Editor da Loja do Edge ou Tampermonkey Beta!`;
         state.lastSyncMessage = `Bloqueado: 0 cookies HttpOnly (use Cookie-Editor).`;
         updateUi();
         return;
@@ -4572,13 +4585,16 @@
         updateUi();
         return;
       }
-      if (!bundle.hasStrictAccountsLsid) {
+      if (!bundle.hasStrictAccountsLsid || !bundle.hasAiStudioAuth) {
+        const missingParts = [];
+        if (!bundle.hasStrictAccountsLsid) missingParts.push("LSID (accounts.google.com)");
+        if (!bundle.hasAiStudioAuth) missingParts.push("OSID (aistudio.google.com)");
         state.lastError =
-          `Aviso: ${bundle.cookieCount} cookies (${bundle.httpOnlyCount} HttpOnly) copiados, mas faltou LSID de accounts.google.com. Se pedir login no OmniAgent, exporte também em accounts.google.com (Cookie-Editor)!`;
-        state.lastSyncMessage = `Sessão parcial (${bundle.cookieCount} cookies, sem LSID).`;
+          `Aviso: ${bundle.cookieCount} cookies (${bundle.httpOnlyCount} HttpOnly) copiados, mas faltou ${missingParts.join(" + ")}. Abra a aba correspondente e exporte novamente se der Permissão negada.`;
+        state.lastSyncMessage = `Sessão parcial (${bundle.cookieCount} cookies, sem ${missingParts.join("+")}).`;
       } else {
         state.lastError = "";
-        state.lastSyncMessage = `Sessão Google completa copiada (${bundle.cookieCount} cookies, ${bundle.httpOnlyCount} HttpOnly, HSID+LSID OK)! Abra OmniAgent -> Quad 2x2 -> Colar Sessão.`;
+        state.lastSyncMessage = `Todos os cookies Google copiados (${bundle.cookieCount} cookies, ${bundle.httpOnlyCount} HttpOnly, HSID+LSID+OSID OK)! Abra OmniAgent -> Quad 2x2 -> Colar Sessão.`;
       }
       updateUi();
     } catch (err) {
