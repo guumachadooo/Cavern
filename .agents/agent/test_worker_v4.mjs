@@ -1825,10 +1825,15 @@ test("W65.12 QuadEmbeddedBridgeScript busy-guard, top + new_chat menu, dynamic M
       console,
     };
     sandbox.window = sandbox;
-    sandbox.window.addEventListener = () => {};
+    const sentMsgs = [];
+    let msgListener = null;
+    sandbox.window.addEventListener = (type, fn) => { if (type === "message") msgListener = fn; };
     vm.runInNewContext(coreJs, sandbox);
+    if (msgListener) {
+      msgListener({ data: "__OMNI_PORT_INIT__", ports: [{ postMessage: (r) => sentMsgs.push(JSON.parse(r)), onmessage: null }] });
+    }
     return {
-      win: sandbox, body, turnsWrap, makeEl,
+      win: sandbox, body, turnsWrap, makeEl, sentMsgs, chatHeader, composer,
       topPlusBtn, attachPlusBtn, settingsBtn,
       getMode: () => currentMode, getModel: () => currentModel,
       getTurns: () => turnsWrap.children.length, getEscapes: () => escapeCount, hasOverlay: () => Boolean(activeOverlay),
@@ -1907,23 +1912,11 @@ test("W65.12 QuadEmbeddedBridgeScript busy-guard, top + new_chat menu, dynamic M
   {
     const h = createHarness({ initialModel: "Gemini 4 Neon" });
     const listRes = await new Promise((r) => h.win.__omniSetModel({ listOnly: true }, r));
-    assert.equal(listRes.ok, true);
-    assert.equal(listRes.status, "listed");
-    assert.equal(listRes.availableModels.length, 3);
-    assert.equal(h.hasOverlay(), false);
-
+    assert.ok(listRes.ok && listRes.status === "listed" && listRes.availableModels.length === 3 && !h.hasOverlay());
     const selRes = await new Promise((r) => h.win.__omniSetModel({ model: "2.5 flash" }, r));
-    assert.equal(selRes.ok, true);
-    assert.equal(selRes.status, "selected");
-    assert.equal(selRes.selectedModel, "Gemini 2.5 Flash");
-    assert.equal(h.getModel(), "Gemini 2.5 Flash");
-    assert.equal(selRes.modeSelectorPresent, true);
-    assert.equal(h.hasOverlay(), false);
-
+    assert.ok(selRes.ok && selRes.status === "selected" && selRes.selectedModel === "Gemini 2.5 Flash" && h.getModel() === "Gemini 2.5 Flash" && selRes.modeSelectorPresent && !h.hasOverlay());
     const badRes = await new Promise((r) => h.win.__omniSetModel({ model: "nonexistent-99" }, r));
-    assert.equal(badRes.ok, false);
-    assert.equal(badRes.status, "model_not_found");
-    assert.equal(h.hasOverlay(), false);
+    assert.ok(!badRes.ok && badRes.status === "model_not_found" && !h.hasOverlay());
   }
 
   // 5. W2: Build DOM button.model-name turns, mode-stop isolation, visibleErrors & topLeftControls
@@ -1946,5 +1939,57 @@ test("W65.12 QuadEmbeddedBridgeScript busy-guard, top + new_chat menu, dynamic M
     const listed = await new Promise((r) => h.win.__omniSetMode({ listOnly: true }, r));
     assert.equal(listed.ok, true);
     assert.deepEqual(Array.from(listed.availableModes, (m) => m.text), ["DEFAULT", "PLAN", "MAX"]);
+  }
+
+  // 6. W65.14 (v2.3.34): interactive-only plusButton, Running-for/Stop-SVG busy, prose-excluded errors/quota, Build split & BridgeService unique turns
+  {
+    const bridgeCs = fs.readFileSync(path.join(path.dirname(csPath), "QuadAiStudioBridgeService.cs"), "utf8");
+    assert.ok(!bridgeCs.includes("omniagent-quad/2.3.32") && bridgeCs.includes("ResolveRuntimeVersion()") && bridgeCs.includes("bool isNewTurn = !sentHashes.ContainsKey(cacheKey)") && bridgeCs.includes("public int SyncUpdates") && bridgeCs.includes("slot.QuotaExhausted = false;"));
+
+    const h = createHarness({ busy: false });
+    h.win.__omniSetMirrorEnabled(true);
+    h.chatHeader.removeChild(h.topPlusBtn);
+    h.chatHeader.appendChild(h.makeEl("span", { className: "header-icon gemini-spark-icon material-symbols-outlined", text: "spark", rect: { left: 8, top: 81, width: 16, height: 16 } }));
+    const prevBtn = h.makeEl("button", { className: "toggle-btn active", attrs: { "aria-label": "Preview", role: "radio" }, text: "visibility Preview", rect: { left: 368, top: 73, width: 95, height: 32 } });
+    const visSpan = h.makeEl("span", { className: "material-symbols-outlined", text: "visibility", rect: { left: 375, top: 80, width: 18, height: 18 } });
+    prevBtn.appendChild(visSpan);
+    h.body.appendChild(prevBtn);
+    const insp0 = await new Promise((r) => h.win.__omniInspectDom({ mode: "all_buttons" }, r));
+    assert.ok(insp0.plusButton === null && Array.isArray(insp0.chatHeaderSnapshot) && insp0.chatHeaderSnapshot.length > 0);
+    const nc0 = await new Promise((r) => h.win.__omniStartNewChat({}, r));
+    assert.ok(nc0.ok === false && nc0.status === "plus_button_not_found" && prevBtn.clicks + visSpan.clicks === 0);
+
+    // Active Build Running-for timer -> isBusy=true; prose/code excluded from visibleErrors & quota; merged turn splits cleanly
+    h.turnsWrap.children = [];
+    const card = h.makeEl("div", { className: "turn-card", text: "Olha ai\nGemini 4 Neon\nRunning for 3m 39s\nquota exceeded prose", rect: { left: 16, top: 140, width: 320, height: 140 } });
+    card.appendChild(h.makeEl("button", { className: "model-name", text: "Gemini 4 Neon", rect: { left: 16, top: 145, width: 84, height: 16 } }));
+    card.appendChild(h.makeEl("span", { className: "run-timer", text: "Running for 3m 39s", rect: { left: 16, top: 165, width: 120, height: 18 } }));
+    const pre = h.makeEl("pre", { className: "terminal-output", rect: { left: 16, top: 190, width: 300, height: 30 } });
+    pre.appendChild(h.makeEl("code", { text: "omni_agent.py: error: unrecognized arguments", rect: { left: 16, top: 190, width: 300, height: 30 } }));
+    card.appendChild(pre);
+    h.turnsWrap.appendChild(card);
+    const inspBusy = await new Promise((r) => h.win.__omniInspectDom({}, r));
+    assert.equal(inspBusy.isBusy, true);
+    assert.deepEqual(Array.from(inspBusy.visibleErrors), []);
+    h.win.__omniForceSync(true);
+    assert.equal(h.sentMsgs.some((m) => m.type === "quota_exhausted"), false);
+    const syncEvt = h.sentMsgs.find((m) => m.type === "sync_turns");
+    assert.ok(syncEvt && syncEvt.turns.length === 2 && syncEvt.turns[0].role === "user" && syncEvt.turns[0].text === "Olha ai" && syncEvt.turns[1].role === "model");
+
+    // Permission denied banner -> visibleErrors yes, quota_exhausted NO; genuine quota banner -> quota_exhausted YES
+    h.body.appendChild(h.makeEl("div", { className: "error-banner", text: "Erro: Permissão negada. Verifique sua conta.", rect: { left: 16, top: 320, width: 300, height: 36 } }));
+    const inspPerm = await new Promise((r) => h.win.__omniInspectDom({}, r));
+    assert.ok(inspPerm.visibleErrors.some((e) => /Permissão negada/i.test(e)));
+    h.win.__omniForceSync(true);
+    assert.equal(h.sentMsgs.some((m) => m.type === "quota_exhausted"), false);
+    h.body.appendChild(h.makeEl("div", { className: "error-banner", attrs: { role: "alert" }, text: "Você atingiu o limite diário para este modelo.", rect: { left: 16, top: 360, width: 300, height: 36 } }));
+    h.win.__omniForceSync(true);
+    assert.equal(h.sentMsgs.some((m) => m.type === "quota_exhausted"), true);
+
+    // Stop-SVG send-button (empty textarea, enabled send-button without arrow icon) -> isBusy=true
+    const hStop = createHarness({ busy: false });
+    hStop.composer.appendChild(hStop.makeEl("button", { className: "send-button ms-button-primary", attrs: { "aria-label": "Send" }, text: "", disabled: false, rect: { left: 306, top: 820, width: 32, height: 32 } }));
+    const inspStop = await new Promise((r) => hStop.win.__omniInspectDom({}, r));
+    assert.ok(inspStop.isBusy === true && inspStop.busyReason === "stop_button:send_stop_svg");
   }
 });
