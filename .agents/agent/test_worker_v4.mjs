@@ -920,7 +920,7 @@ test("W65.3 Tampermonkey v1.4.0 computeLocalFsKey HMAC parity, merged Build turn
   sandbox.globalThis = sandbox;
   vm.runInNewContext(src, sandbox);
   const tmExports = sandbox.__CAVERN_TM_EXPORTS__;
-  assert.equal(tmExports.SCRIPT_VERSION, "1.4.5");
+  assert.equal(tmExports.SCRIPT_VERSION, "1.4.6");
   assert.ok(src.includes("// @grant        GM_cookie"));
   assert.ok(src.includes("// @updateURL    https://raw.githubusercontent.com/guumachadooo/Cavern/master/.agents/agent/aistudio_cloud_mirror.user.js"));
   assert.ok(src.includes("// @connect      127.0.0.1"));
@@ -1085,7 +1085,7 @@ test("W65.5 Tampermonkey v1.4.2 host classifier, first-party Quad 2x2 host URL, 
   const tm = sandbox.__CAVERN_TM_EXPORTS__;
 
   // 1. Metadata & CSP invariants preserved
-  assert.equal(tm.SCRIPT_VERSION, "1.4.5");
+  assert.equal(tm.SCRIPT_VERSION, "1.4.6");
   assert.ok(src.includes("// @match        https://www.bing.com/*"));
   assert.ok(src.includes("// @match        https://ntp.msn.com/*"));
   assert.ok(src.includes("// @grant        GM_openInTab"));
@@ -1372,8 +1372,28 @@ test("W65.10 BP_QUAD_AUTH_COOKIE_AND_ANTISTALL Q1: userscript v1.4.5 hard timeou
   assert.equal(tm.shouldSkipTurnCollapse(1200, 0, 50, 50, true), false);
   assert.equal(tm.shouldSkipTurnCollapse(1200, 1200, 50, 50, false), false);
 
-  // 6. Cookie bundle filters expired cookies, prefers non-empty values & reports hasAccountsAuth / hasGoogleSid / hasAiStudioAuth
+  // 6. Cookie bundle filters expired cookies, prefers non-empty values & enforces STRICT HttpOnly/HSID/LSID/OSID checks
   const nowSec = 1800000000;
+  // Regression test for W65.11: non-HttpOnly SID + ACCOUNT_CHOOSER + __Host-GAPS MUST NOT falsely claim hasAccountsAuth/hasGoogleSid
+  const nonHttpOnlyBundle = tm.buildOmniAgentCookieBundle(
+    [
+      { name: "SID", value: "non_httponly_sid", domain: ".google.com", path: "/", secure: false, httpOnly: false },
+      { name: "SAPISID", value: "non_httponly_sapisid", domain: ".google.com", path: "/", secure: true, httpOnly: false },
+      { name: "ACCOUNT_CHOOSER", value: "chooser", domain: "accounts.google.com", path: "/", secure: true, httpOnly: false, hostOnly: true },
+      { name: "__Host-GAPS", value: "gaps", domain: "accounts.google.com", path: "/", secure: true, httpOnly: false, hostOnly: true },
+    ],
+    "tampermonkey/1.4.6",
+    nowSec
+  );
+  assert.equal(nonHttpOnlyBundle.cookieCount, 4);
+  assert.equal(nonHttpOnlyBundle.httpOnlyCount, 0);
+  assert.equal(nonHttpOnlyBundle.hasStrictGoogleSid, false);
+  assert.equal(nonHttpOnlyBundle.hasStrictAccountsLsid, false);
+  assert.equal(nonHttpOnlyBundle.hasAccountsAuth, false);
+  assert.equal(nonHttpOnlyBundle.hasGoogleSid, false);
+  assert.equal(nonHttpOnlyBundle.hasAiStudioAuth, false);
+  assert.equal(nonHttpOnlyBundle.hasAuth, false);
+
   const partialBundle = tm.buildOmniAgentCookieBundle(
     [
       { name: "__Secure-1PSID", value: "", domain: ".google.com", path: "/", secure: true, httpOnly: true, expirationDate: nowSec + 3600 },
@@ -1381,13 +1401,16 @@ test("W65.10 BP_QUAD_AUTH_COOKIE_AND_ANTISTALL Q1: userscript v1.4.5 hard timeou
       { name: "OSID", value: "live_osid", domain: "aistudio.google.com", path: "/", secure: true, httpOnly: true, hostOnly: true },
       { name: "EXPIRED_SID", value: "old", domain: ".google.com", path: "/", secure: true, expirationDate: nowSec - 10 },
     ],
-    "tampermonkey/1.4.5",
+    "tampermonkey/1.4.6",
     nowSec
   );
   assert.equal(partialBundle.cookieCount, 2);
+  assert.equal(partialBundle.httpOnlyCount, 2);
   assert.equal(partialBundle.hasGoogleSid, true);
+  assert.equal(partialBundle.hasStrictGoogleSid, true);
   assert.equal(partialBundle.hasAiStudioAuth, true);
   assert.equal(partialBundle.hasAccountsAuth, false);
+  assert.equal(partialBundle.hasStrictAccountsLsid, false);
   assert.equal(partialBundle.hasAuth, true);
   assert.equal(partialBundle.cookies.find((c) => c.name === "__Secure-1PSID").value, "live_sid");
 
@@ -1397,22 +1420,27 @@ test("W65.10 BP_QUAD_AUTH_COOKIE_AND_ANTISTALL Q1: userscript v1.4.5 hard timeou
       { name: "__Host-1PLSID", value: "live_lsid", domain: "accounts.google.com", path: "/", secure: true, httpOnly: true, hostOnly: true },
       { name: "OSID", value: "live_osid", domain: "aistudio.google.com", path: "/", secure: true, httpOnly: true, hostOnly: true },
     ],
-    "tampermonkey/1.4.5",
+    "tampermonkey/1.4.6",
     nowSec
   );
+  assert.equal(fullBundle.httpOnlyCount, 3);
   assert.equal(fullBundle.hasAccountsAuth, true);
+  assert.equal(fullBundle.hasStrictAccountsLsid, true);
   assert.equal(fullBundle.hasGoogleSid, true);
+  assert.equal(fullBundle.hasStrictGoogleSid, true);
   assert.equal(fullBundle.hasAiStudioAuth, true);
 
-  // 7. Edge MV3 extension upgraded to 1.0.2 with accounts.google.com host permission & hasAccountsAuth telemetry
+  // 7. Edge MV3 extension upgraded to 1.0.3 with strict HttpOnly/HSID/LSID telemetry
   const extDir = path.resolve(__dirname, "edge_unframe_ext");
   const manifest = JSON.parse(fs.readFileSync(path.join(extDir, "manifest.json"), "utf8"));
-  assert.equal(manifest.version, "1.0.2");
+  assert.equal(manifest.version, "1.0.3");
   assert.ok(manifest.host_permissions.includes("https://accounts.google.com/*"));
   const popupJs = fs.readFileSync(path.join(extDir, "popup.js"), "utf8");
-  assert.ok(popupJs.includes("hasAccountsAuth"));
-  assert.ok(popupJs.includes("hasGoogleSid"));
-  assert.ok(popupJs.includes("cavern-edge-unframe-ext/1.0.2"));
+  assert.ok(popupJs.includes("hasStrictAccountsLsid"));
+  assert.ok(popupJs.includes("hasStrictGoogleSid"));
+  assert.ok(popupJs.includes("httpOnlyCount"));
+  assert.ok(popupJs.includes("cavern-edge-unframe-ext/1.0.3"));
 });
+
 
 

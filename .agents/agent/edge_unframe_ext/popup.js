@@ -126,22 +126,26 @@
         setStatus("Nenhum cookie do Google encontrado. Abra aistudio.google.com neste perfil primeiro.", "err");
         return;
       }
-      const hasGoogleSid = cookies.some((c) => /^(?:SID|HSID|SSID|__Secure-1PSID|__Secure-3PSID)$/i.test(c.name));
-      const hasAccountsAuth = cookies.some(
-        (c) =>
-          /^(?:LSID|__Host-1PLSID|__Host-3PLSID|__Host-GAPS|ACCOUNT_CHOOSER)$/i.test(c.name) ||
-          String(c.domain || "").toLowerCase().replace(/^\.+/, "") === "accounts.google.com"
+      const httpOnlyCount = cookies.filter((c) => Boolean(c.httpOnly)).length;
+      const hasStrictGoogleSid = cookies.some((c) =>
+        /^(?:HSID|SSID|__Secure-1PSID|__Secure-3PSID|__Secure-1PSIDTS|__Secure-3PSIDTS)$/i.test(c.name)
       );
-      const hasAiStudioAuth = cookies.some((c) => /^(?:OSID|__Secure-OSID)$/i.test(c.name));
-      const hasAuth = hasGoogleSid || hasAccountsAuth || hasAiStudioAuth;
+      const hasStrictAccountsLsid = cookies.some((c) => /^(?:LSID|__Host-1PLSID|__Host-3PLSID)$/i.test(c.name));
+      const hasGoogleSid = hasStrictGoogleSid;
+      const hasAccountsAuth = hasStrictAccountsLsid;
+      const hasAiStudioAuth = cookies.some((c) => /^(?:OSID|__Secure-OSID|__Host-OSID)$/i.test(c.name));
+      const hasAuth = hasStrictGoogleSid || hasStrictAccountsLsid || hasAiStudioAuth;
       const bundle = {
         format: "cavern_cookie_bundle_v1",
         exportedAtUtc: new Date().toISOString(),
-        source: "cavern-edge-unframe-ext/1.0.2",
+        source: "cavern-edge-unframe-ext/1.0.3",
         cookieCount: cookies.length,
+        httpOnlyCount,
         hasAuth,
         hasGoogleSid,
+        hasStrictGoogleSid,
         hasAccountsAuth,
+        hasStrictAccountsLsid,
         hasAiStudioAuth,
         cookies,
       };
@@ -150,13 +154,13 @@
         setStatus("Nao foi possivel acessar a area de transferencia neste popup.", "err");
         return;
       }
-      let authNote = "sessao Google completa (SID+LSID OK)";
-      if (!hasAuth) {
-        authNote = "aviso: faca login no AI Studio antes";
-      } else if (!hasAccountsAuth) {
-        authNote = "aviso: faltou cookie de accounts.google.com (use Login Google no OmniAgent se voltar ao login)";
+      let authNote = `sessao Google completa (${httpOnlyCount} HttpOnly, HSID+LSID OK)`;
+      if (!hasAuth || httpOnlyCount === 0) {
+        authNote = "aviso: faltaram cookies HttpOnly (faca login no AI Studio antes)";
+      } else if (!hasStrictAccountsLsid) {
+        authNote = `aviso: ${httpOnlyCount} HttpOnly copiados, mas faltou LSID de accounts.google.com`;
       }
-      setStatus(`Copiado! ${cookies.length} cookies (${authNote}). Abra o OmniAgent -> Quad 2x2 -> Colar Sessao.`, hasAccountsAuth ? "ok" : "");
+      setStatus(`Copiado! ${cookies.length} cookies (${authNote}). Abra o OmniAgent -> Quad 2x2 -> Colar Sessao.`, hasStrictAccountsLsid && httpOnlyCount > 0 ? "ok" : "");
     } catch (err) {
       setStatus(`Erro: ${err && err.message ? err.message : String(err)}`, "err");
     } finally {
