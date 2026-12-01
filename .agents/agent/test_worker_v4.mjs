@@ -1442,5 +1442,495 @@ test("W65.10 BP_QUAD_AUTH_COOKIE_AND_ANTISTALL Q1: userscript v1.4.5 hard timeou
   assert.ok(popupJs.includes("cavern-edge-unframe-ext/1.0.3"));
 });
 
+test("W65.12 QuadEmbeddedBridgeScript busy-guard, top + new_chat menu, dynamic Max/Plan/Default set_mode & Settings set_model", async () => {
+  const vm = await import("node:vm");
+  const candidates = [
+    "/tmp/cavern-federation/omniagent/OmniAgentAndroid/Services/QuadEmbeddedBridgeScript.cs",
+    path.resolve(__dirname, "../../../OmniAgent/OmniAgentAndroid/Services/QuadEmbeddedBridgeScript.cs"),
+  ];
+  const csPath = candidates.find((p) => fs.existsSync(p));
+  if (!csPath) return; // Skip cleanly if federated OmniAgent repo not hydrated in isolated CI
+
+  const cs = fs.readFileSync(csPath, "utf8");
+  const rpcPath = path.join(path.dirname(csPath), "QuadEmbeddedBridgeScript.RpcControls.cs");
+  const rpcCs = fs.readFileSync(rpcPath, "utf8");
+  const m = cs.match(/internal const string CoreSensorJs = """\n([\s\S]*?)\n""";/);
+  const rm = rpcCs.match(/internal const string RpcControlsJs = """\n([\s\S]*?)\n""";/);
+  assert.ok(m, "CoreSensorJs raw string literal must exist");
+  assert.ok(rm, "RpcControlsJs raw string literal must exist");
+  const coreJs = m[1]
+    .replace("__OMNI_RPC_CONTROLS__", rm[1])
+    .replace(/__SLOT_INDEX__/g, "0")
+    .replace(/__INIT_WIDTH__/g, "1000")
+    .replace(/__INIT_SCALE__/g, "0.5")
+    .replace(/__INIT_MIRROR__/g, "false");
+
+  // Lightweight tree-aware DOM harness modeling AI Studio Build layout from user screenshot
+  function makeEl(tag, opts = {}) {
+    const el = {
+      nodeType: 1,
+      tagName: tag.toUpperCase(),
+      className: opts.className || "",
+      textContent: opts.text || "",
+      innerText: opts.text || "",
+      disabled: Boolean(opts.disabled),
+      hidden: Boolean(opts.hidden),
+      attrs: { ...(opts.attrs || {}) },
+      rect: opts.rect || { left: 10, top: 10, width: 32, height: 32, right: 42, bottom: 42 },
+      parentElement: null,
+      children: [],
+      clicks: 0,
+      onClick: opts.onClick || null,
+      getAttribute(k) {
+        return this.attrs[k] !== undefined ? String(this.attrs[k]) : null;
+      },
+      hasAttribute(k) {
+        return Object.prototype.hasOwnProperty.call(this.attrs, k);
+      },
+      getBoundingClientRect() {
+        const r = this.rect;
+        return { left: r.left, top: r.top, width: r.width, height: r.height, right: r.left + r.width, bottom: r.top + r.height };
+      },
+      appendChild(child) {
+        child.parentElement = this;
+        this.children.push(child);
+        return child;
+      },
+      removeChild(child) {
+        const idx = this.children.indexOf(child);
+        if (idx >= 0) this.children.splice(idx, 1);
+        child.parentElement = null;
+      },
+      contains(target) {
+        let cur = target;
+        while (cur) {
+          if (cur === this) return true;
+          cur = cur.parentElement;
+        }
+        return false;
+      },
+      click() {
+        this.clicks++;
+        if (typeof this.onClick === "function") this.onClick(this);
+      },
+      dispatchEvent() {
+        return true;
+      },
+      matchesSingle(sel) {
+        const s = sel.trim();
+        if (!s) return false;
+        if (s.includes(" ")) {
+          const parts = s.split(/\s+/);
+          if (!this.matchesSingle(parts[parts.length - 1])) return false;
+          let anc = this.parentElement;
+          for (let i = parts.length - 2; i >= 0; i--) {
+            let ok = false;
+            while (anc) {
+              if (anc.matchesSingle(parts[i])) {
+                ok = true;
+                anc = anc.parentElement;
+                break;
+              }
+              anc = anc.parentElement;
+            }
+            if (!ok) return false;
+          }
+          return true;
+        }
+        const tagM = s.match(/^([a-z0-9_-]+)/i);
+        if (tagM && this.tagName.toLowerCase() !== tagM[1].toLowerCase()) return false;
+        const clsMatches = [...s.matchAll(/\.([a-z0-9_-]+)/gi)];
+        for (const cm of clsMatches) {
+          const classes = String(this.className || "").split(/\s+/);
+          if (!classes.includes(cm[1])) return false;
+        }
+        const attrMatches = [...s.matchAll(/\[([^\]=*]+)(?:(\*?=)['"]?([^'"\]]+)['"]?(?:\s+i)?)?\]/gi)];
+        for (const am of attrMatches) {
+          const k = am[1];
+          const op = am[2];
+          const v = am[3];
+          const actual = k === "class" ? this.className : this.getAttribute(k);
+          if (actual === null || actual === undefined) return false;
+          if (op === "=") {
+            if (String(actual).toLowerCase() !== String(v).toLowerCase()) return false;
+          } else if (op === "*=") {
+            if (!String(actual).toLowerCase().includes(String(v).toLowerCase())) return false;
+          }
+        }
+        return true;
+      },
+      querySelectorAll(selectorStr) {
+        const sels = selectorStr.split(",").map((x) => x.trim()).filter(Boolean);
+        const out = [];
+        const walk = (node) => {
+          for (const ch of node.children) {
+            if (sels.some((sel) => ch.matchesSingle(sel))) out.push(ch);
+            walk(ch);
+          }
+        };
+        walk(this);
+        return out;
+      },
+      querySelector(selectorStr) {
+        return this.querySelectorAll(selectorStr)[0] || null;
+      },
+    };
+    return el;
+  }
+
+  function createHarness({
+    busy = false,
+    plusDisabled = false,
+    modes = ["Default", "Plan", "Max"],
+    hasModePill = true,
+    initialMode = "Max",
+    models = ["Gemini 4 Neon", "Gemini 2.5 Pro", "Gemini 2.5 Flash"],
+    initialModel = "Gemini 4 Neon",
+  } = {}) {
+    const body = makeEl("body", { rect: { left: 0, top: 0, width: 1000, height: 900 } });
+    let activeOverlay = null;
+    let currentModel = initialModel;
+    let currentMode = initialMode;
+    let escapeCount = 0;
+
+    function clearOverlay() {
+      if (activeOverlay && activeOverlay.parentElement === body) {
+        body.removeChild(activeOverlay);
+      }
+      activeOverlay = null;
+    }
+
+    // Top app bar: Remix, Share, Publish, Settings gear
+    const topBar = makeEl("header", { rect: { left: 0, top: 0, width: 1000, height: 52 } });
+    const shareBtn = makeEl("button", { text: "Share", rect: { left: 600, top: 10, width: 64, height: 32 } });
+    const settingsBtn = makeEl("button", {
+      attrs: { "aria-label": "Settings" },
+      rect: { left: 930, top: 10, width: 36, height: 36 },
+      onClick() {
+        clearOverlay();
+        const dlg = makeEl("div", {
+          className: "cdk-overlay-pane settings-dialog",
+          attrs: { role: "dialog" },
+          rect: { left: 240, top: 80, width: 520, height: 420 },
+        });
+        const closeBtn = makeEl("button", {
+          attrs: { "aria-label": "Close" },
+          text: "Close",
+          rect: { left: 710, top: 92, width: 36, height: 36 },
+          onClick() {
+            clearOverlay();
+          },
+        });
+        const modelRow = makeEl("div", { text: "Model", rect: { left: 260, top: 140, width: 460, height: 60 } });
+        const modelSelect = makeEl("mat-select", {
+          attrs: { "aria-label": "Model", role: "combobox", "aria-haspopup": "listbox" },
+          text: currentModel,
+          rect: { left: 260, top: 160, width: 420, height: 40 },
+          onClick() {
+            const listPane = makeEl("div", {
+              className: "cdk-overlay-pane",
+              rect: { left: 260, top: 204, width: 420, height: 180 },
+            });
+            const listbox = makeEl("div", { attrs: { role: "listbox" }, rect: { left: 260, top: 204, width: 420, height: 180 } });
+            models.forEach((mName, idx) => {
+              const opt = makeEl("mat-option", {
+                attrs: { role: "option" },
+                text: mName,
+                rect: { left: 264, top: 208 + idx * 40, width: 410, height: 36 },
+                onClick() {
+                  currentModel = mName;
+                  modelSelect.textContent = mName;
+                  modelSelect.innerText = mName;
+                  if (listPane.parentElement === body) body.removeChild(listPane);
+                },
+              });
+              listbox.appendChild(opt);
+            });
+            listPane.appendChild(listbox);
+            body.appendChild(listPane);
+          },
+        });
+        modelRow.appendChild(modelSelect);
+        dlg.appendChild(closeBtn);
+        dlg.appendChild(modelRow);
+        activeOverlay = dlg;
+        body.appendChild(dlg);
+      },
+    });
+    const gearIcon = makeEl("mat-icon", { text: "settings", rect: { left: 936, top: 16, width: 24, height: 24 } });
+    settingsBtn.appendChild(gearIcon);
+    topBar.appendChild(shareBtn);
+    topBar.appendChild(settingsBtn);
+    body.appendChild(topBar);
+
+    // Chat header: "Gemini" + top-right "+" button
+    const chatHeader = makeEl("div", { className: "chat-header", rect: { left: 10, top: 80, width: 520, height: 40 } });
+    const geminiLabel = makeEl("span", { text: "Gemini", rect: { left: 32, top: 88, width: 70, height: 24 } });
+    const topPlusBtn = makeEl("button", {
+      disabled: plusDisabled,
+      attrs: { "aria-label": "Chat history and new chat" },
+      rect: { left: 492, top: 84, width: 32, height: 32 },
+      onClick() {
+        clearOverlay();
+        const pane = makeEl("div", {
+          className: "cdk-overlay-pane mat-mdc-menu-panel",
+          attrs: { role: "menu" },
+          rect: { left: 320, top: 120, width: 220, height: 180 },
+        });
+        const newChatItem = makeEl("button", {
+          attrs: { role: "menuitem" },
+          text: "New chat",
+          rect: { left: 328, top: 128, width: 204, height: 36 },
+          onClick() {
+            turnsWrap.children = [];
+            clearOverlay();
+          },
+        });
+        newChatItem.appendChild(makeEl("mat-icon", { text: "add", rect: { left: 332, top: 134, width: 20, height: 20 } }));
+        const prevChatItem = makeEl("button", {
+          attrs: { role: "menuitem" },
+          text: "Previous Cavern chat",
+          rect: { left: 328, top: 170, width: 204, height: 36 },
+        });
+        pane.appendChild(newChatItem);
+        pane.appendChild(prevChatItem);
+        activeOverlay = pane;
+        body.appendChild(pane);
+      },
+    });
+    topPlusBtn.appendChild(makeEl("mat-icon", { text: "add", rect: { left: 498, top: 90, width: 20, height: 20 } }));
+    chatHeader.appendChild(geminiLabel);
+    chatHeader.appendChild(topPlusBtn);
+    body.appendChild(chatHeader);
+
+    // Existing chat turns
+    const turnsWrap = makeEl("div", { className: "turns-wrap", rect: { left: 10, top: 130, width: 520, height: 550 } });
+    turnsWrap.appendChild(makeEl("ms-chat-turn", { text: "Turn 1", rect: { left: 16, top: 140, width: 500, height: 80 } }));
+    turnsWrap.appendChild(makeEl("ms-chat-turn", { text: "Turn 2", rect: { left: 16, top: 240, width: 500, height: 80 } }));
+    body.appendChild(turnsWrap);
+
+    // Bottom prompt composer with attachment (+) trap, mode pill, and optional Stop button
+    const composer = makeEl("div", { className: "prompt-input-composer", rect: { left: 10, top: 720, width: 520, height: 150 } });
+    const textarea = makeEl("textarea", {
+      attrs: { "aria-label": "Make changes, add new features, ask for anything" },
+      rect: { left: 20, top: 730, width: 500, height: 70 },
+    });
+    const attachPlusBtn = makeEl("button", {
+      attrs: { "aria-label": "Add files" },
+      text: "+",
+      rect: { left: 24, top: 820, width: 34, height: 34 },
+    });
+    attachPlusBtn.appendChild(makeEl("mat-icon", { text: "add", rect: { left: 30, top: 826, width: 20, height: 20 } }));
+    composer.appendChild(textarea);
+    composer.appendChild(attachPlusBtn);
+
+    let modeBtn = null;
+    if (hasModePill) {
+      modeBtn = makeEl("button", {
+        attrs: { "aria-haspopup": "menu", "aria-label": "Agent mode" },
+        text: currentMode,
+        rect: { left: 280, top: 820, width: 84, height: 34 },
+        onClick() {
+          clearOverlay();
+          const pane = makeEl("div", {
+            className: "cdk-overlay-pane mat-mdc-menu-panel",
+            attrs: { role: "menu" },
+            rect: { left: 260, top: 690, width: 180, height: 120 },
+          });
+          modes.forEach((md, idx) => {
+            const mi = makeEl("button", {
+              attrs: { role: "menuitem" },
+              text: md,
+              rect: { left: 268, top: 696 + idx * 34, width: 164, height: 32 },
+              onClick() {
+                currentMode = md;
+                modeBtn.textContent = md;
+                modeBtn.innerText = md;
+                clearOverlay();
+              },
+            });
+            pane.appendChild(mi);
+          });
+          activeOverlay = pane;
+          body.appendChild(pane);
+        },
+      });
+      modeBtn.appendChild(makeEl("mat-icon", { text: "keyboard_arrow_down", rect: { left: 342, top: 826, width: 18, height: 18 } }));
+      composer.appendChild(modeBtn);
+    }
+
+    if (busy) {
+      const stopBtn = makeEl("button", {
+        attrs: { "aria-label": "Stop generating" },
+        rect: { left: 476, top: 820, width: 34, height: 34 },
+      });
+      stopBtn.appendChild(makeEl("mat-icon", { text: "stop", rect: { left: 482, top: 826, width: 20, height: 20 } }));
+      composer.appendChild(stopBtn);
+    }
+    body.appendChild(composer);
+
+    const doc = {
+      title: "Cavern - AI Studio",
+      body,
+      documentElement: body,
+      activeElement: body,
+      head: makeEl("head"),
+      querySelectorAll: (s) => body.querySelectorAll(s),
+      querySelector: (s) => body.querySelector(s),
+      createElement: (t) => makeEl(t),
+      addEventListener: () => {},
+      dispatchEvent(ev) {
+        if (ev && ev.key === "Escape") {
+          escapeCount++;
+          clearOverlay();
+        }
+        return true;
+      },
+    };
+
+    const sandbox = {
+      window: null,
+      document: doc,
+      location: { href: "https://aistudio.google.com/u/0/apps/9755de78-ec74-4a4f-83fd-a255c229afe3" },
+      navigator: { userAgent: "Mozilla/5.0" },
+      innerWidth: 1000,
+      innerHeight: 900,
+      devicePixelRatio: 2,
+      getComputedStyle: () => ({ display: "block", visibility: "visible", opacity: "1", pointerEvents: "auto" }),
+      KeyboardEvent: class MockKeyboardEvent {
+        constructor(type, o) {
+          this.type = type;
+          this.key = o && o.key;
+        }
+      },
+      Event: class MockEvent {
+        constructor(type) {
+          this.type = type;
+        }
+      },
+      setTimeout: (fn, ms) => globalThis.setTimeout(fn, Math.min(ms || 0, 15)),
+      clearTimeout: globalThis.clearTimeout,
+      setInterval: () => 0,
+      clearInterval: () => {},
+      Date,
+      Math,
+      JSON,
+      Object,
+      Array,
+      String,
+      Number,
+      Boolean,
+      RegExp,
+      console,
+    };
+    sandbox.window = sandbox;
+    sandbox.window.addEventListener = () => {};
+    vm.runInNewContext(coreJs, sandbox);
+    return {
+      win: sandbox,
+      topPlusBtn,
+      attachPlusBtn,
+      settingsBtn,
+      getMode: () => currentMode,
+      getModel: () => currentModel,
+      getTurns: () => turnsWrap.children.length,
+      getEscapes: () => escapeCount,
+      hasOverlay: () => Boolean(activeOverlay),
+    };
+  }
+
+  // 1. Busy-guard refuses new_chat, set_mode & set_model with ZERO clicks when Stop button visible
+  {
+    const h = createHarness({ busy: true });
+    const insp = await new Promise((r) => h.win.__omniInspectDom({}, r));
+    assert.equal(insp.isBusy, true);
+    assert.ok(insp.busyReason.startsWith("stop_button:"));
+    const nc = await new Promise((r) => h.win.__omniStartNewChat({}, r));
+    assert.equal(nc.ok, false);
+    assert.equal(nc.status, "busy");
+    const sm = await new Promise((r) => h.win.__omniSetMode({ mode: "plan" }, r));
+    assert.equal(sm.ok, false);
+    assert.equal(sm.status, "busy");
+    const smod = await new Promise((r) => h.win.__omniSetModel({ model: "flash" }, r));
+    assert.equal(smod.ok, false);
+    assert.equal(smod.status, "busy");
+    assert.equal(h.topPlusBtn.clicks, 0);
+    assert.equal(h.attachPlusBtn.clicks, 0);
+    assert.equal(h.settingsBtn.clicks, 0);
+  }
+
+  // 2. Idle new_chat: ignores bottom composer (+) trap, clicks top header + -> menu "New chat", clears turns
+  {
+    const h = createHarness({ busy: false });
+    const listed = await new Promise((r) => h.win.__omniStartNewChat({ listOnly: true }, r));
+    assert.equal(listed.ok, true);
+    assert.equal(listed.status, "listed");
+    assert.equal(listed.menuItems.length, 2);
+    assert.equal(h.getTurns(), 2);
+    assert.equal(h.attachPlusBtn.clicks, 0);
+
+    const created = await new Promise((r) => h.win.__omniStartNewChat({}, r));
+    assert.equal(created.ok, true);
+    assert.equal(created.status, "created");
+    assert.equal(created.mode, "menu");
+    assert.equal(created.beforeTurns, 2);
+    assert.equal(created.afterTurns, 0);
+    assert.equal(h.attachPlusBtn.clicks, 0);
+  }
+
+  // 3. Dynamic Max/Plan/Default mode selection + missing option handling + fallbackMode + absent pill
+  {
+    const h = createHarness({ modes: ["Default", "Plan", "Max"], initialMode: "Max" });
+    const res = await new Promise((r) => h.win.__omniSetMode({ mode: "plan" }, r));
+    assert.equal(res.ok, true);
+    assert.equal(res.status, "selected");
+    assert.equal(h.getMode(), "Plan");
+
+    // Model that only has Default + Max (no Plan): returns mode_not_available & closes overlay
+    const h2 = createHarness({ modes: ["Default", "Max"], initialMode: "Max" });
+    const miss = await new Promise((r) => h2.win.__omniSetMode({ mode: "plan" }, r));
+    assert.equal(miss.ok, false);
+    assert.equal(miss.status, "mode_not_available");
+    assert.equal(miss.availableModes.length, 2);
+    assert.equal(h2.hasOverlay(), false);
+
+    // Same model with explicit fallbackMode: "default"
+    const fb = await new Promise((r) => h2.win.__omniSetMode({ mode: "plan", fallbackMode: "default" }, r));
+    assert.equal(fb.ok, true);
+    assert.equal(fb.status, "fallback_selected");
+    assert.equal(h2.getMode(), "Default");
+
+    // Model without any mode selector pill
+    const h3 = createHarness({ hasModePill: false });
+    const noPill = await new Promise((r) => h3.win.__omniSetMode({ mode: "max" }, r));
+    assert.equal(noPill.ok, false);
+    assert.equal(noPill.status, "mode_selector_not_available");
+  }
+
+  // 4. Settings gear model selector: listOnly, fuzzy select ("flash"), unknown model cleanup
+  {
+    const h = createHarness({ initialModel: "Gemini 4 Neon" });
+    const listRes = await new Promise((r) => h.win.__omniSetModel({ listOnly: true }, r));
+    assert.equal(listRes.ok, true);
+    assert.equal(listRes.status, "listed");
+    assert.equal(listRes.availableModels.length, 3);
+    assert.equal(h.hasOverlay(), false);
+
+    const selRes = await new Promise((r) => h.win.__omniSetModel({ model: "2.5 flash" }, r));
+    assert.equal(selRes.ok, true);
+    assert.equal(selRes.status, "selected");
+    assert.equal(selRes.selectedModel, "Gemini 2.5 Flash");
+    assert.equal(h.getModel(), "Gemini 2.5 Flash");
+    assert.equal(selRes.modeSelectorPresent, true);
+    assert.equal(h.hasOverlay(), false);
+
+    const badRes = await new Promise((r) => h.win.__omniSetModel({ model: "nonexistent-99" }, r));
+    assert.equal(badRes.ok, false);
+    assert.equal(badRes.status, "model_not_found");
+    assert.equal(h.hasOverlay(), false);
+  }
+});
+
+
 
 
