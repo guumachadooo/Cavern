@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Cavernize AI Studio Cloud Mirror (E2E Zero-Token)
 // @namespace    https://github.com/guumachadooo/Cavern
-// @version      1.4.3
-// @description  Zero-token E2E AI Studio chat & Timeline/Thinking recorder (Local Termux + Cloudflare DO) + Anti-Resuming Keep-Alive + Direct AI Studio 2x2 Quad-View (w/ Edge Unframe Ext)
+// @version      1.4.4
+// @description  Zero-token E2E AI Studio chat & Timeline/Thinking recorder (Local Termux + Cloudflare DO) + Anti-Resuming Keep-Alive + Direct AI Studio 2x2 Quad-View + 1-Tap OmniAgent Session Export
 // @author       Cavernize Ecosystem
 // @match        https://aistudio.google.com/*
 // @match        https://www.google.com/*
@@ -23,18 +23,19 @@
 // @grant        GM_setValue
 // @grant        GM_registerMenuCommand
 // @grant        GM_openInTab
+// @grant        GM_cookie
 // @connect      workers.dev
 // @connect      127.0.0.1
 // @connect      localhost
 // @connect      raw.githubusercontent.com
 // ==/UserScript==
 
-/* global globalThis, Buffer, CompressionStream, DecompressionStream, module, unsafeWindow, GM_xmlhttpRequest, GM_getValue, GM_setValue, GM_registerMenuCommand, GM_openInTab */
+/* global globalThis, Buffer, CompressionStream, DecompressionStream, module, unsafeWindow, GM_xmlhttpRequest, GM_getValue, GM_setValue, GM_registerMenuCommand, GM_openInTab, GM_cookie */
 
 (function () {
   "use strict";
 
-  const SCRIPT_VERSION = "1.4.3";
+  const SCRIPT_VERSION = "1.4.4";
   const DEFAULT_RELAY_URL = "https://cavernize-diag-relay.gustavomponciano2.workers.dev";
   const DEFAULT_LOCAL_TERMUX_URL = "http://127.0.0.1:47921";
   const GITHUB_RAW_USERSCRIPT_URL =
@@ -1508,6 +1509,61 @@
     };
   }
 
+  function isAllowedGoogleCookieDomainForBundle(rawDomain) {
+    const d = String(rawDomain || "").trim().toLowerCase().replace(/^\.+/, "");
+    if (!d) return false;
+    return (
+      d === "google.com" ||
+      d.endsWith(".google.com") ||
+      d === "google.com.br" ||
+      d.endsWith(".google.com.br")
+    );
+  }
+
+  function mapCookieSameSiteForBundle(raw) {
+    const s = String(raw || "").toLowerCase();
+    if (s === "no_restriction" || s === "none") return "None";
+    if (s === "strict") return "Strict";
+    if (s === "lax") return "Lax";
+    return "";
+  }
+
+  function buildOmniAgentCookieBundle(rawCookies, sourceLabel = `tampermonkey/${SCRIPT_VERSION}`) {
+    const list = Array.isArray(rawCookies) ? rawCookies : [];
+    const dedup = new Map();
+    for (const c of list) {
+      if (!c || !c.name || !isAllowedGoogleCookieDomainForBundle(c.domain)) continue;
+      const dom = String(c.domain || "").trim();
+      const path = String(c.path || "/");
+      const key = `${dom}|${path}|${c.name}`;
+      if (!dedup.has(key)) {
+        dedup.set(key, {
+          name: String(c.name),
+          value: String(c.value || ""),
+          domain: dom,
+          path,
+          secure: Boolean(c.secure),
+          httpOnly: Boolean(c.httpOnly),
+          hostOnly: typeof c.hostOnly === "boolean" ? c.hostOnly : !dom.startsWith("."),
+          sameSite: mapCookieSameSiteForBundle(c.sameSite),
+          expirationDate: typeof c.expirationDate === "number" ? Math.floor(c.expirationDate) : null,
+        });
+      }
+    }
+    const cookies = Array.from(dedup.values());
+    const hasAuth = cookies.some((c) =>
+      /^(?:SID|HSID|SSID|__Secure-1PSID|__Secure-3PSID|OSID|LSID|__Host-1PLSID|__Host-3PLSID)$/i.test(c.name)
+    );
+    return {
+      format: "cavern_cookie_bundle_v1",
+      exportedAtUtc: new Date().toISOString(),
+      source: String(sourceLabel || `tampermonkey/${SCRIPT_VERSION}`),
+      cookieCount: cookies.length,
+      hasAuth,
+      cookies,
+    };
+  }
+
   // Export pure core for Node.js unit & Python-interop tests
   const TEST_EXPORTS = {
     SCRIPT_VERSION,
@@ -1547,6 +1603,7 @@
     rewriteUrlForQuadTile,
     resolveQuadTileInitialUrl,
     createVisibilityShieldDescriptor,
+    buildOmniAgentCookieBundle,
   };
   if (typeof globalThis !== "undefined") {
     globalThis.__CAVERN_TM_EXPORTS__ = TEST_EXPORTS;
@@ -3964,6 +4021,20 @@
     row2.appendChild(btnCfg);
     panel.appendChild(row2);
 
+    const btnCopySession = makeEl(
+      "button",
+      {
+        ...btnStyle,
+        width: "100%",
+        "margin-bottom": "6px",
+        background: "#1d4ed8",
+        border: "1px solid #60a5fa",
+      },
+      "Copiar Sessão p/ OmniAgent"
+    );
+    btnCopySession.type = "button";
+    panel.appendChild(btnCopySession);
+
     const btnUpdate = makeEl(
       "button",
       {
@@ -4036,6 +4107,7 @@
       btnAutoPoke,
       btnPause,
       btnCfg,
+      btnCopySession,
       btnUpdate,
       btnSave,
       inJson,
@@ -4117,6 +4189,9 @@
         uiRefs.inSecret.value = "";
       }
       updateUi();
+    });
+    uiRefs.btnCopySession.addEventListener("click", () => {
+      exportGoogleSessionForOmniAgent();
     });
     uiRefs.btnSave.addEventListener("click", async () => {
       try {
@@ -4232,6 +4307,84 @@
     });
   }
 
+  async function copyTextLocally(text) {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      try {
+        await navigator.clipboard.writeText(text);
+        return true;
+      } catch (_err) {
+        // Fallback below
+      }
+    }
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "readonly");
+    ta.style.setProperty("position", "fixed", "important");
+    ta.style.setProperty("opacity", "0", "important");
+    (document.body || document.documentElement).appendChild(ta);
+    ta.focus();
+    ta.select();
+    let ok = false;
+    try {
+      ok = document.execCommand("copy");
+    } catch (_err) {
+      ok = false;
+    }
+    ta.remove();
+    return ok;
+  }
+
+  async function exportGoogleSessionForOmniAgent() {
+    const hasGmCookie = typeof GM_cookie !== "undefined" && GM_cookie && typeof GM_cookie.list === "function";
+    if (!hasGmCookie) {
+      state.lastError =
+        'GM_cookie indisponível neste Tampermonkey. Instale "Cookie-Editor" na loja oficial de extensões do Edge (1 toque -> Export JSON) e cole no OmniAgent!';
+      updateUi();
+      return;
+    }
+    const readDomain = (domain) =>
+      new Promise((resolve) => {
+        try {
+          GM_cookie.list({ domain }, (cookies, err) => {
+            if (err || !Array.isArray(cookies)) {
+              resolve([]);
+              return;
+            }
+            resolve(cookies);
+          });
+        } catch (_err) {
+          resolve([]);
+        }
+      });
+    try {
+      const [c1, c2, c3, c4] = await Promise.all([
+        readDomain("google.com"),
+        readDomain("aistudio.google.com"),
+        readDomain("accounts.google.com"),
+        readDomain("google.com.br"),
+      ]);
+      const bundle = buildOmniAgentCookieBundle([...c1, ...c2, ...c3, ...c4], `tampermonkey/${SCRIPT_VERSION}`);
+      if (!bundle.cookies.length || !bundle.hasAuth) {
+        state.lastError =
+          'Tampermonkey retornou sem cookies HttpOnly (ative Config Mode: Advanced -> Allow cookies: All, OU use a extensão oficial "Cookie-Editor" no Edge -> Export JSON).';
+        updateUi();
+        return;
+      }
+      const copied = await copyTextLocally(JSON.stringify(bundle));
+      if (!copied) {
+        state.lastError = "Falha ao copiar para a área de transferência.";
+        updateUi();
+        return;
+      }
+      state.lastError = "";
+      state.lastSyncMessage = `Sessão Google copiada (${bundle.cookieCount} cookies)! Abra OmniAgent -> Quad 2x2 -> Colar Sessão.`;
+      updateUi();
+    } catch (err) {
+      state.lastError = `Erro ao exportar sessão: ${err && err.message ? err.message : String(err)}`;
+      updateUi();
+    }
+  }
+
   if (typeof GM_registerMenuCommand === "function") {
     GM_registerMenuCommand("Cavernize: Abrir Quad 2x2 (Nova Janela)", () => {
       openQuadInNewWindow();
@@ -4249,6 +4402,12 @@
         state.uiConfigOpen = true;
         updateUi();
         promptQuickPairFallback();
+      });
+      GM_registerMenuCommand("Cavernize Mirror: Copiar Sessão Google p/ OmniAgent", () => {
+        mountUi();
+        state.uiPanelOpen = true;
+        updateUi();
+        exportGoogleSessionForOmniAgent();
       });
       GM_registerMenuCommand('Cavernize Mirror: Auto-Send "." Prompt Now', () => {
         autoSendPromptToAiStudio(".", document);

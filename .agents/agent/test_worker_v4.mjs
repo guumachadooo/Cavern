@@ -920,7 +920,8 @@ test("W65.3 Tampermonkey v1.4.0 computeLocalFsKey HMAC parity, merged Build turn
   sandbox.globalThis = sandbox;
   vm.runInNewContext(src, sandbox);
   const tmExports = sandbox.__CAVERN_TM_EXPORTS__;
-  assert.equal(tmExports.SCRIPT_VERSION, "1.4.3");
+  assert.equal(tmExports.SCRIPT_VERSION, "1.4.4");
+  assert.ok(src.includes("// @grant        GM_cookie"));
   assert.ok(src.includes("// @updateURL    https://raw.githubusercontent.com/guumachadooo/Cavern/master/.agents/agent/aistudio_cloud_mirror.user.js"));
   assert.ok(src.includes("// @connect      127.0.0.1"));
   assert.ok(src.includes("https://www.google.com/webhp?igu=1"));
@@ -1084,7 +1085,7 @@ test("W65.5 Tampermonkey v1.4.2 host classifier, first-party Quad 2x2 host URL, 
   const tm = sandbox.__CAVERN_TM_EXPORTS__;
 
   // 1. Metadata & CSP invariants preserved
-  assert.equal(tm.SCRIPT_VERSION, "1.4.3");
+  assert.equal(tm.SCRIPT_VERSION, "1.4.4");
   assert.ok(src.includes("// @match        https://www.bing.com/*"));
   assert.ok(src.includes("// @match        https://ntp.msn.com/*"));
   assert.ok(src.includes("// @grant        GM_openInTab"));
@@ -1265,6 +1266,27 @@ test("W65.6 Tampermonkey v1.4.3 direct AI Studio Quad mode + Edge MV3 unframe & 
   const popupJs = fs.readFileSync(path.join(extDir, "popup.js"), "utf8");
   assert.ok(popupJs.includes("cavern_cookie_bundle_v1"));
   assert.ok(popupJs.includes("chrome.cookies.getAll"));
+  assert.ok(popupJs.includes("hostOnly"));
   assert.ok(!popupJs.includes("fetch("), "Cookie exporter must never transmit cookies over the network");
+
+  // 5. Verify buildOmniAgentCookieBundle enforces strict Google allowlist, dedup, hostOnly & auth detection
+  const bundle = tm.buildOmniAgentCookieBundle([
+    { name: "__Secure-1PSID", value: "abc", domain: ".google.com", path: "/", secure: true, httpOnly: true, sameSite: "no_restriction" },
+    { name: "__Secure-1PSID", value: "dup", domain: ".google.com", path: "/", secure: true, httpOnly: true },
+    { name: "OSID", value: "xyz", domain: "aistudio.google.com", path: "/", secure: true, httpOnly: true, hostOnly: true },
+    { name: "EVIL", value: "nope", domain: ".evil.example.com", path: "/", secure: true, httpOnly: true },
+  ]);
+  assert.equal(bundle.format, "cavern_cookie_bundle_v1");
+  assert.equal(bundle.cookieCount, 2);
+  assert.equal(bundle.hasAuth, true);
+  assert.equal(bundle.cookies[0].sameSite, "None");
+  assert.equal(bundle.cookies[0].hostOnly, false);
+  assert.equal(bundle.cookies[1].hostOnly, true);
+  assert.ok(bundle.cookies.every((c) => c.name !== "EVIL"));
+
+  const noAuthBundle = tm.buildOmniAgentCookieBundle([
+    { name: "PREF", value: "tz=UTC", domain: ".google.com", path: "/" },
+  ]);
+  assert.equal(noAuthBundle.hasAuth, false);
 });
 

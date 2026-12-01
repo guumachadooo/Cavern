@@ -102,6 +102,7 @@
             path: String(c.path || "/"),
             secure: Boolean(c.secure),
             httpOnly: Boolean(c.httpOnly),
+            hostOnly: Boolean(c.hostOnly),
             sameSite: mapSameSite(c.sameSite),
             expirationDate: typeof c.expirationDate === "number" ? Math.floor(c.expirationDate) : null,
           });
@@ -116,7 +117,7 @@
       const bundle = {
         format: "cavern_cookie_bundle_v1",
         exportedAtUtc: new Date().toISOString(),
-        source: "cavern-edge-unframe-ext/1.0.0",
+        source: "cavern-edge-unframe-ext/1.0.1",
         cookieCount: cookies.length,
         cookies,
       };

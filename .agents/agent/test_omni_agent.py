@@ -2536,7 +2536,7 @@ class OmniAgentProtocolTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             key_path = Path(td) / "test_ext_key.pem"
             pkg = daemon.build_edge_unframe_extension_packages(ext_dir, key_path=key_path)
-            self.assertEqual(pkg["version"], "1.0.0")
+            self.assertEqual(pkg["version"], "1.0.1")
             self.assertGreater(len(pkg["zipBytes"]), 200)
 
             # Verify ZIP entries
@@ -2576,7 +2576,7 @@ class OmniAgentProtocolTests(unittest.TestCase):
                 with urllib.request.urlopen(f"{base}/local/edge-ext/meta", timeout=5) as resp:
                     meta = json.loads(resp.read().decode("utf-8"))
                 self.assertTrue(meta["ok"])
-                self.assertEqual(meta["version"], "1.0.0")
+                self.assertEqual(meta["version"], "1.0.1")
                 self.assertGreater(meta["zipBytes"], 200)
 
                 with urllib.request.urlopen(f"{base}/local/edge-ext/cavern-aistudio-unframe.zip", timeout=5) as resp_z:

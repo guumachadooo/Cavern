@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Cavern AI Studio 2x2 Unframe & Session Bridge",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Libera Quad 2x2 direto no Google AI Studio (remove X-Frame-Options apenas para aistudio.google.com) e copia a sessao Google localmente para o OmniAgent.",
   "permissions": [
     "declarativeNetRequest",
