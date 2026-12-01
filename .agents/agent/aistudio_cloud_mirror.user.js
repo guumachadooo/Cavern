@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Cavernize AI Studio Cloud Mirror (E2E Zero-Token)
 // @namespace    https://github.com/guumachadooo/Cavern
-// @version      1.4.4
+// @version      1.4.5
 // @description  Zero-token E2E AI Studio chat & Timeline/Thinking recorder (Local Termux + Cloudflare DO) + Anti-Resuming Keep-Alive + Direct AI Studio 2x2 Quad-View + 1-Tap OmniAgent Session Export
 // @author       Cavernize Ecosystem
 // @match        https://aistudio.google.com/*
@@ -35,7 +35,7 @@
 (function () {
   "use strict";
 
-  const SCRIPT_VERSION = "1.4.4";
+  const SCRIPT_VERSION = "1.4.5";
   const DEFAULT_RELAY_URL = "https://cavernize-diag-relay.gustavomponciano2.workers.dev";
   const DEFAULT_LOCAL_TERMUX_URL = "http://127.0.0.1:47921";
   const GITHUB_RAW_USERSCRIPT_URL =
@@ -824,6 +824,12 @@
     };
   }
 
+  function getTimelineMaxSeq(timelineArr) {
+    if (!Array.isArray(timelineArr) || timelineArr.length === 0) return 0;
+    const last = timelineArr[timelineArr.length - 1];
+    return last && Number.isFinite(Number(last.seq)) ? Number(last.seq) : timelineArr.length;
+  }
+
   function appendTimelineEvent(timelineArr, kind, label, detail = "", tsMs = Date.now()) {
     if (!Array.isArray(timelineArr)) return false;
     const cleanKind = String(kind || "EVENT").trim().toUpperCase().slice(0, 24);
@@ -837,8 +843,9 @@
         return false;
       }
     }
+    const nextSeq = getTimelineMaxSeq(timelineArr) + 1;
     timelineArr.push({
-      seq: timelineArr.length + 1,
+      seq: nextSeq,
       tsMs: Number(tsMs) || Date.now(),
       kind: cleanKind,
       label: cleanLabel,
@@ -1528,15 +1535,84 @@
     return "";
   }
 
-  function buildOmniAgentCookieBundle(rawCookies, sourceLabel = `tampermonkey/${SCRIPT_VERSION}`) {
+  function computeTurnsFingerprint(convId, turns, vaultStats) {
+    const tSeq = Number((vaultStats && (vaultStats.timelineSeq ?? vaultStats.timelineFrames)) || 0);
+    const liveChars = Number((vaultStats && vaultStats.liveChars) || 0);
+    const list = Array.isArray(turns) ? turns : [];
+    let acc = `${convId}|${list.length}|${liveChars}|${tSeq}`;
+    for (let i = Math.max(0, list.length - 4); i < list.length; i++) {
+      const t = list[i];
+      const txt = String((t && t.text) || "");
+      const thk = String((t && t.thinking) || "");
+      const txtTail = txt.slice(-48).replace(/\s+/g, " ");
+      const thkTail = thk.slice(-48).replace(/\s+/g, " ");
+      acc += `|${t.eventId}:${t.role}:${txt.length}:${thk.length}:${t.quotaInterrupted ? 1 : 0}:${(t.tools || []).length}:${txtTail}:${thkTail}`;
+    }
+    return acc;
+  }
+
+  function shouldSkipTurnCollapse(prevSentThinkingLen, effectiveThinkingLen, prevSentTextLen, cleanTextLen, quotaInterrupted) {
+    if (quotaInterrupted) return false;
+    if (prevSentThinkingLen > 0 && effectiveThinkingLen < prevSentThinkingLen) {
+      // Never drop a turn whose answer text just appeared or grew!
+      if (cleanTextLen > prevSentTextLen) return false;
+      return true;
+    }
+    return false;
+  }
+
+  function isSyncLockStale(syncingNow, syncStartedAtMs, nowMs = Date.now(), maxAgeMs = 25000) {
+    if (!syncingNow) return false;
+    if (!syncStartedAtMs || !Number.isFinite(syncStartedAtMs)) return true;
+    return nowMs - syncStartedAtMs >= maxAgeMs;
+  }
+
+  function createGuardedRequestPromise(executor, timeoutMs = 15000, hardPadMs = 4000) {
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      let handle = null;
+      const effectiveHardMs = Math.max(50, Number(timeoutMs) + Number(hardPadMs));
+      const hardTimer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        try {
+          if (handle && typeof handle.abort === "function") handle.abort();
+        } catch (_err) {
+          // ignore abort errors
+        }
+        reject(new Error(`Hard timeout after ${effectiveHardMs}ms`));
+      }, effectiveHardMs);
+
+      const finish = (fn, val) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(hardTimer);
+        fn(val);
+      };
+
+      try {
+        handle = executor(
+          (val) => finish(resolve, val),
+          (err) => finish(reject, err instanceof Error ? err : new Error(String(err)))
+        );
+      } catch (err) {
+        finish(reject, err instanceof Error ? err : new Error(String(err)));
+      }
+    });
+  }
+
+  function buildOmniAgentCookieBundle(rawCookies, sourceLabel = `tampermonkey/${SCRIPT_VERSION}`, nowSec = Math.floor(Date.now() / 1000)) {
     const list = Array.isArray(rawCookies) ? rawCookies : [];
     const dedup = new Map();
     for (const c of list) {
       if (!c || !c.name || !isAllowedGoogleCookieDomainForBundle(c.domain)) continue;
+      const exp = typeof c.expirationDate === "number" ? Math.floor(c.expirationDate) : null;
+      if (exp !== null && exp > 0 && exp <= nowSec) continue;
       const dom = String(c.domain || "").trim();
       const path = String(c.path || "/");
       const key = `${dom}|${path}|${c.name}`;
-      if (!dedup.has(key)) {
+      const existing = dedup.get(key);
+      if (!existing || (!existing.value && c.value)) {
         dedup.set(key, {
           name: String(c.name),
           value: String(c.value || ""),
@@ -1546,20 +1622,28 @@
           httpOnly: Boolean(c.httpOnly),
           hostOnly: typeof c.hostOnly === "boolean" ? c.hostOnly : !dom.startsWith("."),
           sameSite: mapCookieSameSiteForBundle(c.sameSite),
-          expirationDate: typeof c.expirationDate === "number" ? Math.floor(c.expirationDate) : null,
+          expirationDate: exp,
         });
       }
     }
     const cookies = Array.from(dedup.values());
-    const hasAuth = cookies.some((c) =>
-      /^(?:SID|HSID|SSID|__Secure-1PSID|__Secure-3PSID|OSID|LSID|__Host-1PLSID|__Host-3PLSID)$/i.test(c.name)
+    const hasGoogleSid = cookies.some((c) => /^(?:SID|HSID|SSID|__Secure-1PSID|__Secure-3PSID)$/i.test(c.name));
+    const hasAccountsAuth = cookies.some(
+      (c) =>
+        /^(?:LSID|__Host-1PLSID|__Host-3PLSID|__Host-GAPS|ACCOUNT_CHOOSER)$/i.test(c.name) ||
+        String(c.domain || "").toLowerCase().replace(/^\.+/, "") === "accounts.google.com"
     );
+    const hasAiStudioAuth = cookies.some((c) => /^(?:OSID|__Secure-OSID)$/i.test(c.name));
+    const hasAuth = hasGoogleSid || hasAccountsAuth || hasAiStudioAuth;
     return {
       format: "cavern_cookie_bundle_v1",
       exportedAtUtc: new Date().toISOString(),
       source: String(sourceLabel || `tampermonkey/${SCRIPT_VERSION}`),
       cookieCount: cookies.length,
       hasAuth,
+      hasGoogleSid,
+      hasAccountsAuth,
+      hasAiStudioAuth,
       cookies,
     };
   }
@@ -1589,6 +1673,7 @@
     mergeCapturedThinking,
     detectQuotaExhaustion,
     splitMergedBuildTurnText,
+    getTimelineMaxSeq,
     appendTimelineEvent,
     extractToolTransitionsFromRoot,
     extractDomTurns,
@@ -1603,6 +1688,10 @@
     rewriteUrlForQuadTile,
     resolveQuadTileInitialUrl,
     createVisibilityShieldDescriptor,
+    computeTurnsFingerprint,
+    shouldSkipTurnCollapse,
+    isSyncLockStale,
+    createGuardedRequestPromise,
     buildOmniAgentCookieBundle,
   };
   if (typeof globalThis !== "undefined") {
@@ -1664,6 +1753,7 @@
     xrayAutoSent: false,
     sentHashes: new Map(), // `${convId}:${eventId}` -> sha256
     sentThinkingLens: new Map(), // `${convId}:${eventId}` -> thinkingChars sent
+    sentTextLens: new Map(), // `${convId}:${eventId}` -> textChars sent
     thoughtVault: {}, // { [convId]: { [eventId]: mergedThinkingText } }
     timelineVault: {}, // { [convId]: [ { seq, tsMs, kind, label, detail } ] }
     hydratedConvs: new Set(),
@@ -1681,6 +1771,14 @@
     netTurnsBuffer: [],
     syncTimer: null,
     syncingNow: false,
+    syncStartedAtMs: 0,
+    pendingSyncRetry: false,
+    syncFailureCount: 0,
+    nextRetryAfterMs: 0,
+    lastUrl: "",
+    observedBody: null,
+    domObserver: null,
+    lastSyncMessage: "",
     uiPanelOpen: false,
     uiConfigOpen: false,
   };
@@ -2200,12 +2298,11 @@
   }
 
   function gmPostOrGet(method, url, headers, bodyObj, timeoutMs = 15000) {
-    return new Promise((resolve, reject) => {
-      if (typeof GM_xmlhttpRequest !== "function") {
-        reject(new Error("GM_xmlhttpRequest not granted."));
-        return;
-      }
-      GM_xmlhttpRequest({
+    if (typeof GM_xmlhttpRequest !== "function") {
+      return Promise.reject(new Error("GM_xmlhttpRequest not granted."));
+    }
+    return createGuardedRequestPromise((resolve, reject) => {
+      return GM_xmlhttpRequest({
         method,
         url,
         headers: {
@@ -2229,8 +2326,11 @@
         ontimeout() {
           reject(new Error(`Timeout contacting ${url}`));
         },
+        onabort() {
+          reject(new Error(`Aborted contacting ${url}`));
+        },
       });
-    });
+    }, timeoutMs, 4000);
   }
 
   async function buildCloudAuthHeaders() {
@@ -2285,6 +2385,7 @@
       liveTurns,
       liveChars,
       timelineFrames: Array.isArray(tl) ? tl.length : 0,
+      timelineSeq: getTimelineMaxSeq(tl),
     };
   }
 
@@ -2304,22 +2405,46 @@
     state.vaultPersistTimer = setTimeout(() => {
       state.vaultPersistTimer = null;
       try {
-        const keys = Object.keys(state.thoughtVault);
-        while (keys.length > 8) {
-          const oldest = keys.shift();
-          delete state.thoughtVault[oldest];
-        }
-        const tKeys = Object.keys(state.timelineVault);
-        while (tKeys.length > 8) {
-          const oldest = tKeys.shift();
-          delete state.timelineVault[oldest];
-        }
-        const serializedThoughts = JSON.stringify(state.thoughtVault);
-        if (serializedThoughts.length <= 240000) {
+        const activeConvId = extractConvIdFromUrl(window.location.href);
+        const evictOldest = (obj, maxBytes, maxConvs) => {
+          const keys = Object.keys(obj);
+          while (keys.length > maxConvs) {
+            const idx = keys.findIndex((k) => k !== activeConvId);
+            const dropKey = idx >= 0 ? keys.splice(idx, 1)[0] : keys.shift();
+            if (dropKey) delete obj[dropKey];
+          }
+          let serialized = JSON.stringify(obj);
+          while (serialized.length > maxBytes) {
+            const remKeys = Object.keys(obj).filter((k) => k !== activeConvId);
+            if (remKeys.length > 0) {
+              delete obj[remKeys[0]];
+              serialized = JSON.stringify(obj);
+              continue;
+            }
+            // Trim active conv if it alone exceeds budget
+            const active = obj[activeConvId];
+            if (Array.isArray(active) && active.length > 40) {
+              obj[activeConvId] = active.slice(-Math.floor(active.length / 2));
+              serialized = JSON.stringify(obj);
+              continue;
+            }
+            if (active && typeof active === "object") {
+              const turnKeys = Object.keys(active);
+              if (turnKeys.length > 2) {
+                delete active[turnKeys[0]];
+                serialized = JSON.stringify(obj);
+                continue;
+              }
+            }
+            break;
+          }
+          return serialized.length <= maxBytes;
+        };
+
+        if (evictOldest(state.thoughtVault, 240000, 8)) {
           writeStoredJson(state.thoughtVault, STORAGE_KEY_THOUGHTS);
         }
-        const serializedTimeline = JSON.stringify(state.timelineVault);
-        if (serializedTimeline.length <= 240000) {
+        if (evictOldest(state.timelineVault, 240000, 8)) {
           writeStoredJson(state.timelineVault, STORAGE_KEY_TIMELINE);
         }
       } catch (_err) {
@@ -2428,15 +2553,6 @@
     updateUi();
   }
 
-  function computeTurnsFingerprint(convId, turns, vaultStats) {
-    let acc = `${convId}|${turns.length}|${vaultStats.liveChars}|${vaultStats.timelineFrames}`;
-    for (let i = Math.max(0, turns.length - 4); i < turns.length; i++) {
-      const t = turns[i];
-      acc += `|${t.eventId}:${t.role}:${(t.text || "").length}:${(t.thinking || "").length}:${t.quotaInterrupted ? 1 : 0}:${(t.tools || []).length}`;
-    }
-    return acc;
-  }
-
   function harvestLiveDomThoughtsNow() {
     if (state.paused) return 0;
     state.lastHarvestMs = Date.now();
@@ -2469,11 +2585,12 @@
         return Math.max(1, afterStats.liveChars - beforeStats.liveChars);
       }
 
-      if (afterStats.liveChars > beforeStats.liveChars || afterStats.timelineFrames > beforeStats.timelineFrames) {
+      if (afterStats.liveChars > beforeStats.liveChars || afterStats.timelineSeq > beforeStats.timelineSeq) {
         markLiveThoughtsCaptured();
         return Math.max(1, afterStats.liveChars - beforeStats.liveChars);
       }
       if (changed) {
+        state.vaultDirty = true;
         scheduleSync();
       }
     } catch (_err) {
@@ -2600,11 +2717,14 @@
                   const reader = cloned.body.getReader();
                   const streamDec = new TextDecoder();
                   let fullBuf = "";
+                  let totalReadBytes = 0;
+                  const MAX_STREAM_READ_BYTES = MAX_NET_BODY_BYTES * 2;
                   const pump = () => {
                     reader
                       .read()
                       .then(({ done, value }) => {
                         if (value && value.byteLength > 0) {
+                          totalReadBytes += value.byteLength;
                           const chunkTxt = streamDec.decode(value, { stream: !done });
                           if (fullBuf.length < MAX_NET_BODY_BYTES) {
                             fullBuf += chunkTxt;
@@ -2613,7 +2733,14 @@
                             recordPassiveNetworkSample(method, urlStr, resp.status, ct, chunkTxt, true);
                           }
                         }
-                        if (done) {
+                        if (done || totalReadBytes >= MAX_STREAM_READ_BYTES) {
+                          if (!done) {
+                            try {
+                              reader.cancel().catch(() => {});
+                            } catch (_cancelErr) {
+                              // ignore
+                            }
+                          }
                           if (fullBuf.trim()) {
                             recordPassiveNetworkSample(method, urlStr, resp.status, ct, fullBuf, false);
                           }
@@ -2803,7 +2930,17 @@
   }
 
   async function syncNow(forceAll = false, retryAfterHydrate = true) {
-    if (state.paused || state.syncingNow) return;
+    if (state.paused) return;
+    if (state.syncingNow) {
+      if (isSyncLockStale(state.syncingNow, state.syncStartedAtMs, Date.now(), 25000)) {
+        state.syncingNow = false;
+        state.syncStartedAtMs = 0;
+        state.lastError = "Sync auto-recovered after stale lock (>25s)";
+      } else {
+        state.pendingSyncRetry = true;
+        return;
+      }
+    }
     try {
       tryAutoSavePendingSecretInput();
     } catch (cfgErr) {
@@ -2823,6 +2960,8 @@
       return;
     }
     state.syncingNow = true;
+    state.syncStartedAtMs = Date.now();
+    state.pendingSyncRetry = false;
     state.status = "syncing";
     updateUi();
 
@@ -2868,12 +3007,21 @@
         const cleanThinking = redactSecrets(mergedThinking || "", state.pairSecret);
         const cacheKey = `${convId}:${turn.eventId}`;
         const prevSentThinkingLen = state.sentThinkingLens.get(cacheKey) || 0;
-        // Client-side collapse guard: never overwrite richer thinking with shorter thinking, UNLESS text or quotaInterrupted newly appeared
+        const prevSentTextLen = state.sentTextLens.get(cacheKey) || 0;
+        // Client-side collapse guard: preserve richer vault thinking and NEVER drop a turn whose answer text grew!
         const effectiveThinking =
           prevSentThinkingLen > cleanThinking.length && vault[turn.eventId]
             ? redactSecrets(vault[turn.eventId], state.pairSecret)
             : cleanThinking;
-        if (prevSentThinkingLen > 0 && effectiveThinking.length < prevSentThinkingLen && !turn.quotaInterrupted) {
+        if (
+          shouldSkipTurnCollapse(
+            prevSentThinkingLen,
+            effectiveThinking.length,
+            prevSentTextLen,
+            cleanText.length,
+            Boolean(turn.quotaInterrupted)
+          )
+        ) {
           continue;
         }
         const turnTimeline = Array.isArray(turn.timeline) ? turn.timeline.slice(-60) : [];
@@ -3012,6 +3160,10 @@
             if (item.thinkingChars > prevLen) {
               state.sentThinkingLens.set(item._cacheKey, item.thinkingChars);
             }
+            const prevTextLen = state.sentTextLens.get(item._cacheKey) || 0;
+            if (item.textChars > prevTextLen) {
+              state.sentTextLens.set(item._cacheKey, item.textChars);
+            }
           }
         }
         state.syncedTurns += eventsToSend.length;
@@ -3019,11 +3171,14 @@
         state.lastSyncUtc = new Date().toISOString();
       }
       state.vaultDirty = false;
+      state.syncFailureCount = 0;
+      state.nextRetryAfterMs = 0;
       schedulePersistThoughtVault();
 
       // Anti-Sync-Loop Guard: only hydrate once if downgrade occurred, and record sentHashes so it never loops infinitely
       if (totalSkippedDowngrades > 0 && retryAfterHydrate) {
         state.syncingNow = false;
+        state.syncStartedAtMs = 0;
         await hydrateThoughtVaultFromTiers(convId, true);
         return;
       }
@@ -3037,9 +3192,19 @@
     } catch (err) {
       state.lastError = String(err && err.message ? err.message : err);
       state.status = "error";
+      state.vaultDirty = true;
+      state.syncFailureCount = Math.min(10, (state.syncFailureCount || 0) + 1);
+      const backoffMs = Math.min(30000, 3000 * Math.pow(2, Math.min(state.syncFailureCount - 1, 3)));
+      state.nextRetryAfterMs = Date.now() + backoffMs;
     } finally {
       state.syncingNow = false;
+      state.syncStartedAtMs = 0;
+      const shouldRetrySoon = state.pendingSyncRetry && !state.paused;
+      state.pendingSyncRetry = false;
       updateUi();
+      if (shouldRetrySoon) {
+        scheduleSync();
+      }
     }
   }
 
@@ -4338,14 +4503,24 @@
     const hasGmCookie = typeof GM_cookie !== "undefined" && GM_cookie && typeof GM_cookie.list === "function";
     if (!hasGmCookie) {
       state.lastError =
-        'GM_cookie indisponível neste Tampermonkey. Instale "Cookie-Editor" na loja oficial de extensões do Edge (1 toque -> Export JSON) e cole no OmniAgent!';
+        'GM_cookie indisponível neste Tampermonkey. Use o botão "Login Google" direto no OmniAgent OU instale a extensão "Cavern Unframe" / "Cookie-Editor".';
       updateUi();
       return;
     }
-    const readDomain = (domain) =>
+    const readQuery = (query) =>
       new Promise((resolve) => {
+        let done = false;
+        const timer = setTimeout(() => {
+          if (!done) {
+            done = true;
+            resolve([]);
+          }
+        }, 4000);
         try {
-          GM_cookie.list({ domain }, (cookies, err) => {
+          GM_cookie.list(query, (cookies, err) => {
+            if (done) return;
+            done = true;
+            clearTimeout(timer);
             if (err || !Array.isArray(cookies)) {
               resolve([]);
               return;
@@ -4353,20 +4528,33 @@
             resolve(cookies);
           });
         } catch (_err) {
-          resolve([]);
+          if (!done) {
+            done = true;
+            clearTimeout(timer);
+            resolve([]);
+          }
         }
       });
     try {
-      const [c1, c2, c3, c4] = await Promise.all([
-        readDomain("google.com"),
-        readDomain("aistudio.google.com"),
-        readDomain("accounts.google.com"),
-        readDomain("google.com.br"),
-      ]);
-      const bundle = buildOmniAgentCookieBundle([...c1, ...c2, ...c3, ...c4], `tampermonkey/${SCRIPT_VERSION}`);
+      const queries = [
+        { url: "https://aistudio.google.com/" },
+        { url: "https://accounts.google.com/" },
+        { url: "https://www.google.com/" },
+        { url: "https://clients6.google.com/" },
+        { url: "https://apis.google.com/" },
+        { url: "https://www.google.com.br/" },
+        { domain: "google.com" },
+        { domain: "aistudio.google.com" },
+        { domain: "accounts.google.com" },
+        { domain: "clients6.google.com" },
+        { domain: "apis.google.com" },
+        { domain: "google.com.br" },
+      ];
+      const lists = await Promise.all(queries.map((q) => readQuery(q)));
+      const bundle = buildOmniAgentCookieBundle(lists.flat(), `tampermonkey/${SCRIPT_VERSION}`);
       if (!bundle.cookies.length || !bundle.hasAuth) {
         state.lastError =
-          'Tampermonkey retornou sem cookies HttpOnly (ative Config Mode: Advanced -> Allow cookies: All, OU use a extensão oficial "Cookie-Editor" no Edge -> Export JSON).';
+          'Tampermonkey retornou sem cookies HttpOnly (ative Config Mode: Advanced -> Allow cookies: All, OU use o novo botão "Login Google" direto no OmniAgent).';
         updateUi();
         return;
       }
@@ -4376,8 +4564,14 @@
         updateUi();
         return;
       }
-      state.lastError = "";
-      state.lastSyncMessage = `Sessão Google copiada (${bundle.cookieCount} cookies)! Abra OmniAgent -> Quad 2x2 -> Colar Sessão.`;
+      if (!bundle.hasAccountsAuth) {
+        state.lastError =
+          `Aviso: ${bundle.cookieCount} cookies copiados, mas o Tampermonkey ocultou accounts.google.com (LSID). Se voltar pro login no OmniAgent, use o botão "Login Google" lá dentro!`;
+        state.lastSyncMessage = `Sessão parcial (${bundle.cookieCount} cookies, sem LSID).`;
+      } else {
+        state.lastError = "";
+        state.lastSyncMessage = `Sessão Google completa copiada (${bundle.cookieCount} cookies, SID+LSID OK)! Abra OmniAgent -> Quad 2x2 -> Colar Sessão.`;
+      }
       updateUi();
     } catch (err) {
       state.lastError = `Erro ao exportar sessão: ${err && err.message ? err.message : String(err)}`;
@@ -4434,22 +4628,15 @@
     return null;
   }
 
-  function startDomObserver() {
-    if (isQuadChildTile && !isAiStudioHost) {
-      return;
-    }
-    mountUi();
-    if (isQuadHostPage) {
-      toggleQuadView(true);
-      return;
-    }
-    if (!isAiStudioHost) {
-      // Lightweight launcher only on general websites / Google / Bing / MSN (zero observers or network hooks)
-      return;
-    }
-
+  function ensureDomObserverAttached() {
     const target = document.body || document.documentElement;
     if (!target) return;
+    if (state.domObserver && state.observedBody === target) return;
+    try {
+      if (state.domObserver) state.domObserver.disconnect();
+    } catch (_err) {
+      // ignore disconnect errors
+    }
     const obs = new MutationObserver((mutations) => {
       if (!uiRefs || !uiRefs.host || !uiRefs.host.isConnected) {
         mountUi();
@@ -4483,13 +4670,58 @@
       scheduleLiveHarvest();
     });
     obs.observe(target, { childList: true, subtree: true, characterData: true });
-    // Continuous 1.5s watchdog harvests live thoughts, polls 2x2 Quad/Mesh auto-poke signals, and avoids sync loops
+    state.domObserver = obs;
+    state.observedBody = target;
+  }
+
+  function startDomObserver() {
+    if (isQuadChildTile && !isAiStudioHost) {
+      return;
+    }
+    mountUi();
+    if (isQuadHostPage) {
+      toggleQuadView(true);
+      return;
+    }
+    if (!isAiStudioHost) {
+      // Lightweight launcher only on general websites / Google / Bing / MSN (zero observers or network hooks)
+      return;
+    }
+
+    state.lastUrl = window.location.href;
+    ensureDomObserverAttached();
+    // Continuous 1.5s anti-stall watchdog: self-heals MutationObserver, detects SPA navigation, recovers stale sync locks, and flushes dirty turns
     setInterval(() => {
       if (!uiRefs || !uiRefs.host || !uiRefs.host.isConnected) {
         mountUi();
       }
       if (!state.paused && isAiStudioHost) {
-        harvestLiveDomThoughtsNow();
+        ensureDomObserverAttached();
+        const curUrl = window.location.href;
+        if (curUrl !== state.lastUrl) {
+          state.lastUrl = curUrl;
+          state.lastDomFingerprint = "";
+          state.vaultDirty = true;
+          harvestLiveDomThoughtsNow();
+          scheduleSync();
+        } else {
+          harvestLiveDomThoughtsNow();
+        }
+        if (state.syncingNow && isSyncLockStale(state.syncingNow, state.syncStartedAtMs, Date.now(), 25000)) {
+          state.syncingNow = false;
+          state.syncStartedAtMs = 0;
+          state.vaultDirty = true;
+        }
+        if (
+          state.vaultDirty &&
+          !state.syncingNow &&
+          !state.syncTimer &&
+          !state.liveFlushTimer &&
+          state.pairSecret &&
+          Date.now() >= (state.nextRetryAfterMs || 0)
+        ) {
+          syncNow(false);
+        }
         pollQuadAndMeshSignals();
       }
       if (state.liveCapturingUntilMs > 0 && Date.now() >= state.liveCapturingUntilMs) {

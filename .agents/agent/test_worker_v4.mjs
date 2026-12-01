@@ -920,7 +920,7 @@ test("W65.3 Tampermonkey v1.4.0 computeLocalFsKey HMAC parity, merged Build turn
   sandbox.globalThis = sandbox;
   vm.runInNewContext(src, sandbox);
   const tmExports = sandbox.__CAVERN_TM_EXPORTS__;
-  assert.equal(tmExports.SCRIPT_VERSION, "1.4.4");
+  assert.equal(tmExports.SCRIPT_VERSION, "1.4.5");
   assert.ok(src.includes("// @grant        GM_cookie"));
   assert.ok(src.includes("// @updateURL    https://raw.githubusercontent.com/guumachadooo/Cavern/master/.agents/agent/aistudio_cloud_mirror.user.js"));
   assert.ok(src.includes("// @connect      127.0.0.1"));
@@ -1085,7 +1085,7 @@ test("W65.5 Tampermonkey v1.4.2 host classifier, first-party Quad 2x2 host URL, 
   const tm = sandbox.__CAVERN_TM_EXPORTS__;
 
   // 1. Metadata & CSP invariants preserved
-  assert.equal(tm.SCRIPT_VERSION, "1.4.4");
+  assert.equal(tm.SCRIPT_VERSION, "1.4.5");
   assert.ok(src.includes("// @match        https://www.bing.com/*"));
   assert.ok(src.includes("// @match        https://ntp.msn.com/*"));
   assert.ok(src.includes("// @grant        GM_openInTab"));
@@ -1289,4 +1289,130 @@ test("W65.6 Tampermonkey v1.4.3 direct AI Studio Quad mode + Edge MV3 unframe & 
   ]);
   assert.equal(noAuthBundle.hasAuth, false);
 });
+
+test("W65.10 BP_QUAD_AUTH_COOKIE_AND_ANTISTALL Q1: userscript v1.4.5 hard timeout recovery, monotonic timelineSeq >240, collapse guard with new reply text, cookie bundle hasAccountsAuth & Edge ext v1.0.2", async () => {
+  const vm = await import("node:vm");
+  const src = fs.readFileSync(path.resolve(__dirname, "aistudio_cloud_mirror.user.js"), "utf8");
+  const sandbox = {
+    globalThis: {},
+    crypto: globalThis.crypto,
+    TextEncoder,
+    TextDecoder,
+    URL,
+    Buffer,
+    setTimeout,
+    clearTimeout,
+    CompressionStream: globalThis.CompressionStream,
+    DecompressionStream: globalThis.DecompressionStream,
+    Response: globalThis.Response,
+    console,
+  };
+  sandbox.globalThis = sandbox;
+  vm.runInNewContext(src, sandbox);
+  const tm = sandbox.__CAVERN_TM_EXPORTS__;
+
+  // 1. Hard-timeout wrapper recovers dropped GM_xmlhttpRequest callback & aborts handle
+  let aborted = false;
+  await assert.rejects(
+    () =>
+      tm.createGuardedRequestPromise(
+        (_resolve, _reject) => ({
+          abort: () => {
+            aborted = true;
+          },
+        }),
+        40,
+        20
+      ),
+    /Hard timeout after 60ms/
+  );
+  assert.equal(aborted, true);
+
+  // Normal callback resolves cleanly before timeout
+  const okVal = await tm.createGuardedRequestPromise((resolve) => {
+    setTimeout(() => resolve({ status: 200, ok: true }), 10);
+    return { abort: () => {} };
+  }, 500, 100);
+  assert.equal(okVal.status, 200);
+
+  // 2. Stale sync lock recovery detects stuck lock >= 25s
+  assert.equal(tm.isSyncLockStale(false, 1000, 999999, 25000), false);
+  assert.equal(tm.isSyncLockStale(true, 10000, 20000, 25000), false);
+  assert.equal(tm.isSyncLockStale(true, 10000, 35000, 25000), true);
+  assert.equal(tm.isSyncLockStale(true, 0, 35000, 25000), true);
+
+  // 3. Monotonic timelineSeq increments cleanly past 240 truncated frames
+  const timeline = [];
+  for (let i = 1; i <= 265; i++) {
+    tm.appendTimelineEvent(timeline, "TOOL_DONE", `Step ${i}`, `Detail ${i}`, 1700000000000 + i);
+  }
+  assert.ok(timeline.length <= 240, "Timeline must stay bounded at <= 240 frames");
+  const lastSeq = timeline[timeline.length - 1].seq;
+  assert.equal(lastSeq, 265, "timelineSeq must increment monotonically past 240");
+
+  // 4. Fingerprint reacts to tail text mutations & timelineSeq advances even when length is unchanged
+  const fpA = tm.computeTurnsFingerprint("conv1", [{ eventId: "m1", role: "model", text: "alpha beta", thinking: "plan 1" }], {
+    liveChars: 6,
+    timelineSeq: 265,
+  });
+  const fpB = tm.computeTurnsFingerprint("conv1", [{ eventId: "m1", role: "model", text: "alpha gama", thinking: "plan 1" }], {
+    liveChars: 6,
+    timelineSeq: 265,
+  });
+  const fpC = tm.computeTurnsFingerprint("conv1", [{ eventId: "m1", role: "model", text: "alpha beta", thinking: "plan 1" }], {
+    liveChars: 6,
+    timelineSeq: 266,
+  });
+  assert.notEqual(fpA, fpB);
+  assert.notEqual(fpA, fpC);
+
+  // 5. Collapse guard drops pure collapsed overwrite without new text, but NEVER drops when reply text grew or quotaInterrupted
+  assert.equal(tm.shouldSkipTurnCollapse(1200, 0, 50, 50, false), true);
+  assert.equal(tm.shouldSkipTurnCollapse(1200, 0, 50, 420, false), false);
+  assert.equal(tm.shouldSkipTurnCollapse(1200, 0, 50, 50, true), false);
+  assert.equal(tm.shouldSkipTurnCollapse(1200, 1200, 50, 50, false), false);
+
+  // 6. Cookie bundle filters expired cookies, prefers non-empty values & reports hasAccountsAuth / hasGoogleSid / hasAiStudioAuth
+  const nowSec = 1800000000;
+  const partialBundle = tm.buildOmniAgentCookieBundle(
+    [
+      { name: "__Secure-1PSID", value: "", domain: ".google.com", path: "/", secure: true, httpOnly: true, expirationDate: nowSec + 3600 },
+      { name: "__Secure-1PSID", value: "live_sid", domain: ".google.com", path: "/", secure: true, httpOnly: true, expirationDate: nowSec + 3600 },
+      { name: "OSID", value: "live_osid", domain: "aistudio.google.com", path: "/", secure: true, httpOnly: true, hostOnly: true },
+      { name: "EXPIRED_SID", value: "old", domain: ".google.com", path: "/", secure: true, expirationDate: nowSec - 10 },
+    ],
+    "tampermonkey/1.4.5",
+    nowSec
+  );
+  assert.equal(partialBundle.cookieCount, 2);
+  assert.equal(partialBundle.hasGoogleSid, true);
+  assert.equal(partialBundle.hasAiStudioAuth, true);
+  assert.equal(partialBundle.hasAccountsAuth, false);
+  assert.equal(partialBundle.hasAuth, true);
+  assert.equal(partialBundle.cookies.find((c) => c.name === "__Secure-1PSID").value, "live_sid");
+
+  const fullBundle = tm.buildOmniAgentCookieBundle(
+    [
+      { name: "__Secure-1PSID", value: "live_sid", domain: ".google.com", path: "/", secure: true, httpOnly: true },
+      { name: "__Host-1PLSID", value: "live_lsid", domain: "accounts.google.com", path: "/", secure: true, httpOnly: true, hostOnly: true },
+      { name: "OSID", value: "live_osid", domain: "aistudio.google.com", path: "/", secure: true, httpOnly: true, hostOnly: true },
+    ],
+    "tampermonkey/1.4.5",
+    nowSec
+  );
+  assert.equal(fullBundle.hasAccountsAuth, true);
+  assert.equal(fullBundle.hasGoogleSid, true);
+  assert.equal(fullBundle.hasAiStudioAuth, true);
+
+  // 7. Edge MV3 extension upgraded to 1.0.2 with accounts.google.com host permission & hasAccountsAuth telemetry
+  const extDir = path.resolve(__dirname, "edge_unframe_ext");
+  const manifest = JSON.parse(fs.readFileSync(path.join(extDir, "manifest.json"), "utf8"));
+  assert.equal(manifest.version, "1.0.2");
+  assert.ok(manifest.host_permissions.includes("https://accounts.google.com/*"));
+  const popupJs = fs.readFileSync(path.join(extDir, "popup.js"), "utf8");
+  assert.ok(popupJs.includes("hasAccountsAuth"));
+  assert.ok(popupJs.includes("hasGoogleSid"));
+  assert.ok(popupJs.includes("cavern-edge-unframe-ext/1.0.2"));
+});
+
 

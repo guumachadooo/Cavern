@@ -62,10 +62,10 @@
     return ok;
   }
 
-  function getAllCookiesForDomain(domain) {
+  function getAllCookiesForQuery(query) {
     return new Promise((resolve) => {
       try {
-        chrome.cookies.getAll({ domain }, (list) => {
+        chrome.cookies.getAll(query, (list) => {
           if (chrome.runtime && chrome.runtime.lastError) {
             resolve([]);
             return;
@@ -81,20 +81,33 @@
   async function handleCopySession() {
     if (!btnCopy) return;
     btnCopy.disabled = true;
-    setStatus("Lendo cookies de sessao do Google (incluindo HttpOnly)...", "");
+    setStatus("Lendo cookies de sessao do Google (incluindo HttpOnly e accounts.google.com)...", "");
     try {
-      const [c1, c2, c3, c4] = await Promise.all([
-        getAllCookiesForDomain("google.com"),
-        getAllCookiesForDomain("aistudio.google.com"),
-        getAllCookiesForDomain("accounts.google.com"),
-        getAllCookiesForDomain("google.com.br"),
-      ]);
-      const merged = [...c1, ...c2, ...c3, ...c4];
+      const queries = [
+        { url: "https://aistudio.google.com/" },
+        { url: "https://accounts.google.com/" },
+        { url: "https://www.google.com/" },
+        { url: "https://clients6.google.com/" },
+        { url: "https://apis.google.com/" },
+        { url: "https://www.google.com.br/" },
+        { domain: "google.com" },
+        { domain: "aistudio.google.com" },
+        { domain: "accounts.google.com" },
+        { domain: "clients6.google.com" },
+        { domain: "apis.google.com" },
+        { domain: "google.com.br" },
+      ];
+      const lists = await Promise.all(queries.map((q) => getAllCookiesForQuery(q)));
+      const merged = lists.flat();
+      const nowSec = Math.floor(Date.now() / 1000);
       const dedup = new Map();
       for (const c of merged) {
         if (!c || !c.name || !isAllowedGoogleCookieDomain(c.domain)) continue;
+        const exp = typeof c.expirationDate === "number" ? Math.floor(c.expirationDate) : null;
+        if (exp !== null && exp > 0 && exp <= nowSec) continue;
         const key = `${c.domain}|${c.path || "/"}|${c.name}`;
-        if (!dedup.has(key)) {
+        const existing = dedup.get(key);
+        if (!existing || (!existing.value && c.value)) {
           dedup.set(key, {
             name: String(c.name),
             value: String(c.value || ""),
@@ -104,7 +117,7 @@
             httpOnly: Boolean(c.httpOnly),
             hostOnly: Boolean(c.hostOnly),
             sameSite: mapSameSite(c.sameSite),
-            expirationDate: typeof c.expirationDate === "number" ? Math.floor(c.expirationDate) : null,
+            expirationDate: exp,
           });
         }
       }
@@ -113,12 +126,23 @@
         setStatus("Nenhum cookie do Google encontrado. Abra aistudio.google.com neste perfil primeiro.", "err");
         return;
       }
-      const hasAuth = cookies.some((c) => /^(?:SID|HSID|SSID|__Secure-1PSID|__Secure-3PSID|OSID)$/i.test(c.name));
+      const hasGoogleSid = cookies.some((c) => /^(?:SID|HSID|SSID|__Secure-1PSID|__Secure-3PSID)$/i.test(c.name));
+      const hasAccountsAuth = cookies.some(
+        (c) =>
+          /^(?:LSID|__Host-1PLSID|__Host-3PLSID|__Host-GAPS|ACCOUNT_CHOOSER)$/i.test(c.name) ||
+          String(c.domain || "").toLowerCase().replace(/^\.+/, "") === "accounts.google.com"
+      );
+      const hasAiStudioAuth = cookies.some((c) => /^(?:OSID|__Secure-OSID)$/i.test(c.name));
+      const hasAuth = hasGoogleSid || hasAccountsAuth || hasAiStudioAuth;
       const bundle = {
         format: "cavern_cookie_bundle_v1",
         exportedAtUtc: new Date().toISOString(),
-        source: "cavern-edge-unframe-ext/1.0.1",
+        source: "cavern-edge-unframe-ext/1.0.2",
         cookieCount: cookies.length,
+        hasAuth,
+        hasGoogleSid,
+        hasAccountsAuth,
+        hasAiStudioAuth,
         cookies,
       };
       const copied = await copyTextSafe(JSON.stringify(bundle));
@@ -126,8 +150,13 @@
         setStatus("Nao foi possivel acessar a area de transferencia neste popup.", "err");
         return;
       }
-      const authNote = hasAuth ? "sessao Google detectada (HttpOnly OK)" : "aviso: faca login no AI Studio antes";
-      setStatus(`Copiado! ${cookies.length} cookies (${authNote}). Abra o OmniAgent -> Quad 2x2 -> Colar Sessao.`, "ok");
+      let authNote = "sessao Google completa (SID+LSID OK)";
+      if (!hasAuth) {
+        authNote = "aviso: faca login no AI Studio antes";
+      } else if (!hasAccountsAuth) {
+        authNote = "aviso: faltou cookie de accounts.google.com (use Login Google no OmniAgent se voltar ao login)";
+      }
+      setStatus(`Copiado! ${cookies.length} cookies (${authNote}). Abra o OmniAgent -> Quad 2x2 -> Colar Sessao.`, hasAccountsAuth ? "ok" : "");
     } catch (err) {
       setStatus(`Erro: ${err && err.message ? err.message : String(err)}`, "err");
     } finally {

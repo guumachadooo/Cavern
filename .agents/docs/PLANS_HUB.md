@@ -50,7 +50,7 @@
 
 ## 4. Live Machine-Synced Inventory
 <!-- HUB:AUTO_START -->
-HUB_STATS|blueprints=15 (done=6, partial=7, active=0, deferred=1, superseded=1)|archived_done=12|min_score=100/100|open_conflicts=0|monoliths_gt2000=0
+HUB_STATS|blueprints=16 (done=7, partial=7, active=0, deferred=1, superseded=1)|archived_done=12|min_score=100/100|open_conflicts=0|monoliths_gt2000=0
 
 | Blueprint ID | Status | Score | Tier | H2+ Stubs | Hygiene / Lineage Note |
 | :--- | :---: | :---: | :---: | :---: | :--- |
@@ -64,6 +64,7 @@ HUB_STATS|blueprints=15 (done=6, partial=7, active=0, deferred=1, superseded=1)|
 | `BP_LEGACY_CAVERN_CORE_AND_SUITE_PARITY` | `DONE` | `100/100` | `T3` | `1` | ALL H1 slices (W57.1-W57.4) DONE & QA PASS (CRIT=0/HIGH=0); Track B S25U Scarlett sweep QA next |
 | `BP_OMNISCIENT_SPATIAL_OBJECT_CORTEX` | `DEFERRED` | `100/100` | `T3` | `2` | resolved=Phase-A W1-W3 shipped in T6; Phase-B W4 local INT4 LLM deferred & MUST execute in isolated :worker p |
 | `BP_QA_V3_CHAOS_HEADROOM_AND_SCARLETT_DELTA` | `DONE` | `100/100` | `T3` | `2` | ALL H1 slices (W59.1-W60.3) DONE & verified: 61/61 C# + 23/23 py + 8/8 C11 + 6/6 CI-parity 0e/0w + 40/40 QA co |
+| `BP_QUAD_AUTH_COOKIE_AND_ANTISTALL` | `DONE` | `100/100` | `T1` | `0` | W1 complete: Q1 18/18 PASS, Q2 OmniAgent v2.3.27 CI Run #27 0e/0w PASS & live-installed on S25U SDK 37 |
 | `BP_SCARLETT_PROAUDIO_STABILITY_AND_LIVE_QA` | `PARTIAL` | `100/100` | `T2` | `1` | W1 native/C# code DONE (v2.9.80); W2-LiveReverify physical Scarlett 2i2 Gen4 S25U test pending. |
 | `BP_TRACKB_LIVE_QA_REMEDIATION` | `PARTIAL` | `100/100` | `T2` | `0` | v2.9.111 live S25U verified PASS on SmartCleanInspector=22ms, ui.tabs_and_settings PASS, ui.modals_smoke PASS  |
 | `BP_V3_AI_SPATIAL_MODULAR_UX_ROADMAP` | `PARTIAL` | `100/100` | `T3` | `1` | ALL H1 slices (`W53.0`, `W53.Q1–Q4`, `W53.1`, `W53.1b`, `W53.2`, `W53.3`, `W53.4`, `W53.5`, `W53.6`) DONE & CI |
