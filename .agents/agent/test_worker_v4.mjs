@@ -1519,8 +1519,9 @@ test("W65.12 QuadEmbeddedBridgeScript busy-guard, top + new_chat menu, dynamic M
       matchesSingle(sel) {
         const s = sel.trim();
         if (!s) return false;
-        if (s.includes(" ")) {
-          const parts = s.split(/\s+/);
+        const descParts = s.split(/\s+(?![^\[]*\])/);
+        if (descParts.length > 1) {
+          const parts = descParts;
           if (!this.matchesSingle(parts[parts.length - 1])) return false;
           let anc = this.parentElement;
           for (let i = parts.length - 2; i >= 0; i--) {
@@ -1827,15 +1828,10 @@ test("W65.12 QuadEmbeddedBridgeScript busy-guard, top + new_chat menu, dynamic M
     sandbox.window.addEventListener = () => {};
     vm.runInNewContext(coreJs, sandbox);
     return {
-      win: sandbox,
-      topPlusBtn,
-      attachPlusBtn,
-      settingsBtn,
-      getMode: () => currentMode,
-      getModel: () => currentModel,
-      getTurns: () => turnsWrap.children.length,
-      getEscapes: () => escapeCount,
-      hasOverlay: () => Boolean(activeOverlay),
+      win: sandbox, body, turnsWrap, makeEl,
+      topPlusBtn, attachPlusBtn, settingsBtn,
+      getMode: () => currentMode, getModel: () => currentModel,
+      getTurns: () => turnsWrap.children.length, getEscapes: () => escapeCount, hasOverlay: () => Boolean(activeOverlay),
     };
   }
 
@@ -1929,8 +1925,26 @@ test("W65.12 QuadEmbeddedBridgeScript busy-guard, top + new_chat menu, dynamic M
     assert.equal(badRes.status, "model_not_found");
     assert.equal(h.hasOverlay(), false);
   }
+
+  // 5. W2: Build DOM button.model-name turns, mode-stop isolation, visibleErrors & topLeftControls
+  {
+    const h = createHarness({ modes: ["DEFAULT", "PLAN", "MAX"], initialMode: "MAX" });
+    h.turnsWrap.children = [];
+    h.turnsWrap.appendChild(h.makeEl("button", { className: "model-name", text: "Gemini 4 Neon", rect: { left: 20, top: 200, width: 120, height: 22 } }));
+    h.turnsWrap.appendChild(h.makeEl("div", { className: "error-banner", text: "Permission denied. Please check your account permissions and project settings.", rect: { left: 20, top: 240, width: 420, height: 50 } }));
+    const insp = await new Promise((r) => h.win.__omniInspectDom({ mode: "all_buttons" }, r));
+    assert.equal(insp.turnCount, 1);
+    assert.ok(Array.isArray(insp.visibleErrors) && insp.visibleErrors.some((e) => /Permission denied/i.test(e)));
+    assert.ok(Array.isArray(insp.topLeftControls) && insp.topLeftControls.length > 0);
+    // Polluted settings overlay + clean button.mode-stop list: only mode-stop items returned
+    const poll = h.makeEl("div", { className: "cdk-overlay-pane", rect: { left: 600, top: 50, width: 300, height: 400 } });
+    poll.appendChild(h.makeEl("button", { text: "Download app", rect: { left: 620, top: 80, width: 140, height: 32 } }));
+    h.body.appendChild(poll);
+    const msWrap = h.makeEl("div", { className: "mode-picker", rect: { left: 260, top: 680, width: 180, height: 110 } });
+    for (const m of ["DEFAULT", "PLAN", "MAX"]) msWrap.appendChild(h.makeEl("button", { className: "mode-stop", text: m, rect: { left: 265, top: 690, width: 60, height: 28 } }));
+    h.body.appendChild(msWrap);
+    const listed = await new Promise((r) => h.win.__omniSetMode({ listOnly: true }, r));
+    assert.equal(listed.ok, true);
+    assert.deepEqual(Array.from(listed.availableModes, (m) => m.text), ["DEFAULT", "PLAN", "MAX"]);
+  }
 });
-
-
-
-
