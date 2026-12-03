@@ -707,6 +707,7 @@ public partial class MainActivity : Activity, ICavernizeApp {
         AndroidRuntimeTelemetry.DetachFrameMetrics(this);
         AppLogger.CriticalEventLogged -= OnCriticalLogEvent;
         LiveDiagnosticBridgeService.StateChanged -= OnLiveBridgeStateChanged;
+        DetachOnnxModelCacheWarmedHook();
         LiveDiagnosticBridgeService.StopDirectAgentBridge();
         LiveDiagnosticBridgeService.UnregisterAppHost(this);
         if (store == null || !store.LiveBridgeStandbyEnabled) {

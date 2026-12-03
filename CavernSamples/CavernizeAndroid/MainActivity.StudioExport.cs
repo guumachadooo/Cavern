@@ -1026,7 +1026,8 @@ public partial class MainActivity {
     }
 
     bool IsComposableExportNeuralReady(StudioComposableExportOptions opts, out bool runtimeInstalled) {
-        runtimeInstalled = OnnxRuntimeInstallerService.IsRuntimeInstalled(this);
+        EnsureOnnxModelCacheWarmedHook();
+        runtimeInstalled = OnnxRuntimeInstallerService.IsRuntimeInstalledCached(this);
         if (opts == null) {
             return runtimeInstalled;
         }
@@ -1039,13 +1040,27 @@ public partial class MainActivity {
         if (!runtimeInstalled || neuralOrchestrator == null) {
             return false;
         }
+        OnnxRuntimeInstallerService.OnnxModelCatalogSnapshot catalogSnap =
+            OnnxRuntimeInstallerService.GetCachedCatalogSnapshot(this);
         NeuralAudioConfig cfg = store.BuildNeuralAudioConfig();
         if (opts.EnableAiSpatialUpmix && !IsActiveTrackMultichannelOrAtmos()) {
-            return neuralOrchestrator.BuildPlan(NeuralPipelineGoal.StemSeparation, cfg).IsRunnable;
+            return neuralOrchestrator.BuildPreviewPlan(
+                NeuralPipelineGoal.StemSeparation,
+                cfg,
+                catalogSnap.InstalledModels,
+                catalogSnap.InstalledModelPaths).IsRunnable;
         }
         if (opts.EnableKaraokeInstrumental) {
-            return neuralOrchestrator.BuildPlan(NeuralPipelineGoal.SpatialKaraoke, cfg).IsRunnable ||
-                   neuralOrchestrator.BuildPlan(NeuralPipelineGoal.StemSeparation, cfg).IsRunnable;
+            return neuralOrchestrator.BuildPreviewPlan(
+                       NeuralPipelineGoal.SpatialKaraoke,
+                       cfg,
+                       catalogSnap.InstalledModels,
+                       catalogSnap.InstalledModelPaths).IsRunnable ||
+                   neuralOrchestrator.BuildPreviewPlan(
+                       NeuralPipelineGoal.StemSeparation,
+                       cfg,
+                       catalogSnap.InstalledModels,
+                       catalogSnap.InstalledModelPaths).IsRunnable;
         }
         return true;
     }

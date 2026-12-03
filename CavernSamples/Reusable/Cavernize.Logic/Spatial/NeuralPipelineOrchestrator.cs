@@ -174,9 +174,41 @@ public sealed class NeuralPipelineOrchestrator {
     public NeuralExecutionPlan BuildPlan(
         NeuralPipelineGoal goal,
         NeuralAudioConfig config,
-        bool preferLightweightOnly = false) {
+        bool preferLightweightOnly = false) =>
+        BuildPlanCore(
+            goal,
+            config,
+            registry.GetInstalledModels() ?? Array.Empty<NeuralModelCatalogEntry>(),
+            id => registry.ResolveInstalledModelPath(id),
+            verifyDisk: true,
+            preferLightweightOnly: preferLightweightOnly);
+
+    /// <summary>
+    /// Builds an in-memory preview <see cref="NeuralExecutionPlan"/> from pre-scanned installed models and paths
+    /// without synchronous filesystem I/O (safe for UI-thread preview rendering).
+    /// </summary>
+    public NeuralExecutionPlan BuildPreviewPlan(
+        NeuralPipelineGoal goal,
+        NeuralAudioConfig config,
+        IReadOnlyList<NeuralModelCatalogEntry> installedModels,
+        IReadOnlyDictionary<string, string> installedModelPaths = null,
+        bool preferLightweightOnly = false) =>
+        BuildPlanCore(
+            goal,
+            config,
+            installedModels ?? Array.Empty<NeuralModelCatalogEntry>(),
+            id => installedModelPaths != null && installedModelPaths.TryGetValue(id, out string p) ? p : null,
+            verifyDisk: false,
+            preferLightweightOnly: preferLightweightOnly);
+
+    NeuralExecutionPlan BuildPlanCore(
+        NeuralPipelineGoal goal,
+        NeuralAudioConfig config,
+        IReadOnlyList<NeuralModelCatalogEntry> installed,
+        Func<string, string> resolvePath,
+        bool verifyDisk,
+        bool preferLightweightOnly) {
         NeuralAudioConfig safeCfg = (config ?? NeuralAudioConfig.Default).Sanitize();
-        IReadOnlyList<NeuralModelCatalogEntry> installed = registry.GetInstalledModels() ?? Array.Empty<NeuralModelCatalogEntry>();
         Dictionary<string, NeuralModelCatalogEntry> installedById = new(StringComparer.OrdinalIgnoreCase);
         for (int i = 0; i < installed.Count; i++) {
             installedById[installed[i].Id] = installed[i];
@@ -190,15 +222,15 @@ public sealed class NeuralPipelineOrchestrator {
 
         if (!isManual && bundle != NeuralEnsembleBundlePreset.FastSingle &&
             (goal == NeuralPipelineGoal.StemSeparation || goal == NeuralPipelineGoal.SpatialKaraoke)) {
-            BuildStudioBundleSteps(bundle, safeCfg, installed, installedById, steps);
+            BuildStudioBundleSteps(bundle, safeCfg, installed, installedById, steps, resolvePath, verifyDisk);
         }
 
         if (steps.Count == 0) {
             switch (goal) {
                 case NeuralPipelineGoal.StemSeparation:
-                    AddStepIfValid(steps, ResolveSeparationStep(safeCfg, installed, installedById, preferVocalsOnly: false, preferLightweightOnly: preferLightweightOnly));
+                    AddStepIfValid(steps, ResolveSeparationStep(safeCfg, installed, installedById, resolvePath, verifyDisk, preferVocalsOnly: false, preferLightweightOnly: preferLightweightOnly));
                     if (isManual) {
-                        AddStepIfValid(steps, ResolveSingleTaskStep(NeuralModelTask.DebleedDenoise, safeCfg, installed, installedById, allowEnsemble: false, preferLightweightOnly: preferLightweightOnly));
+                        AddStepIfValid(steps, ResolveSingleTaskStep(NeuralModelTask.DebleedDenoise, safeCfg, installed, installedById, resolvePath, verifyDisk, allowEnsemble: false, preferLightweightOnly: preferLightweightOnly));
                     }
                     break;
 
@@ -206,39 +238,39 @@ public sealed class NeuralPipelineOrchestrator {
                     if (!safeCfg.KaraokePreserveBackingVocals) {
                         // Pure Instrumental (Remove Backing Vocals): route to full-vocal removal first so BOTH lead & backing
                         // vocals are eliminated cleanly without erasing instruments (never rely solely on lead-only kara_2!).
-                        NeuralExecutionStep fullVocalStep = ResolveSeparationStep(safeCfg, installed, installedById, preferVocalsOnly: true, preferLightweightOnly: preferLightweightOnly);
+                        NeuralExecutionStep fullVocalStep = ResolveSeparationStep(safeCfg, installed, installedById, resolvePath, verifyDisk, preferVocalsOnly: true, preferLightweightOnly: preferLightweightOnly);
                         if (fullVocalStep != null) {
                             steps.Add(fullVocalStep);
                         } else {
-                            AddStepIfValid(steps, ResolveSingleTaskStep(NeuralModelTask.KaraokeLeadBacking, safeCfg, installed, installedById, allowEnsemble: isManual, preferLightweightOnly: preferLightweightOnly));
+                            AddStepIfValid(steps, ResolveSingleTaskStep(NeuralModelTask.KaraokeLeadBacking, safeCfg, installed, installedById, resolvePath, verifyDisk, allowEnsemble: isManual, preferLightweightOnly: preferLightweightOnly));
                         }
                     } else {
-                        NeuralExecutionStep karaokeStep = ResolveSingleTaskStep(NeuralModelTask.KaraokeLeadBacking, safeCfg, installed, installedById, allowEnsemble: isManual, preferLightweightOnly: preferLightweightOnly);
+                        NeuralExecutionStep karaokeStep = ResolveSingleTaskStep(NeuralModelTask.KaraokeLeadBacking, safeCfg, installed, installedById, resolvePath, verifyDisk, allowEnsemble: isManual, preferLightweightOnly: preferLightweightOnly);
                         if (karaokeStep != null) {
                             steps.Add(karaokeStep);
                         } else {
-                            AddStepIfValid(steps, ResolveSeparationStep(safeCfg, installed, installedById, preferVocalsOnly: true, preferLightweightOnly: preferLightweightOnly));
+                            AddStepIfValid(steps, ResolveSeparationStep(safeCfg, installed, installedById, resolvePath, verifyDisk, preferVocalsOnly: true, preferLightweightOnly: preferLightweightOnly));
                         }
                     }
                     if (isManual) {
-                        AddStepIfValid(steps, ResolveSingleTaskStep(NeuralModelTask.DebleedDenoise, safeCfg, installed, installedById, allowEnsemble: false, preferLightweightOnly: preferLightweightOnly));
+                        AddStepIfValid(steps, ResolveSingleTaskStep(NeuralModelTask.DebleedDenoise, safeCfg, installed, installedById, resolvePath, verifyDisk, allowEnsemble: false, preferLightweightOnly: preferLightweightOnly));
                     }
                     break;
                 }
 
                 case NeuralPipelineGoal.VocalMixDna:
-                    AddStepIfValid(steps, ResolveSeparationStep(safeCfg, installed, installedById, preferVocalsOnly: true, preferLightweightOnly: preferLightweightOnly));
-                    AddStepIfValid(steps, ResolveSingleTaskStep(NeuralModelTask.Dereverb, safeCfg, installed, installedById, allowEnsemble: false, preferLightweightOnly: preferLightweightOnly));
+                    AddStepIfValid(steps, ResolveSeparationStep(safeCfg, installed, installedById, resolvePath, verifyDisk, preferVocalsOnly: true, preferLightweightOnly: preferLightweightOnly));
+                    AddStepIfValid(steps, ResolveSingleTaskStep(NeuralModelTask.Dereverb, safeCfg, installed, installedById, resolvePath, verifyDisk, allowEnsemble: false, preferLightweightOnly: preferLightweightOnly));
                     break;
 
                 case NeuralPipelineGoal.LosslessResidualRestore:
-                    AddStepIfValid(steps, ResolveSingleTaskStep(NeuralModelTask.CodecRestoreApollo, safeCfg, installed, installedById, allowEnsemble: false, preferLightweightOnly: preferLightweightOnly));
-                    AddStepIfValid(steps, ResolveSingleTaskStep(NeuralModelTask.BandwidthExtension, safeCfg, installed, installedById, allowEnsemble: false, preferLightweightOnly: preferLightweightOnly));
+                    AddStepIfValid(steps, ResolveSingleTaskStep(NeuralModelTask.CodecRestoreApollo, safeCfg, installed, installedById, resolvePath, verifyDisk, allowEnsemble: false, preferLightweightOnly: preferLightweightOnly));
+                    AddStepIfValid(steps, ResolveSingleTaskStep(NeuralModelTask.BandwidthExtension, safeCfg, installed, installedById, resolvePath, verifyDisk, allowEnsemble: false, preferLightweightOnly: preferLightweightOnly));
                     break;
             }
         }
 
-        string signature = ComputePlanSignature(goal, safeCfg, steps);
+        string signature = ComputePlanSignature(goal, safeCfg, steps, verifyDisk);
         string summary = FormatPlanSummary(safeCfg.OrchestrationMode, bundle, steps);
         return new NeuralExecutionPlan {
             Goal = goal,
@@ -254,7 +286,9 @@ public sealed class NeuralPipelineOrchestrator {
         NeuralAudioConfig cfg,
         IReadOnlyList<NeuralModelCatalogEntry> installed,
         Dictionary<string, NeuralModelCatalogEntry> installedById,
-        List<NeuralExecutionStep> steps) {
+        List<NeuralExecutionStep> steps,
+        Func<string, string> resolvePath,
+        bool verifyDisk) {
         switch (bundle) {
             case NeuralEnsembleBundlePreset.StudioVocalEnsemble: {
                 List<NeuralModelCatalogEntry> vocals = installed
@@ -262,11 +296,11 @@ public sealed class NeuralPipelineOrchestrator {
                     .OrderByDescending(m => m.PriorityRank)
                     .ToList();
                 if (vocals.Count > 0) {
-                    AddStepIfValid(steps, BuildStepFromEntries(NeuralModelTask.VocalSeparation, vocals));
+                    AddStepIfValid(steps, BuildStepFromEntries(NeuralModelTask.VocalSeparation, vocals, resolvePath, verifyDisk));
                 } else {
-                    AddStepIfValid(steps, ResolveSeparationStep(cfg, installed, installedById, preferVocalsOnly: true));
+                    AddStepIfValid(steps, ResolveSeparationStep(cfg, installed, installedById, resolvePath, verifyDisk, preferVocalsOnly: true));
                 }
-                AddStepIfValid(steps, ResolveSingleTaskStep(NeuralModelTask.DebleedDenoise, cfg, installed, installedById, allowEnsemble: false));
+                AddStepIfValid(steps, ResolveSingleTaskStep(NeuralModelTask.DebleedDenoise, cfg, installed, installedById, resolvePath, verifyDisk, allowEnsemble: false));
                 break;
             }
             case NeuralEnsembleBundlePreset.StudioPureInstrumental: {
@@ -275,11 +309,11 @@ public sealed class NeuralPipelineOrchestrator {
                     .OrderByDescending(m => m.PriorityRank)
                     .ToList();
                 if (vocals.Count > 0) {
-                    AddStepIfValid(steps, BuildStepFromEntries(NeuralModelTask.VocalSeparation, vocals));
+                    AddStepIfValid(steps, BuildStepFromEntries(NeuralModelTask.VocalSeparation, vocals, resolvePath, verifyDisk));
                 } else {
-                    AddStepIfValid(steps, ResolveSeparationStep(cfg, installed, installedById, preferVocalsOnly: true));
+                    AddStepIfValid(steps, ResolveSeparationStep(cfg, installed, installedById, resolvePath, verifyDisk, preferVocalsOnly: true));
                 }
-                AddStepIfValid(steps, ResolveSingleTaskStep(NeuralModelTask.DebleedDenoise, cfg, installed, installedById, allowEnsemble: false));
+                AddStepIfValid(steps, ResolveSingleTaskStep(NeuralModelTask.DebleedDenoise, cfg, installed, installedById, resolvePath, verifyDisk, allowEnsemble: false));
                 break;
             }
             case NeuralEnsembleBundlePreset.StudioFullBand6Stem: {
@@ -290,7 +324,7 @@ public sealed class NeuralPipelineOrchestrator {
                     .ThenByDescending(m => m.PriorityRank)
                     .FirstOrDefault();
                 if (bestMulti != null) {
-                    AddStepIfValid(steps, BuildStepFromEntries(bestMulti.Task, [bestMulti]));
+                    AddStepIfValid(steps, BuildStepFromEntries(bestMulti.Task, [bestMulti], resolvePath, verifyDisk));
                 }
                 // Step 2: Dedicated vocal anchor model (e.g., Mel-Band RoFormer Vocals / Kim Vocal 2) fused over multi-stem vocals
                 NeuralModelCatalogEntry bestVocal = installed
@@ -298,7 +332,7 @@ public sealed class NeuralPipelineOrchestrator {
                     .OrderByDescending(m => m.PriorityRank)
                     .FirstOrDefault();
                 if (bestVocal != null) {
-                    AddStepIfValid(steps, BuildStepFromEntries(NeuralModelTask.VocalSeparation, [bestVocal]));
+                    AddStepIfValid(steps, BuildStepFromEntries(NeuralModelTask.VocalSeparation, [bestVocal], resolvePath, verifyDisk));
                 }
                 break;
             }
@@ -311,16 +345,16 @@ public sealed class NeuralPipelineOrchestrator {
                     .OrderByDescending(m => m.PriorityRank)
                     .FirstOrDefault();
                 if (bestVocal != null) {
-                    AddStepIfValid(steps, BuildStepFromEntries(NeuralModelTask.VocalSeparation, [bestVocal]));
+                    AddStepIfValid(steps, BuildStepFromEntries(NeuralModelTask.VocalSeparation, [bestVocal], resolvePath, verifyDisk));
                 } else {
-                    AddStepIfValid(steps, ResolveSeparationStep(cfg, installed, installedById, preferVocalsOnly: true));
+                    AddStepIfValid(steps, ResolveSeparationStep(cfg, installed, installedById, resolvePath, verifyDisk, preferVocalsOnly: true));
                 }
                 NeuralModelCatalogEntry bestKaraoke = installed
                     .Where(m => m.Task == NeuralModelTask.KaraokeLeadBacking)
                     .OrderByDescending(m => m.PriorityRank)
                     .FirstOrDefault();
                 if (bestKaraoke != null) {
-                    AddStepIfValid(steps, BuildStepFromEntries(NeuralModelTask.KaraokeLeadBacking, [bestKaraoke]));
+                    AddStepIfValid(steps, BuildStepFromEntries(NeuralModelTask.KaraokeLeadBacking, [bestKaraoke], resolvePath, verifyDisk));
                 }
                 break;
             }
@@ -999,6 +1033,8 @@ public sealed class NeuralPipelineOrchestrator {
         NeuralAudioConfig cfg,
         IReadOnlyList<NeuralModelCatalogEntry> installed,
         Dictionary<string, NeuralModelCatalogEntry> installedById,
+        Func<string, string> resolvePath,
+        bool verifyDisk,
         bool preferVocalsOnly,
         bool preferLightweightOnly = false) {
         if (!preferLightweightOnly && cfg.OrchestrationMode == NeuralOrchestrationMode.Manual) {
@@ -1026,7 +1062,7 @@ public sealed class NeuralPipelineOrchestrator {
                 installedById.TryGetValue(cfg.ActiveStemModelId, out NeuralModelCatalogEntry fallback)) {
                 chosen.Add(fallback);
             }
-            return BuildStepFromEntries(chosen.Count > 0 ? chosen[0].Task : NeuralModelTask.StemSeparation4, chosen);
+            return BuildStepFromEntries(chosen.Count > 0 ? chosen[0].Task : NeuralModelTask.StemSeparation4, chosen, resolvePath, verifyDisk);
         }
 
         // Auto mode: select ONE single best mobile-fast checkpoint per goal (eliminating 2-3x multiplicative model chains
@@ -1053,7 +1089,7 @@ public sealed class NeuralPipelineOrchestrator {
                     : (m.Task == NeuralModelTask.StemSeparation4 || m.Task == NeuralModelTask.StemSeparation6 ? 1 : 0))
                 .ThenByDescending(m => m.PriorityRank)
                 .First();
-            return BuildStepFromEntries(bestLight.Task, [bestLight]);
+            return BuildStepFromEntries(bestLight.Task, [bestLight], resolvePath, verifyDisk);
         }
 
         if (preferVocalsOnly) {
@@ -1063,7 +1099,7 @@ public sealed class NeuralPipelineOrchestrator {
                 .ThenByDescending(m => m.IsMobileFast ? 1 : 0)
                 .ThenByDescending(m => m.PriorityRank)
                 .First();
-            return BuildStepFromEntries(best.Task, [best]);
+            return BuildStepFromEntries(best.Task, [best], resolvePath, verifyDisk);
         }
 
         // Full stem separation Auto: prioritize mobile-fast multi-stem (e.g. SCNet 4-Stem) over heavy 136 MB HTDemucs
@@ -1073,7 +1109,7 @@ public sealed class NeuralPipelineOrchestrator {
             .OrderByDescending(m => m.PriorityRank)
             .FirstOrDefault();
         if (bestMultiFast != null) {
-            return BuildStepFromEntries(bestMultiFast.Task, [bestMultiFast]);
+            return BuildStepFromEntries(bestMultiFast.Task, [bestMultiFast], resolvePath, verifyDisk);
         }
 
         NeuralModelCatalogEntry bestMultiAny = sepModels
@@ -1081,14 +1117,14 @@ public sealed class NeuralPipelineOrchestrator {
             .OrderByDescending(m => m.PriorityRank)
             .FirstOrDefault();
         if (bestMultiAny != null) {
-            return BuildStepFromEntries(bestMultiAny.Task, [bestMultiAny]);
+            return BuildStepFromEntries(bestMultiAny.Task, [bestMultiAny], resolvePath, verifyDisk);
         }
 
         NeuralModelCatalogEntry bestVocalFallback = sepModels
             .OrderByDescending(m => m.IsMobileFast ? 1 : 0)
             .ThenByDescending(m => m.PriorityRank)
             .First();
-        return BuildStepFromEntries(bestVocalFallback.Task, [bestVocalFallback]);
+        return BuildStepFromEntries(bestVocalFallback.Task, [bestVocalFallback], resolvePath, verifyDisk);
     }
 
     NeuralExecutionStep ResolveSingleTaskStep(
@@ -1096,6 +1132,8 @@ public sealed class NeuralPipelineOrchestrator {
         NeuralAudioConfig cfg,
         IReadOnlyList<NeuralModelCatalogEntry> installed,
         Dictionary<string, NeuralModelCatalogEntry> installedById,
+        Func<string, string> resolvePath,
+        bool verifyDisk,
         bool allowEnsemble,
         bool preferLightweightOnly = false) {
         List<NeuralModelCatalogEntry> chosen = [];
@@ -1126,10 +1164,14 @@ public sealed class NeuralPipelineOrchestrator {
                 chosen.Add(matches[0]);
             }
         }
-        return BuildStepFromEntries(task, chosen);
+        return BuildStepFromEntries(task, chosen, resolvePath, verifyDisk);
     }
 
-    NeuralExecutionStep BuildStepFromEntries(NeuralModelTask task, List<NeuralModelCatalogEntry> entries) {
+    static NeuralExecutionStep BuildStepFromEntries(
+        NeuralModelTask task,
+        List<NeuralModelCatalogEntry> entries,
+        Func<string, string> resolvePath,
+        bool verifyDisk) {
         if (entries == null || entries.Count == 0) {
             return null;
         }
@@ -1137,8 +1179,8 @@ public sealed class NeuralPipelineOrchestrator {
         List<string> paths = [];
         List<float> weights = [];
         for (int i = 0; i < entries.Count; i++) {
-            string p = registry.ResolveInstalledModelPath(entries[i].Id);
-            if (!string.IsNullOrEmpty(p) && File.Exists(p)) {
+            string p = resolvePath(entries[i].Id);
+            if (!string.IsNullOrEmpty(p) && (!verifyDisk || File.Exists(p))) {
                 validEntries.Add(entries[i]);
                 paths.Add(p);
                 weights.Add(Math.Max(10f, entries[i].PriorityRank));
@@ -1178,7 +1220,11 @@ public sealed class NeuralPipelineOrchestrator {
         return fallbackVocal;
     }
 
-    static string ComputePlanSignature(NeuralPipelineGoal goal, NeuralAudioConfig cfg, List<NeuralExecutionStep> steps) {
+    static string ComputePlanSignature(
+        NeuralPipelineGoal goal,
+        NeuralAudioConfig cfg,
+        List<NeuralExecutionStep> steps,
+        bool verifyDisk) {
         StringBuilder sb = new();
         sb.Append(goal).Append('|').Append(cfg.OrchestrationMode)
             .Append("|b=").Append((int)cfg.StudioBundlePreset)
@@ -1193,10 +1239,12 @@ public sealed class NeuralPipelineOrchestrator {
             for (int m = 0; m < steps[i].Models.Count; m++) {
                 if (m > 0) sb.Append('+');
                 sb.Append(steps[i].Models[m].Id);
-                try {
-                    FileInfo fi = new(steps[i].ModelPaths[m]);
-                    sb.Append('@').Append(fi.Length);
-                } catch { }
+                if (verifyDisk) {
+                    try {
+                        FileInfo fi = new(steps[i].ModelPaths[m]);
+                        sb.Append('@').Append(fi.Length);
+                    } catch { }
+                }
             }
         }
         byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes(sb.ToString()));

@@ -423,7 +423,7 @@ public partial class MainActivity {
         }
         if (cfg.OrchestrationMode == NeuralOrchestrationMode.Manual) {
             NeuralModelCatalogEntry entry =
-                OnnxRuntimeInstallerService.GetAllRegisteredModels(this)
+                OnnxRuntimeInstallerService.GetCachedCatalogSnapshot(this).RegisteredModels
                     .FirstOrDefault(m => string.Equals(m.Id, cfg.ActiveStemModelId, StringComparison.OrdinalIgnoreCase)) ??
                 NeuralModelCatalog.FindById(cfg.ActiveStemModelId);
             if (entry != null) {
@@ -485,47 +485,56 @@ public partial class MainActivity {
         localHdr.SetPadding(Dp(2), Dp(4), Dp(2), Dp(6));
         content.AddView(localHdr);
 
-        List<NeuralModelCatalogEntry> localModels = OnnxRuntimeInstallerService.GetAllRegisteredModels(this);
-        for (int i = 0; i < localModels.Count; i++) {
-            NeuralModelCatalogEntry entry = localModels[i];
-            if (entry.Task is not (NeuralModelTask.StemSeparation4 or NeuralModelTask.StemSeparation6
-                or NeuralModelTask.VocalSeparation or NeuralModelTask.KaraokeLeadBacking)) {
-                continue;
-            }
-            bool installed = OnnxRuntimeInstallerService.IsModelInstalled(this, entry.Id);
-            bool isSelected = !isCloudMode && isManualMode &&
-                              curCfg.GetModelsForTask(entry.Task).Any(id => string.Equals(id, entry.Id, StringComparison.OrdinalIgnoreCase));
-            IReadOnlyList<string> stemNames = entry.OutputStemNames != null && entry.OutputStemNames.Length > 0
-                ? entry.OutputStemNames
-                : NeuralModelCatalog.GetDefaultOutputStemNames(entry.Task);
-            string stemLine = string.Format(S["AiPickerStemMapFmt"], string.Join(" · ", stemNames));
-            string statusTag = installed ? S["NeuralModelInstalledTag"] : S["NeuralModelDownloadBtn"];
+        OnnxRuntimeInstallerService.OnnxModelCatalogSnapshot initialSnap =
+            OnnxRuntimeInstallerService.GetCachedCatalogSnapshot(this);
+        LinearLayout localModelsContainer = new(this) { Orientation = Orientation.Vertical };
+        content.AddView(localModelsContainer, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.WrapContent));
 
-            LinearLayout tile = BuildAiPickerOptionTile(
-                string.Format(CultureInfo.InvariantCulture, "{0} ({1:0.0} MB)", entry.DisplayName, entry.ApproxSizeMb),
-                $"{stemLine} · {statusTag}",
-                isSelected,
-                installed,
-                () => {
-                    if (!installed) {
-                        ShowToast(string.Format(S["AiPickerNeedDownloadToast"], entry.DisplayName));
+        void RenderLocalModels(OnnxRuntimeInstallerService.OnnxModelCatalogSnapshot snap) {
+            localModelsContainer.RemoveAllViews();
+            IReadOnlyList<NeuralModelCatalogEntry> localModels = snap.RegisteredModels;
+            for (int i = 0; i < localModels.Count; i++) {
+                NeuralModelCatalogEntry entry = localModels[i];
+                if (entry.Task is not (NeuralModelTask.StemSeparation4 or NeuralModelTask.StemSeparation6
+                    or NeuralModelTask.VocalSeparation or NeuralModelTask.KaraokeLeadBacking)) {
+                    continue;
+                }
+                bool installed = snap.IsInstalled(entry.Id);
+                bool isSelected = !isCloudMode && isManualMode &&
+                                  curCfg.GetModelsForTask(entry.Task).Any(id => string.Equals(id, entry.Id, StringComparison.OrdinalIgnoreCase));
+                IReadOnlyList<string> stemNames = entry.OutputStemNames != null && entry.OutputStemNames.Length > 0
+                    ? entry.OutputStemNames
+                    : NeuralModelCatalog.GetDefaultOutputStemNames(entry.Task);
+                string stemLine = string.Format(S["AiPickerStemMapFmt"], string.Join(" · ", stemNames));
+                string statusTag = installed ? S["NeuralModelInstalledTag"] : S["NeuralModelDownloadBtn"];
+
+                LinearLayout tile = BuildAiPickerOptionTile(
+                    string.Format(CultureInfo.InvariantCulture, "{0} ({1:0.0} MB)", entry.DisplayName, entry.ApproxSizeMb),
+                    $"{stemLine} · {statusTag}",
+                    isSelected,
+                    installed,
+                    () => {
+                        if (!installed) {
+                            ShowToast(string.Format(S["AiPickerNeedDownloadToast"], entry.DisplayName));
+                            dialog?.Dismiss();
+                            ShowNeuralModelsModal();
+                            return;
+                        }
+                        store.NeuralExecutionBackendIndex = (int)NeuralExecutionBackend.OnDevice;
+                        store.NeuralOrchestrationModeIndex = (int)NeuralOrchestrationMode.Manual;
+                        AssignActiveModelSlot(entry, toggleEnsemble: false);
+                        ApplyAndRefreshNeuralAudio();
+                        NotifyUiDomainChanged(UiStateDomain.Neural | UiStateDomain.StudioExport | UiStateDomain.Playback | UiStateDomain.Room3D, immediate: true);
+                        ShowToast(string.Format(S["AiPickerAppliedToastFmt"], entry.DisplayName, string.Join(", ", stemNames)));
                         dialog?.Dismiss();
-                        ShowNeuralModelsModal();
-                        return;
-                    }
-                    store.NeuralExecutionBackendIndex = (int)NeuralExecutionBackend.OnDevice;
-                    store.NeuralOrchestrationModeIndex = (int)NeuralOrchestrationMode.Manual;
-                    AssignActiveModelSlot(entry, toggleEnsemble: false);
-                    ApplyAndRefreshNeuralAudio();
-                    NotifyUiDomainChanged(UiStateDomain.Neural | UiStateDomain.StudioExport | UiStateDomain.Playback | UiStateDomain.Room3D, immediate: true);
-                    ShowToast(string.Format(S["AiPickerAppliedToastFmt"], entry.DisplayName, string.Join(", ", stemNames)));
-                    dialog?.Dismiss();
-                    onApplied?.Invoke();
+                        onApplied?.Invoke();
+                    });
+                localModelsContainer.AddView(tile, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.WrapContent) {
+                    BottomMargin = Dp(6)
                 });
-            content.AddView(tile, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.WrapContent) {
-                BottomMargin = Dp(6)
-            });
+            }
         }
+        RenderLocalModels(initialSnap);
 
         // Section 2: MVSEP Cloud Recipes (1-tap selects Cloud isolation from StudioBundlePreset)
         TextView cloudHdr = Label(S["AiPickerSectionCloud"], 12.2f, OneUiTheme.IconSystemInfo);
@@ -566,7 +575,10 @@ public partial class MainActivity {
 
         LinearLayout footer = HRow();
         footer.SetPadding(0, Dp(6), 0, 0);
-        Button onnxMgrBtn = PillButton(string.Format(S["NeuralModelsBtn"], OnnxRuntimeInstallerService.GetInstalledModelIds(this).Count), () => {
+        int cachedCount = hasCachedNeuralDiskSnapshot
+            ? Math.Max(cachedNeuralModelCount, initialSnap.InstalledModelCount)
+            : initialSnap.InstalledModelCount;
+        Button onnxMgrBtn = PillButton(string.Format(S["NeuralModelsBtn"], cachedCount), () => {
             dialog?.Dismiss();
             ShowNeuralModelsModal();
         });
@@ -584,6 +596,7 @@ public partial class MainActivity {
         footer.AddView(mvsepBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WrapContent, 1f));
         content.AddView(footer);
 
+        bool pickerClosed = false;
         dialog = OneUiModalDialog.Show(
             this,
             S["AiPickerTitle"],
@@ -591,6 +604,28 @@ public partial class MainActivity {
             icon: OneUiIconType.Sparkles,
             iconBadgeColor: OneUiTheme.IconAtmosUpmix,
             positiveText: S["CloseBtn"]);
+        if (dialog != null) {
+            dialog.DismissEvent += (_, _) => pickerClosed = true;
+        } else {
+            pickerClosed = true;
+        }
+        if (!pickerClosed) {
+            Android.Content.Context appCtx = ApplicationContext ?? this;
+            _ = Task.Run(() => {
+                OnnxRuntimeInstallerService.OnnxModelCatalogSnapshot freshSnap =
+                    OnnxRuntimeInstallerService.BuildCatalogSnapshot(appCtx);
+                if (!IsNeuralUiAlive() || pickerClosed) {
+                    return;
+                }
+                RunOnUiThread(() => {
+                    if (!IsNeuralUiAlive() || pickerClosed) {
+                        return;
+                    }
+                    RenderLocalModels(freshSnap);
+                    onnxMgrBtn.Text = string.Format(S["NeuralModelsBtn"], freshSnap.InstalledModelCount);
+                });
+            });
+        }
     }
 
     LinearLayout BuildAiPickerOptionTile(string title, string subtitle, bool selected, bool ready, Action onTap) {

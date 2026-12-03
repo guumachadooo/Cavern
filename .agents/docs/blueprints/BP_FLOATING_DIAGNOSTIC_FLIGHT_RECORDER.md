@@ -5,6 +5,7 @@
 ## 0. Meta & Lineage
 BP_META|id=BP_FLOATING_DIAGNOSTIC_FLIGHT_RECORDER|format=full|domain_vec=ux-product:1.00,software:0.90,dsp-hw:0.80,security:0.60|door=1-way|tier=T3|status=PARTIAL|h1_wave=W64
 HYGIENE_NOTE|W64.1-W64.5 implemented + W64.5b S25U v2.9.117 ApplicationSubPanel ViewRootImpl detach crash fixed; pending post-APK live S25U QAS Q4 verification
+HYGIENE_NOTE|W64.8 implemented: compact phone-mic voice narration (`Opus .ogg 24k -> AAC .m4a 32k -> .wav`) in `DiagnosticFlightRecorderService.PhoneMicNarrationCapture` + `REG-W64-VOICE-NARRATION-COMPACT-OPUS`
 PARENT_ADR|BP_QA_V3_CHAOS_HEADROOM_AND_SCARLETT_DELTA|BP_ECOSYSTEM_COHERENCE_AND_SELF_GOVERNANCE|BP_TRACKB_LIVE_QA_REMEDIATION|BP_V4_REFORM_SPATIAL_AI_ONEUI9
 - `ux-product`: 1-toggle opt-in in `Settings -> Diagnostics`; draggable edge-snapped One UI 9 floating pill above all tabs, `NowPlayingSheet`, & `OneUiModalDialog` windows w/ `Record` / `Stop` / `Bookmark` + post-stop Bug-Name modal; `<=0.15ms` UI overhead & `100%` 4-lang l10n parity.
 - `dsp-hw`: zero-GC, zero-lock SPSC post-DSP PCM output tap (`AndroidAudioOutput.cs` before Path B `libusb` / Path A `AAudio` / `AudioTrack`) + optional active duplex input tap reusing `Cavern/ProAudio/LockFreeAudioRingBuffer.cs`, plus per-100ms LUFS/peak/dropout envelope (`<0.05ms/blk`, `0 B` RT GC).

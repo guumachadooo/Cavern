@@ -143,6 +143,48 @@ public partial class MainActivity {
     string settingsSearchQuery = "";
     bool isSettingsProMode = true;
     bool suppressSettingsSearchTextChanged;
+    bool onnxCacheWarmedHooked;
+
+    void EnsureOnnxModelCacheWarmedHook() {
+        if (onnxCacheWarmedHooked || !IsNeuralUiAlive()) {
+            return;
+        }
+        onnxCacheWarmedHooked = true;
+        OnnxRuntimeInstallerService.ModelCatalogCacheWarmed += OnOnnxModelCatalogCacheWarmed;
+    }
+
+    void DetachOnnxModelCacheWarmedHook() {
+        OnnxRuntimeInstallerService.ModelCatalogCacheWarmed -= OnOnnxModelCatalogCacheWarmed;
+        onnxCacheWarmedHooked = false;
+    }
+
+    void OnOnnxModelCatalogCacheWarmed() {
+        if (!IsNeuralUiAlive()) {
+            DetachOnnxModelCacheWarmedHook();
+            return;
+        }
+        RunOnUiThread(() => {
+            if (!IsNeuralUiAlive()) {
+                DetachOnnxModelCacheWarmedHook();
+                return;
+            }
+            RefreshSettingsCategorySubtitles();
+            RefreshSoundHubCardsUi();
+            if (activeSettingsCategory == 2) {
+                RefreshSettingsHubVisibility();
+            }
+            string aiSummary = BuildActiveAiPickerSummaryText();
+            if (neuralModelPickerBtn != null) {
+                neuralModelPickerBtn.Text = aiSummary;
+            }
+            if (studioAiModelPickerBtn != null) {
+                studioAiModelPickerBtn.Text = aiSummary;
+            }
+            RefreshExtractAiChainPreviewUi();
+            RefreshNeuralPrepUi();
+            RefreshStudioReadinessUi();
+        });
+    }
 
     void RegisterSettingsCard(LinearLayout card, int categoryIndex, bool isProOnly, string extraKeywords) {
         if (card == null) {
@@ -157,6 +199,7 @@ public partial class MainActivity {
     }
 
     LinearLayout BuildSettingsTab() {
+        EnsureOnnxModelCacheWarmedHook();
         LinearLayout page = new(this) { Orientation = Orientation.Vertical };
         page.SetPadding(Dp(14), Dp(2), Dp(14), Dp(116));
 
@@ -747,8 +790,9 @@ public partial class MainActivity {
                 return $"{hrirTitle} · AutoEq: {eqTag} · {extTag}";
             }
             case 2: {
+                EnsureOnnxModelCacheWarmedHook();
                 int modelCount = OnnxRuntimeInstallerService.GetCachedInstalledModelCount(this);
-                bool installed = OnnxRuntimeInstallerService.IsRuntimeInstalled(this);
+                bool installed = OnnxRuntimeInstallerService.IsRuntimeInstalledCached(this);
                 string ep = playerEngine?.NeuralDiagnostics.ActiveProviderName ?? (installed ? "CPU (ARM64 KleidiAI)" : "Not Installed");
                 string restTag = store.LgsrEnabled
                     ? "LGSR"
@@ -764,9 +808,10 @@ public partial class MainActivity {
                 return $"{latPart} · {htPart} · {micPart}";
             }
             case 4: {
+                EnsureOnnxModelCacheWarmedHook();
                 bool ffOk = ffmpeg?.Found == true || !string.IsNullOrEmpty(FFmpegInstallerService.ResolveExistingFFmpegPath(this, store));
                 bool thdOk = !string.IsNullOrEmpty(TruehddInstallerService.ResolveExistingTruehddPath(this, store));
-                bool onnxOk = OnnxRuntimeInstallerService.IsRuntimeInstalled(this);
+                bool onnxOk = OnnxRuntimeInstallerService.IsRuntimeInstalledCached(this);
                 return string.Format(
                     S["SettingsCatEnginesLiveSubFmt"],
                     ffOk ? "FFmpeg ✓" : "FFmpeg —",
@@ -862,7 +907,7 @@ public partial class MainActivity {
         if (settingsNeuralPrereqCard != null) {
             bool showNeuralPrereq = !isSearching &&
                                     activeSettingsCategory == 2 &&
-                                    OnnxRuntimeInstallerService.GetInstalledModelIds(this).Count == 0;
+                                    OnnxRuntimeInstallerService.GetCachedInstalledModelCount(this) == 0;
             settingsNeuralPrereqCard.Visibility = showNeuralPrereq ? ViewStates.Visible : ViewStates.Gone;
         }
         if (settingsUsbPrereqCard != null) {

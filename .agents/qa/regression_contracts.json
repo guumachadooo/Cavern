@@ -2229,6 +2229,444 @@
           "message": "CaptureLoop finally must delete tempWavPath if StopAndFinalize timed out and abandoned capture"
         }
       ]
+    },
+    {
+      "id": "REG-QA2-UI-CACHED-MODEL-COUNT",
+      "bug_ref": "QA2/ui_thread_disk_scan",
+      "title": "Use cached GetCachedInstalledModelCount(this) instead of uncached GetInstalledModelIds(this) on UI thread in RefreshSettingsHubVisibility",
+      "domain": "ui-oneui9",
+      "severity": "HIGH",
+      "status": "frozen",
+      "immutable": true,
+      "mode": "offline",
+      "test_ref": "check_android_cs.py + run_w46_unit_tests.py:PY_T38",
+      "added_date": "2026-12-03",
+      "offline_checks": [
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/MainActivity.Settings.Core.cs",
+          "pattern": "settingsNeuralPrereqCard\\s*!=\\s*null[\\s\\S]{0,240}GetCachedInstalledModelCount\\(this\\)\\s*==\\s*0",
+          "message": "RefreshSettingsHubVisibility() must check cached model count via GetCachedInstalledModelCount(this)"
+        },
+        {
+          "kind": "file_forbids_regex",
+          "path": "CavernSamples/CavernizeAndroid/MainActivity.Settings.Core.cs",
+          "pattern": "RefreshSettingsHubVisibility[\\s\\S]*?GetInstalledModelIds",
+          "message": "RefreshSettingsHubVisibility() must NEVER call uncached GetInstalledModelIds(this) on the UI thread"
+        }
+      ]
+    },
+    {
+      "id": "REG-QA2-AUDIO-RETRY-AND-RESAMPLER-DRAIN",
+      "bug_ref": "QA2/audio_retry_and_resampler_drop",
+      "title": "Guard WriteBlockZeroGc<0 retry on LegacyAudioTrack switch + non-null track, and drain ConvertDspToHardwareRate in chunks without sample drop",
+      "domain": "dsp-format",
+      "severity": "MEDIUM",
+      "status": "frozen",
+      "immutable": true,
+      "mode": "offline",
+      "test_ref": "check_android_cs.py + run_w46_unit_tests.py:PY_T38+T84",
+      "added_date": "2026-12-03",
+      "offline_checks": [
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Audio/AndroidAudioOutput.cs",
+          "pattern": "TryRecoverLegacyTrackAfterWriteFailure\\([^)]*\\)\\s*\\{[\\s\\S]{0,700}activeBackend\\s*!=\\s*ActiveProAudioBackendKind\\.LegacyAudioTrack[\\s\\S]{0,400}track\\s*!=\\s*null",
+          "message": "WriteBlockZeroGc<0 recovery must check activeBackend == LegacyAudioTrack and non-null track before Play()/retry"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Audio/AndroidAudioOutput.cs",
+          "pattern": "ConvertDspToHardwareRate\\([^)]*\\)\\s*\\{[\\s\\S]{0,900}while\\s*\\(inOffset\\s*<\\s*dspFrames\\)",
+          "message": "ConvertDspToHardwareRate must loop over inOffset < dspFrames to drain all input samples without truncation"
+        },
+        {
+          "kind": "file_forbids_regex",
+          "path": "CavernSamples/CavernizeAndroid/Audio/AndroidAudioOutput.cs",
+          "pattern": "int\\s+safeIn\\s*=\\s*Math\\.Min\\(dspFrames,\\s*maxAppend\\)",
+          "message": "ConvertDspToHardwareRate must NOT truncate blocks via single-pass Math.Min(dspFrames, maxAppend)"
+        }
+      ]
+    },
+    {
+      "id": "REG-QA2-BRIDGE-CMD-ERROR-BODY",
+      "bug_ref": "QA2/gate_error_masked",
+      "title": "Surface LiveCavernBridge.cmd rejection body/json error when res['error'] is empty so hot_exec_failed is never blank",
+      "domain": "infra-ops",
+      "severity": "MEDIUM",
+      "status": "frozen",
+      "immutable": true,
+      "mode": "offline",
+      "test_ref": "run_w46_unit_tests.py:PY_T38",
+      "added_date": "2026-12-03",
+      "offline_checks": [
+        {
+          "kind": "file_contains_regex",
+          "path": ".agents/agent/cavern_bug_hunter.py",
+          "pattern": "def\\s+cmd\\(self[\\s\\S]{0,1400}if\\s+not\\s+ok\\s+and\\s+not\\s+err:[\\s\\S]{0,360}body\\.strip\\(\\)",
+          "message": "LiveCavernBridge.cmd must populate error from parsed error or body when res['error'] is empty"
+        }
+      ]
+    },
+    {
+      "id": "REG-QA3-NULLSAFE-MODAL-DISMISS",
+      "bug_ref": "QA3/null_deref_modal_dismiss",
+      "title": "Guard OneUiModalDialog.Show() return values before subscribing to DismissEvent in SmartCleanInspector and AudioSpec modals and clean up state on null",
+      "domain": "ui-oneui9",
+      "severity": "HIGH",
+      "status": "frozen",
+      "immutable": true,
+      "mode": "offline",
+      "test_ref": "check_android_cs.py + run_w46_unit_tests.py:PY_T39",
+      "added_date": "2026-12-03",
+      "offline_checks": [
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/MainActivity.PlayerMusic.Library.cs",
+          "pattern": "if\\s*\\(dlg\\s*!=\\s*null\\)\\s*\\{\\s*dlg\\.DismissEvent\\s*\\+=\\s*\\(_,\\s*_\\)\\s*=>\\s*CancelInspectorDebounce\\(\\);\\s*\\}\\s*else\\s*\\{\\s*CancelInspectorDebounce\\(\\);\\s*\\}",
+          "message": "ShowSmartCleanInspectorModal must null-check dlg before attaching DismissEvent and call CancelInspectorDebounce() when dlg is null"
+        },
+        {
+          "kind": "file_forbids_regex",
+          "path": "CavernSamples/CavernizeAndroid/MainActivity.PlayerMusic.Library.cs",
+          "pattern": "OneUiModalDialog\\.Show\\([\\s\\S]{0,300}SmartCleanModalTitle[\\s\\S]{0,300}\\);\\s*dlg\\.DismissEvent",
+          "message": "ShowSmartCleanInspectorModal must NEVER dereference dlg.DismissEvent without null check"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/MainActivity.PlayerMusic.Modals.cs",
+          "pattern": "if\\s*\\(dlg\\s*!=\\s*null\\)\\s*\\{\\s*dlg\\.DismissEvent\\s*\\+=\\s*\\(_,\\s*_\\)\\s*=>\\s*dialogOpen\\s*=\\s*false;\\s*\\}\\s*else\\s*\\{\\s*dialogOpen\\s*=\\s*false;\\s*\\}",
+          "message": "ShowAudioSpecDialog must null-check dlg before attaching DismissEvent and reset dialogOpen = false when dlg is null"
+        },
+        {
+          "kind": "file_forbids_regex",
+          "path": "CavernSamples/CavernizeAndroid/MainActivity.PlayerMusic.Modals.cs",
+          "pattern": "OneUiModalDialog\\.Show\\([\\s\\S]{0,300}AudioSpecTitle[\\s\\S]{0,300}\\);\\s*dlg\\.DismissEvent",
+          "message": "ShowAudioSpecDialog must NEVER dereference dlg.DismissEvent without null check"
+        }
+      ]
+    },
+    {
+      "id": "REG-QA3-PROAUDIO-POLL-NULL-DLG",
+      "bug_ref": "QA3/orphan_ui_poll_on_null_dialog",
+      "title": "Only allocate and schedule UI poll runnables in ShowVocalLiveMonitorModal and ShowScarlett2i2ControlsModal when OneUiModalDialog.Show() returns non-null",
+      "domain": "ui-oneui9",
+      "severity": "MEDIUM",
+      "status": "frozen",
+      "immutable": true,
+      "mode": "offline",
+      "test_ref": "check_android_cs.py + run_w46_unit_tests.py:PY_T39",
+      "added_date": "2026-12-03",
+      "offline_checks": [
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/MainActivity.Settings.ProAudio.cs",
+          "pattern": "if\\s*\\(dlg\\s*!=\\s*null\\)\\s*\\{\\s*Java\\.Lang\\.Runnable\\s+pollRunnable[\\s\\S]{0,1000}uiHandler\\?\\.PostDelayed\\(pollRunnable,\\s*250\\);[\\s\\S]{0,400}dlg\\.DismissEvent[\\s\\S]{0,400}\\}\\s*else\\s*\\{\\s*dialogClosed\\s*=\\s*true;",
+          "message": "ShowVocalLiveMonitorModal must schedule pollRunnable strictly inside if (dlg != null) and set dialogClosed = true in else"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/MainActivity.Settings.ProAudio.cs",
+          "pattern": "if\\s*\\(dlg\\s*!=\\s*null\\)\\s*\\{\\s*Java\\.Lang\\.Runnable\\s+scarlettPoll[\\s\\S]{0,2000}uiHandler\\?\\.PostDelayed\\(scarlettPoll,\\s*750\\);[\\s\\S]{0,400}dlg\\.DismissEvent[\\s\\S]{0,400}\\}\\s*else\\s*\\{\\s*modalClosed\\s*=\\s*true;",
+          "message": "ShowScarlett2i2ControlsModal must schedule scarlettPoll strictly inside if (dlg != null) and set modalClosed = true in else"
+        }
+      ]
+    },
+    {
+      "id": "REG-QA3-COEVOLVE-WARM-LATENCY",
+      "bug_ref": "QA3/flaky_cold_latency_budget",
+      "title": "Evaluate PY_T15_W56_4_CoEvolve <=250 ms budget on warm/min latency across runs rather than un-warmed cold run d1",
+      "domain": "infra-ops",
+      "severity": "MEDIUM",
+      "status": "frozen",
+      "immutable": true,
+      "mode": "offline",
+      "test_ref": "run_w46_unit_tests.py:PY_T15 + PY_T39",
+      "added_date": "2026-12-03",
+      "offline_checks": [
+        {
+          "kind": "file_contains_regex",
+          "path": ".agents/scripts/run_w46_unit_tests.py",
+          "pattern": "warm_ms\\s*=\\s*min\\(d1\\[\"elapsedMs\"\\],\\s*d2\\[\"elapsedMs\"\\]\\)[\\s\\S]{0,120}assert\\s+warm_ms\\s*<=\\s*250\\.0",
+          "message": "PY_T15_W56_4_CoEvolve must check warm_ms = min(d1['elapsedMs'], d2['elapsedMs']) <= 250.0"
+        },
+        {
+          "kind": "file_forbids_regex",
+          "path": ".agents/scripts/run_w46_unit_tests.py",
+          "pattern": "assert\\s+d1\\[\"elapsedMs\"\\]\\s*<=\\s*250\\.0",
+          "message": "PY_T15_W56_4_CoEvolve must not assert on un-warmed cold d1['elapsedMs'] <= 250.0"
+        }
+      ]
+    },
+    {
+      "id": "REG-QA4-RESAMPLER-ZERO-OUT-BUFFERING",
+      "bug_ref": "QA4/W3-DSP-RESAMPLE",
+      "title": "Buffer input frames in PolyphaseSincResampler.Process and ChannelRateConverter even when outCount/outputLength == 0",
+      "domain": "dsp-format",
+      "severity": "HIGH",
+      "status": "frozen",
+      "immutable": true,
+      "mode": "offline",
+      "test_ref": "run_w46_unit_tests.py:T85+PY_T40",
+      "added_date": "2026-12-03",
+      "offline_checks": [
+        {
+          "kind": "file_contains_regex",
+          "path": "Cavern/Utilities/Resample.cs",
+          "pattern": "Array\\.Copy\\(input,\\s*0,\\s*buffer,\\s*writeCount,\\s*inputLength\\);[\\s\\S]{0,120}if\\s*\\(outputLength\\s*==\\s*0\\)\\s*\\{\\s*return;",
+          "message": "PolyphaseSincResampler.Process must buffer input into history before returning on outputLength == 0"
+        },
+        {
+          "kind": "file_forbids_regex",
+          "path": "Cavern/Virtualizer/VirtualizerFilter.cs",
+          "pattern": "(?:ConvertInterleavedChannel|ConvertToFifo)\\([^)]*\\)\\s*\\{[\\s\\S]{0,160}if\\s*\\(outCount\\s*<=\\s*0\\)\\s*\\{\\s*return",
+          "message": "ChannelRateConverter must NOT early-return on outCount <= 0 before feeding input to resampler.Process"
+        }
+      ]
+    },
+    {
+      "id": "REG-QA4-NEURAL-PICKER-OFFUI-DISK",
+      "bug_ref": "QA4/W4-UI-DISK-IO",
+      "title": "Keep AI picker summary, unified picker modal, and extractor preview/start free of synchronous UI-thread ONNX disk scans",
+      "domain": "ui-oneui9",
+      "severity": "HIGH",
+      "status": "frozen",
+      "immutable": true,
+      "mode": "offline",
+      "test_ref": "check_android_cs.py + run_w46_unit_tests.py:PY_T40",
+      "added_date": "2026-12-03",
+      "offline_checks": [
+        {
+          "kind": "file_forbids_regex",
+          "path": "CavernSamples/CavernizeAndroid/MainActivity.Coordinator.cs",
+          "pattern": "(?:GetAllRegisteredModels|IsModelInstalled|GetInstalledModelIds)\\s*\\(",
+          "message": "MainActivity.Coordinator.cs must NEVER run synchronous ONNX directory scans on the UI thread"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/MainActivity.Coordinator.cs",
+          "pattern": "GetCachedCatalogSnapshot\\(this\\)[\\s\\S]*?BuildCatalogSnapshot\\(appCtx\\)",
+          "message": "MainActivity.Coordinator.cs must use GetCachedCatalogSnapshot(this) + off-UI BuildCatalogSnapshot(appCtx)"
+        },
+        {
+          "kind": "file_forbids_regex",
+          "path": "CavernSamples/CavernizeAndroid/MainActivity.ExtractorTab.cs",
+          "pattern": "GetAllRegisteredModels\\s*\\(",
+          "message": "MainActivity.ExtractorTab.cs must NOT call synchronous GetAllRegisteredModels on the UI thread"
+        }
+      ]
+    },
+    {
+      "id": "REG-QA4-ONNX-SUBTITLE-CACHE-WARM-EVENT",
+      "bug_ref": "QA4/W4-SUBTITLE-CACHE-STALE",
+      "title": "Trigger ModelCatalogCacheWarmed on async prewarm completion and refresh settings category subtitles on UI thread",
+      "domain": "ui-oneui9",
+      "severity": "MEDIUM",
+      "status": "frozen",
+      "immutable": true,
+      "mode": "offline",
+      "test_ref": "check_android_cs.py + run_w46_unit_tests.py:PY_T40",
+      "added_date": "2026-12-03",
+      "offline_checks": [
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Services/OnnxRuntimeInstallerService.cs",
+          "pattern": "public\\s+static\\s+event\\s+Action\\s+ModelCatalogCacheWarmed",
+          "message": "OnnxRuntimeInstallerService must expose ModelCatalogCacheWarmed event"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/MainActivity.Settings.Core.cs",
+          "pattern": "ModelCatalogCacheWarmed\\s*\\+=\\s*OnOnnxModelCatalogCacheWarmed[\\s\\S]{0,600}RefreshSettingsCategorySubtitles\\(\\)",
+          "message": "MainActivity.Settings.Core.cs must subscribe to ModelCatalogCacheWarmed and refresh settings category subtitles"
+        }
+      ]
+    },
+    {
+      "id": "REG-QA5-EXTRACTOR-BUILDPLAN-OFFUI",
+      "bug_ref": "QA5/ui_thread_disk_scan",
+      "title": "Keep RefreshExtractAiChainPreviewUi and StartExtraction pre-Task.Run free of indirect BuildPlan() ONNX disk scans",
+      "domain": "ui-oneui9",
+      "severity": "HIGH",
+      "status": "frozen",
+      "immutable": true,
+      "mode": "offline",
+      "test_ref": "check_android_cs.py + run_w46_unit_tests.py:T86+PY_T41",
+      "added_date": "2026-12-03",
+      "offline_checks": [
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/MainActivity.ExtractorTab.cs",
+          "pattern": "void\\s+RefreshExtractAiChainPreviewUi\\([^)]*\\)\\s*\\{[\\s\\S]{0,1400}BuildPreviewPlan\\([\\s\\S]{0,600}IsRuntimeInstalledCached\\(this\\)",
+          "message": "RefreshExtractAiChainPreviewUi must use BuildPreviewPlan() + IsRuntimeInstalledCached(this) with zero disk I/O"
+        },
+        {
+          "kind": "file_forbids_regex",
+          "path": "CavernSamples/CavernizeAndroid/MainActivity.ExtractorTab.cs",
+          "pattern": "void\\s+RefreshExtractAiChainPreviewUi\\([^)]*\\)\\s*\\{(?:(?!void\\s+RefreshExtractBitButtonsUi)[\\s\\S]){0,3200}neuralOrchestrator\\?\\.BuildPlan\\(",
+          "message": "RefreshExtractAiChainPreviewUi must NEVER call synchronous BuildPlan() on the UI thread"
+        },
+        {
+          "kind": "file_forbids_regex",
+          "path": "CavernSamples/CavernizeAndroid/MainActivity.ExtractorTab.cs",
+          "pattern": "void\\s+StartExtraction\\([^)]*\\)\\s*\\{(?:(?!Task\\.Run)[\\s\\S]){0,3500}neuralOrchestrator\\?\\.BuildPlan\\(",
+          "message": "StartExtraction must NOT call BuildPlan() on the UI thread before Task.Run()"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/Reusable/Cavernize.Logic/Spatial/NeuralPipelineOrchestrator.cs",
+          "pattern": "public\\s+NeuralExecutionPlan\\s+BuildPreviewPlan\\(",
+          "message": "NeuralPipelineOrchestrator must expose zero-disk BuildPreviewPlan()"
+        }
+      ]
+    },
+    {
+      "id": "REG-QA5-CACHE-WARMED-UNSUBSCRIBE-ONDESTROY",
+      "bug_ref": "QA5/static_event_activity_leak",
+      "title": "Unsubscribe OnnxRuntimeInstallerService.ModelCatalogCacheWarmed in MainActivity.OnDestroy via DetachOnnxModelCacheWarmedHook",
+      "domain": "ui-oneui9",
+      "severity": "MEDIUM",
+      "status": "frozen",
+      "immutable": true,
+      "mode": "offline",
+      "test_ref": "check_android_cs.py + run_w46_unit_tests.py:PY_T41",
+      "added_date": "2026-12-03",
+      "offline_checks": [
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/MainActivity.Settings.Core.cs",
+          "pattern": "void\\s+DetachOnnxModelCacheWarmedHook\\(\\s*\\)\\s*\\{[\\s\\S]{0,200}ModelCatalogCacheWarmed\\s*-=\\s*OnOnnxModelCatalogCacheWarmed;",
+          "message": "DetachOnnxModelCacheWarmedHook() must unsubscribe OnOnnxModelCatalogCacheWarmed from ModelCatalogCacheWarmed"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/MainActivity.cs",
+          "pattern": "override\\s+void\\s+OnDestroy\\(\\s*\\)\\s*\\{[\\s\\S]{0,1800}DetachOnnxModelCacheWarmedHook\\(\\);[\\s\\S]{0,2200}base\\.OnDestroy\\(\\);",
+          "message": "MainActivity.OnDestroy() must call DetachOnnxModelCacheWarmedHook()"
+        }
+      ]
+    },
+    {
+      "id": "REG-QA6-PLAYER-NEURAL-PREP-OFFUI",
+      "bug_ref": "QA6/ui_thread_disk_scan",
+      "title": "Keep RefreshNeuralPrepUi free of synchronous UI-thread BuildPlan() disk scans via GetCachedCatalogSnapshot + BuildPreviewPlan",
+      "domain": "ui-oneui9",
+      "severity": "HIGH",
+      "status": "frozen",
+      "immutable": true,
+      "mode": "offline",
+      "test_ref": "check_android_cs.py + run_w46_unit_tests.py:T87+PY_T42",
+      "added_date": "2026-12-03",
+      "offline_checks": [
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/MainActivity.PlayerTab.cs",
+          "pattern": "void\\s+RefreshNeuralPrepUi\\(\\s*\\)\\s*\\{(?:(?!void\\s+RefreshSpatialChoreoClarifierUi)[\\s\\S]){0,6500}EnsureOnnxModelCacheWarmedHook\\(\\);[\\s\\S]{0,400}GetCachedCatalogSnapshot\\(this\\)[\\s\\S]{0,400}BuildPreviewPlan\\(",
+          "message": "RefreshNeuralPrepUi must use EnsureOnnxModelCacheWarmedHook + GetCachedCatalogSnapshot + BuildPreviewPlan"
+        },
+        {
+          "kind": "file_forbids_regex",
+          "path": "CavernSamples/CavernizeAndroid/MainActivity.PlayerTab.cs",
+          "pattern": "void\\s+RefreshNeuralPrepUi\\(\\s*\\)\\s*\\{(?:(?!void\\s+RefreshSpatialChoreoClarifierUi)[\\s\\S]){0,6500}\\.BuildPlan\\(",
+          "message": "RefreshNeuralPrepUi must NEVER call synchronous BuildPlan() on the UI thread"
+        }
+      ]
+    },
+    {
+      "id": "REG-QA6-STUDIO-CONVERTER-SETTINGS-OFFUI",
+      "bug_ref": "QA6/ui_thread_disk_scan",
+      "title": "Keep IsComposableExportNeuralReady, RefreshStudioReadinessUi, OnOnnxReadinessBadgeClicked, and Settings Category 4 off synchronous ONNX disk I/O",
+      "domain": "ui-oneui9",
+      "severity": "HIGH",
+      "status": "frozen",
+      "immutable": true,
+      "mode": "offline",
+      "test_ref": "check_android_cs.py + run_w46_unit_tests.py:T87+PY_T42",
+      "added_date": "2026-12-03",
+      "offline_checks": [
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/MainActivity.StudioExport.cs",
+          "pattern": "bool\\s+IsComposableExportNeuralReady\\([^)]*\\)\\s*\\{[\\s\\S]{0,1600}IsRuntimeInstalledCached\\(this\\)[\\s\\S]{0,1200}GetCachedCatalogSnapshot\\(this\\)[\\s\\S]{0,1200}BuildPreviewPlan\\(",
+          "message": "IsComposableExportNeuralReady must use IsRuntimeInstalledCached + GetCachedCatalogSnapshot + BuildPreviewPlan"
+        },
+        {
+          "kind": "file_forbids_regex",
+          "path": "CavernSamples/CavernizeAndroid/MainActivity.StudioExport.cs",
+          "pattern": "bool\\s+IsComposableExportNeuralReady\\([^)]*\\)\\s*\\{(?:(?!StudioBatchExportJob\\s+BuildComposableExportJob)[\\s\\S]){0,2400}(?:IsRuntimeInstalled\\(|\\.BuildPlan\\()",
+          "message": "IsComposableExportNeuralReady must NEVER call synchronous IsRuntimeInstalled or BuildPlan on UI thread"
+        },
+        {
+          "kind": "file_forbids_regex",
+          "path": "CavernSamples/CavernizeAndroid/MainActivity.ConverterTab.cs",
+          "pattern": "void\\s+(?:RefreshStudioReadinessUi|OnOnnxReadinessBadgeClicked)\\(\\s*\\)[\\s\\S]{0,3500}IsRuntimeInstalled\\(",
+          "message": "RefreshStudioReadinessUi and OnOnnxReadinessBadgeClicked must NOT call synchronous IsRuntimeInstalled()"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/MainActivity.Settings.Core.cs",
+          "pattern": "case\\s+4:[\\s\\S]{0,400}IsRuntimeInstalledCached\\(this\\)",
+          "message": "BuildSettingsCategoryLiveSubtitle case 4 must use IsRuntimeInstalledCached(this)"
+        }
+      ]
+    },
+    {
+      "id": "REG-QA6-SOUNDHUB-SUBTITLE-SYNC",
+      "bug_ref": "QA6/subtitle_cache_stale",
+      "title": "Sync SoundHub card subtitles, studioAiModelPickerBtn, Player neural prep, and Studio readiness on ModelCatalogCacheWarmed and RefreshNeuralDiskUiSnapshotAsync",
+      "domain": "ui-oneui9",
+      "severity": "MEDIUM",
+      "status": "frozen",
+      "immutable": true,
+      "mode": "offline",
+      "test_ref": "check_android_cs.py + run_w46_unit_tests.py:PY_T42",
+      "added_date": "2026-12-03",
+      "offline_checks": [
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/MainActivity.Settings.Core.cs",
+          "pattern": "void\\s+OnOnnxModelCatalogCacheWarmed\\(\\s*\\)[\\s\\S]{0,1200}RefreshSoundHubCardsUi\\(\\);[\\s\\S]{0,600}studioAiModelPickerBtn[\\s\\S]{0,600}RefreshNeuralPrepUi\\(\\);[\\s\\S]{0,200}RefreshStudioReadinessUi\\(\\);",
+          "message": "OnOnnxModelCatalogCacheWarmed must refresh SoundHub cards, studioAiModelPickerBtn, Player neural prep, and Studio readiness"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/MainActivity.Settings.Neural.cs",
+          "pattern": "void\\s+RefreshNeuralDiskUiSnapshotAsync\\(\\s*\\)[\\s\\S]{0,1800}BuildCatalogSnapshot\\(appCtx\\)[\\s\\S]{0,1600}studioAiModelPickerBtn[\\s\\S]{0,600}RefreshSoundHubCardsUi\\(\\);[\\s\\S]{0,400}RefreshNeuralPrepUi\\(\\);[\\s\\S]{0,200}RefreshStudioReadinessUi\\(\\);",
+          "message": "RefreshNeuralDiskUiSnapshotAsync must update BuildCatalogSnapshot and refresh SoundHub cards, studioAiModelPickerBtn, Player prep, and Studio readiness"
+        }
+      ]
+    },
+    {
+      "id": "REG-QA6-ONNX-CACHE-GENERATION-LOCK",
+      "bug_ref": "QA6/cache_invalidation_race",
+      "title": "Protect OnnxRuntimeInstallerService cacheGeneration, cachedCatalogSnapshot, cachedInstalledModelCount, and prewarmInFlight under cacheStateLock",
+      "domain": "ai-ml",
+      "severity": "MEDIUM",
+      "status": "frozen",
+      "immutable": true,
+      "mode": "offline",
+      "test_ref": "check_android_cs.py + run_w46_unit_tests.py:PY_T42",
+      "added_date": "2026-12-03",
+      "offline_checks": [
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Services/OnnxRuntimeInstallerService.cs",
+          "pattern": "static\\s+readonly\\s+object\\s+cacheStateLock\\s*=",
+          "message": "OnnxRuntimeInstallerService must define cacheStateLock"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Services/OnnxRuntimeInstallerService.cs",
+          "pattern": "void\\s+InvalidateModelCountCache\\(\\s*\\)\\s*\\{[\\s\\S]{0,300}lock\\s*\\(cacheStateLock\\)[\\s\\S]{0,250}cacheGeneration\\+\\+;[\\s\\S]{0,200}cachedCatalogSnapshot\\s*=\\s*null;",
+          "message": "InvalidateModelCountCache must increment cacheGeneration and clear cachedCatalogSnapshot under cacheStateLock"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Services/OnnxRuntimeInstallerService.cs",
+          "pattern": "void\\s+PrewarmStatusCacheAsync\\([^)]*\\)[\\s\\S]{0,2200}lock\\s*\\(cacheStateLock\\)[\\s\\S]{0,600}if\\s*\\(cacheGeneration\\s*==\\s*gen\\)[\\s\\S]{0,400}prewarmInFlight\\s*=\\s*0;[\\s\\S]{0,200}else\\s*\\{[\\s\\S]{0,120}retry\\s*=\\s*true;",
+          "message": "PrewarmStatusCacheAsync must re-check cacheGeneration under cacheStateLock and retry without clearing prewarmInFlight on concurrent invalidation"
+        }
+      ]
     }
   ]
 }

@@ -393,7 +393,11 @@ public partial class MainActivity {
             iconBadgeColor: OneUiTheme.Primary,
             positiveText: S["CloseBtn"],
             customContent: box);
-        dlg.DismissEvent += (_, _) => dialogOpen = false;
+        if (dlg != null) {
+            dlg.DismissEvent += (_, _) => dialogOpen = false;
+        } else {
+            dialogOpen = false;
+        }
     }
 
     void RefreshMusicPlayerControlsUi() {

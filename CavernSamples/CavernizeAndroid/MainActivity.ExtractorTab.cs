@@ -319,6 +319,7 @@ public partial class MainActivity {
             return;
         }
 
+        EnsureOnnxModelCacheWarmedHook();
         Cavernize.Logic.Spatial.NeuralAudioConfig neuralCfg = store.BuildNeuralAudioConfig();
         bool neuralKaraokeAtmos = mode == 4 && neuralCfg.SpatialKaraokeEnabled && trackSourceItems.Count > 2;
         Cavernize.Logic.Spatial.NeuralPipelineGoal goal = mode == 5
@@ -326,12 +327,15 @@ public partial class MainActivity {
             : (neuralKaraokeAtmos
                 ? Cavernize.Logic.Spatial.NeuralPipelineGoal.SpatialKaraoke
                 : Cavernize.Logic.Spatial.NeuralPipelineGoal.StemSeparation);
-        Cavernize.Logic.Spatial.NeuralExecutionPlan plan = neuralOrchestrator?.BuildPlan(goal, neuralCfg);
+        OnnxRuntimeInstallerService.OnnxModelCatalogSnapshot catalogSnap =
+            OnnxRuntimeInstallerService.GetCachedCatalogSnapshot(this);
+        Cavernize.Logic.Spatial.NeuralExecutionPlan plan = neuralOrchestrator?.BuildPreviewPlan(
+            goal, neuralCfg, catalogSnap.InstalledModels, catalogSnap.InstalledModelPaths);
         string modelId = mode == 5
             ? neuralCfg.ActiveRestorerModelId
             : (neuralKaraokeAtmos ? neuralCfg.ActiveKaraokeModelId : neuralCfg.ActiveStemModelId);
-        string modelPath = OnnxRuntimeInstallerService.ResolveModelPath(this, modelId);
-        bool runtimeReady = OnnxRuntimeInstallerService.IsRuntimeInstalled(this);
+        string modelPath = OnnxRuntimeInstallerService.GetCachedCatalogSnapshot(this).ResolvePath(modelId);
+        bool runtimeReady = OnnxRuntimeInstallerService.IsRuntimeInstalledCached(this);
         bool modelReady = runtimeReady && ((plan != null && plan.IsRunnable) || !string.IsNullOrEmpty(modelPath));
 
         if (extractAiChainSummaryText != null) {
@@ -489,31 +493,9 @@ public partial class MainActivity {
             : (neuralKaraokeAtmos
                 ? Cavernize.Logic.Spatial.NeuralPipelineGoal.SpatialKaraoke
                 : Cavernize.Logic.Spatial.NeuralPipelineGoal.StemSeparation);
-        Cavernize.Logic.Spatial.NeuralExecutionPlan neuralPlan = neuralOrchestrator?.BuildPlan(neuralGoal, neuralCfg);
         string neuralModelId = mode == 5
             ? neuralCfg.ActiveRestorerModelId
             : (neuralKaraokeAtmos ? neuralCfg.ActiveKaraokeModelId : neuralCfg.ActiveStemModelId);
-        string neuralModelPath = OnnxRuntimeInstallerService.ResolveModelPath(this, neuralModelId);
-        Cavernize.Logic.Spatial.NeuralModelCatalogEntry neuralModelEntry =
-            OnnxRuntimeInstallerService.GetAllRegisteredModels(this)
-                .FirstOrDefault(m => string.Equals(m.Id, neuralModelId, StringComparison.OrdinalIgnoreCase))
-            ?? Cavernize.Logic.Spatial.NeuralModelCatalog.FindById(neuralModelId);
-        string tier3ModelPath = OnnxRuntimeInstallerService.ResolveModelPath(this, neuralCfg.ActiveRestorerModelId);
-        Cavernize.Logic.Spatial.NeuralModelCatalogEntry tier3ModelEntry =
-            OnnxRuntimeInstallerService.GetAllRegisteredModels(this)
-                .FirstOrDefault(m => string.Equals(m.Id, neuralCfg.ActiveRestorerModelId, StringComparison.OrdinalIgnoreCase))
-            ?? Cavernize.Logic.Spatial.NeuralModelCatalog.FindById(neuralCfg.ActiveRestorerModelId);
-
-        if ((mode == 4 && !neuralKaraokeAtmos) || mode == 5 || mode == 6) {
-            if (!OnnxRuntimeInstallerService.IsRuntimeInstalled(this)) {
-                ShowError(S["NeuralRuntimeNeedInstall"]);
-                return;
-            }
-            if ((neuralPlan == null || !neuralPlan.IsRunnable) && string.IsNullOrEmpty(neuralModelPath)) {
-                ShowError(S["NeuralModelNeedInstall"]);
-                return;
-            }
-        }
         var twinProvider = activeLosslessTwin ?? playerEngine?.SceneHub?.ActiveLosslessReference as Cavernize.Logic.Spatial.UniversalLosslessTwinProvider;
         if (mode == 6 && (twinProvider == null || !twinProvider.HasSyncedLosslessTwin)) {
             ShowError(S["LgsrMasterNeedsTwin"]);
@@ -523,8 +505,7 @@ public partial class MainActivity {
         string baseName = Path.GetFileNameWithoutExtension(LoadedFile?.Path ?? "track");
         string folderTag = $"{baseName}_{DateTime.Now:HHmmss}";
         string relSubfolder = Path.Combine("Stems", folderTag);
-        string outDir = AndroidFileHelper.GetWorkingOutputDir(this, relSubfolder);
-        AppLogger.Info($"Starting stem extraction: mode={mode}, count={selectedIndices.Count}, out='{outDir}'");
+        Android.Content.Context appCtx = ApplicationContext ?? this;
 
         activeCts?.Dispose();
         activeCts = new CancellationTokenSource();
@@ -540,6 +521,44 @@ public partial class MainActivity {
         Task.Run(() => {
             AndroidRuntimeTelemetry.ApplyBackgroundThreadQoS();
             try {
+                OnnxRuntimeInstallerService.OnnxModelCatalogSnapshot catalogSnap = OnnxRuntimeInstallerService.BuildCatalogSnapshot(appCtx);
+                Cavernize.Logic.Spatial.NeuralExecutionPlan neuralPlan = neuralOrchestrator?.BuildPlan(neuralGoal, neuralCfg);
+                string neuralModelPath = catalogSnap.ResolvePath(neuralModelId);
+                if (string.IsNullOrEmpty(neuralModelPath)) {
+                    neuralModelPath = OnnxRuntimeInstallerService.ResolveModelPath(appCtx, neuralModelId);
+                }
+                Cavernize.Logic.Spatial.NeuralModelCatalogEntry neuralModelEntry =
+                    catalogSnap.RegisteredModels
+                        .FirstOrDefault(m => string.Equals(m.Id, neuralModelId, StringComparison.OrdinalIgnoreCase))
+                    ?? Cavernize.Logic.Spatial.NeuralModelCatalog.FindById(neuralModelId);
+                string tier3ModelPath = catalogSnap.ResolvePath(neuralCfg.ActiveRestorerModelId);
+                if (string.IsNullOrEmpty(tier3ModelPath)) {
+                    tier3ModelPath = OnnxRuntimeInstallerService.ResolveModelPath(appCtx, neuralCfg.ActiveRestorerModelId);
+                }
+                Cavernize.Logic.Spatial.NeuralModelCatalogEntry tier3ModelEntry =
+                    catalogSnap.RegisteredModels
+                        .FirstOrDefault(m => string.Equals(m.Id, neuralCfg.ActiveRestorerModelId, StringComparison.OrdinalIgnoreCase))
+                    ?? Cavernize.Logic.Spatial.NeuralModelCatalog.FindById(neuralCfg.ActiveRestorerModelId);
+
+                if ((mode == 4 && !neuralKaraokeAtmos) || mode == 5 || mode == 6) {
+                    if (!OnnxRuntimeInstallerService.IsRuntimeInstalled(appCtx)) {
+                        RunOnUiThread(() => {
+                            extractStatusText.Text = "";
+                            ShowError(S["NeuralRuntimeNeedInstall"]);
+                        });
+                        return;
+                    }
+                    if ((neuralPlan == null || !neuralPlan.IsRunnable) && string.IsNullOrEmpty(neuralModelPath)) {
+                        RunOnUiThread(() => {
+                            extractStatusText.Text = "";
+                            ShowError(S["NeuralModelNeedInstall"]);
+                        });
+                        return;
+                    }
+                }
+
+                string outDir = AndroidFileHelper.GetWorkingOutputDir(this, relSubfolder);
+                AppLogger.Info($"Starting stem extraction: mode={mode}, count={selectedIndices.Count}, out='{outDir}'");
                 store.ApplyGlobals();
                 List<string> created = [];
                 void ReportProg(double p, string msg) => RunOnUiThread(() => {

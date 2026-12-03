@@ -169,7 +169,7 @@ public partial class MainActivity {
     }
 
     void RefreshSoundHubCardsUi() {
-        if (uiDestroyed) {
+        if (uiDestroyed || store == null) {
             return;
         }
         for (int i = 0; i < soundHubSubtitles.Length; i++) {

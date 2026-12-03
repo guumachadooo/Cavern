@@ -762,17 +762,17 @@ public partial class MainActivity {
             onHelp: () => ShowModalGuidedHelp(S["VocalModalHelpTitle"], S["VocalModalHelpBody"], OneUiIconType.Microphone),
             helpContentDesc: S["VocalModalHelpTitle"]);
 
-        Java.Lang.Runnable pollRunnable = null;
-        pollRunnable = new Java.Lang.Runnable(() => {
-            if (dialogClosed || uiDestroyed) {
-                return;
-            }
-            RefreshModalLiveState();
-            uiHandler?.PostDelayed(pollRunnable, 250);
-        });
-        uiHandler?.PostDelayed(pollRunnable, 250);
-
         if (dlg != null) {
+            Java.Lang.Runnable pollRunnable = null;
+            pollRunnable = new Java.Lang.Runnable(() => {
+                if (dialogClosed || uiDestroyed) {
+                    return;
+                }
+                RefreshModalLiveState();
+                uiHandler?.PostDelayed(pollRunnable, 250);
+            });
+            uiHandler?.PostDelayed(pollRunnable, 250);
+
             dlg.DismissEvent += (_, _) => {
                 dialogClosed = true;
                 if (pollRunnable != null) {
@@ -782,6 +782,8 @@ public partial class MainActivity {
                     playerEngine.CancelMicVoiceprintCalibration();
                 }
             };
+        } else {
+            dialogClosed = true;
         }
     }
 
@@ -1282,44 +1284,46 @@ public partial class MainActivity {
             onHelp: showScarlettHelp,
             helpContentDesc: S["ScarlettHelpTitle"]);
 
-        Java.Lang.Runnable scarlettPoll = null;
-        scarlettPoll = new Java.Lang.Runnable(() => {
-            if (modalClosed || uiDestroyed || usbProAudioManager == null) {
-                return;
-            }
-            ScarlettHardwareState cur = usbProAudioManager.ScarlettState;
-            if (autoGainStatusLabel != null &&
-                (cur.AutoGainStatusCh1 == ScarlettAutoGainStatus.Running ||
-                 cur.AutoGainStatusCh2 == ScarlettAutoGainStatus.Running) &&
-                Interlocked.CompareExchange(ref pollInFlight, 1, 0) == 0) {
-                bool ok = false;
-                ScarlettAutoGainStatus s1 = default;
-                ScarlettAutoGainStatus s2 = default;
-                RunScarlettUsbAsync(() => {
-                    try {
-                        ok = usbProAudioManager.PollScarlettGen4AutoGainStatus(out s1, out s2);
-                    } finally {
-                        Interlocked.Exchange(ref pollInFlight, 0);
-                    }
-                }, () => {
-                    if (!modalClosed && ok) {
-                        autoGainStatusLabel.Text = string.Format(S["ScarlettAutoGainStatusFormat"], s1, s2);
-                        ScarlettHardwareState updated = usbProAudioManager.ScarlettState;
-                        SyncSlider(gainBar1, (int)MathF.Round(updated.InputGainCh1Db), 0, 69, " dB");
-                        SyncSlider(gainBar2, (int)MathF.Round(updated.InputGainCh2Db), 0, 69, " dB");
-                    }
-                });
-            }
-            uiHandler?.PostDelayed(scarlettPoll, 750);
-        });
-        uiHandler?.PostDelayed(scarlettPoll, 750);
         if (dlg != null) {
+            Java.Lang.Runnable scarlettPoll = null;
+            scarlettPoll = new Java.Lang.Runnable(() => {
+                if (modalClosed || uiDestroyed || usbProAudioManager == null) {
+                    return;
+                }
+                ScarlettHardwareState cur = usbProAudioManager.ScarlettState;
+                if (autoGainStatusLabel != null &&
+                    (cur.AutoGainStatusCh1 == ScarlettAutoGainStatus.Running ||
+                     cur.AutoGainStatusCh2 == ScarlettAutoGainStatus.Running) &&
+                    Interlocked.CompareExchange(ref pollInFlight, 1, 0) == 0) {
+                    bool ok = false;
+                    ScarlettAutoGainStatus s1 = default;
+                    ScarlettAutoGainStatus s2 = default;
+                    RunScarlettUsbAsync(() => {
+                        try {
+                            ok = usbProAudioManager.PollScarlettGen4AutoGainStatus(out s1, out s2);
+                        } finally {
+                            Interlocked.Exchange(ref pollInFlight, 0);
+                        }
+                    }, () => {
+                        if (!modalClosed && ok) {
+                            autoGainStatusLabel.Text = string.Format(S["ScarlettAutoGainStatusFormat"], s1, s2);
+                            ScarlettHardwareState updated = usbProAudioManager.ScarlettState;
+                            SyncSlider(gainBar1, (int)MathF.Round(updated.InputGainCh1Db), 0, 69, " dB");
+                            SyncSlider(gainBar2, (int)MathF.Round(updated.InputGainCh2Db), 0, 69, " dB");
+                        }
+                    });
+                }
+                uiHandler?.PostDelayed(scarlettPoll, 750);
+            });
+            uiHandler?.PostDelayed(scarlettPoll, 750);
             dlg.DismissEvent += (_, _) => {
                 modalClosed = true;
                 if (scarlettPoll != null) {
                     uiHandler?.RemoveCallbacks(scarlettPoll);
                 }
             };
+        } else {
+            modalClosed = true;
         }
     }
 

@@ -2761,6 +2761,15 @@ class LiveCavernBridge:
         self.timeout_sec = timeout_sec
         self.calls = 0
 
+    @staticmethod
+    def _parse_json_body(body: str) -> Any:
+        if not body.strip().startswith(("{", "[")):
+            return None
+        try:
+            return json.loads(body)
+        except Exception:
+            return None
+
     def cmd(self, name: str, args: dict[str, Any] | None = None, tier: int = 2, timeout_sec: int | None = None) -> dict[str, Any]:
         self.calls += 1
         t_out = timeout_sec or self.timeout_sec
@@ -2768,38 +2777,23 @@ class LiveCavernBridge:
         t0 = time.monotonic()
         try:
             res = oac.send_agent_command(
-                self.relay,
-                self.secret,
-                "cavernize_cmd",
-                payload,
-                channel="android",
-                admin_key=self.admin,
-                timeout_sec=max(60, t_out + 15),
+                self.relay, self.secret, "cavernize_cmd", payload,
+                channel="android", admin_key=self.admin, timeout_sec=max(60, t_out + 15),
             )
         except Exception as exc:
-            return {
-                "ok": False,
-                "subCmd": name,
-                "elapsedMs": int((time.monotonic() - t0) * 1000),
-                "body": "",
-                "json": None,
-                "error": f"{type(exc).__name__}: {exc}",
-            }
+            return {"ok": False, "subCmd": name, "elapsedMs": int((time.monotonic() - t0) * 1000),
+                    "body": "", "json": None, "error": f"{type(exc).__name__}: {exc}"}
 
         body = str(res.get("body") or "")
-        parsed = None
-        if body.strip().startswith(("{", "[")):
-            try:
-                parsed = json.loads(body)
-            except Exception:
-                parsed = None
+        parsed = self._parse_json_body(body)
+        ok = bool(res.get("ok"))
+        err = str(res.get("error") or "")
+        if not ok and not err:
+            err = str((parsed.get("error") if isinstance(parsed, dict) and parsed.get("error") else body.strip()) or "")[:240]
         return {
-            "ok": bool(res.get("ok")),
-            "subCmd": name,
+            "ok": ok, "subCmd": name,
             "elapsedMs": int(res.get("elapsedMs") or ((time.monotonic() - t0) * 1000)),
-            "body": body,
-            "json": parsed,
-            "error": str(res.get("error") or ""),
+            "body": body, "json": parsed, "error": err,
         }
 
     def pipeline(self, steps: list[dict[str, Any]], stop_on_error: bool = False, tier: int = 2, timeout_sec: int = 45) -> list[dict[str, Any]]:
@@ -2811,18 +2805,10 @@ class LiveCavernBridge:
         if isinstance(res.get("json"), dict) and isinstance(res["json"].get("results"), list):
             for item in res["json"]["results"]:
                 body = str(item.get("body") or "")
-                parsed = None
-                if body.strip().startswith(("{", "[")):
-                    try:
-                        parsed = json.loads(body)
-                    except Exception:
-                        parsed = None
+                parsed = self._parse_json_body(body)
                 out.append({
-                    "ok": bool(item.get("ok")),
-                    "subCmd": str(item.get("cmd") or ""),
-                    "body": body,
-                    "json": parsed,
-                    "error": "" if item.get("ok") else body[:240],
+                    "ok": bool(item.get("ok")), "subCmd": str(item.get("cmd") or ""),
+                    "body": body, "json": parsed, "error": "" if item.get("ok") else body[:240],
                 })
             return out
         # Fallback if pipeline itself failed or wasn't supported
@@ -2857,13 +2843,7 @@ class LiveCavernBridge:
 
     def watchdog_probe(self, timeout_sec: int = 6, reset_baseline: bool = False) -> dict[str, Any]:
         """External Q2 Cavernize PID/heartbeat/ANR probe executed in OmniAgent's separate process."""
-        return oac.probe_cavernize_watchdog(
-            self.relay,
-            self.secret,
-            self.admin,
-            timeout_sec=timeout_sec,
-            reset_baseline=reset_baseline,
-        )
+        return oac.probe_cavernize_watchdog(self.relay, self.secret, self.admin, timeout_sec=timeout_sec, reset_baseline=reset_baseline)
 
     def fetch_external_crash_forensics(self) -> str:
         """External Termux/ADB crash logcat & exit-info fallback when Cavernize itself is dead or frozen."""

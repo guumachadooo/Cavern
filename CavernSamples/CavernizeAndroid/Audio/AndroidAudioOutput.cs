@@ -780,25 +780,7 @@ public sealed partial class AndroidAudioOutput : IDisposable {
                 }
                 int carryWritten = WriteBlockZeroGc(0);
                 if (carryWritten < 0) {
-                    ReconfigureBackend(targetRate);
-                    lastHandledFlushEpoch = Volatile.Read(ref flushReqEpoch);
-                    bool retryPlayOk = true;
-                    lock (sinkIoLock) {
-                        try {
-                            audioTrack?.Play();
-                        } catch {
-                            retryPlayOk = false;
-                        }
-                    }
-                    if (retryPlayOk) {
-                        int retryCarry = WriteBlockZeroGc(0);
-                        if (retryCarry > 0) {
-                            audioTrackFramesWritten += retryCarry / 2;
-                            UpdateLegacyTrackLiveLatency(audioTrack);
-                        }
-                    } else {
-                        Thread.Sleep(20);
-                    }
+                    TryRecoverLegacyTrackAfterWriteFailure(targetRate, 0, ref lastHandledFlushEpoch);
                     continue;
                 }
                 if (carryWritten > 0) {
@@ -820,25 +802,7 @@ public sealed partial class AndroidAudioOutput : IDisposable {
                 int written = WriteBlockZeroGc(frames);
                 if (written < 0) {
                     // Recover cleanly when Android invalidates AudioTrack (e.g. Bluetooth/USB route change)
-                    ReconfigureBackend(targetRate);
-                    lastHandledFlushEpoch = Volatile.Read(ref flushReqEpoch);
-                    bool playOk = true;
-                    lock (sinkIoLock) {
-                        try {
-                            audioTrack?.Play();
-                        } catch {
-                            playOk = false;
-                        }
-                    }
-                    if (playOk) {
-                        int retryWritten = WriteBlockZeroGc(frames);
-                        if (retryWritten > 0) {
-                            audioTrackFramesWritten += retryWritten / 2;
-                            UpdateLegacyTrackLiveLatency(audioTrack);
-                        }
-                    } else {
-                        Thread.Sleep(20);
-                    }
+                    TryRecoverLegacyTrackAfterWriteFailure(targetRate, frames, ref lastHandledFlushEpoch);
                 } else {
                     audioTrackFramesWritten += written / 2;
                     UpdateLegacyTrackLiveLatency(audioTrack);
@@ -852,6 +816,40 @@ public sealed partial class AndroidAudioOutput : IDisposable {
                 Thread.Sleep(8);
             }
         }
+    }
+
+    bool TryRecoverLegacyTrackAfterWriteFailure(int targetRate, int frames, ref int lastHandledFlushEpoch) {
+        ReconfigureBackend(targetRate);
+        lastHandledFlushEpoch = Volatile.Read(ref flushReqEpoch);
+        if (activeBackend != ActiveProAudioBackendKind.LegacyAudioTrack) {
+            return false;
+        }
+        bool playOk = false;
+        bool stillLegacy;
+        lock (sinkIoLock) {
+            stillLegacy = activeBackend == ActiveProAudioBackendKind.LegacyAudioTrack;
+            AudioTrack track = audioTrack;
+            if (stillLegacy && track != null) {
+                try {
+                    track.Play();
+                    playOk = true;
+                } catch {
+                    playOk = false;
+                }
+            }
+        }
+        if (!playOk) {
+            if (stillLegacy) {
+                Thread.Sleep(20);
+            }
+            return false;
+        }
+        int retryWritten = WriteBlockZeroGc(frames);
+        if (retryWritten > 0) {
+            audioTrackFramesWritten += retryWritten / 2;
+            UpdateLegacyTrackLiveLatency(audioTrack);
+        }
+        return true;
     }
 
     int ResolveTargetSampleRate() {
@@ -897,34 +895,49 @@ public sealed partial class AndroidAudioOutput : IDisposable {
             lastResamplerDstRate = dstRate;
         }
 
-        int maxAppend = Math.Max(0, outputResampleInL.Length - outputResamplePendingIn);
-        int safeIn = Math.Min(dspFrames, maxAppend);
-        for (int i = 0; i < safeIn; i++) {
-            outputResampleInL[outputResamplePendingIn + i] = srcInterleaved[i * 2];
-            outputResampleInR[outputResamplePendingIn + i] = srcInterleaved[i * 2 + 1];
-        }
-
-        int totalIn = outputResamplePendingIn + safeIn;
+        int inOffset = 0;
+        int totalOutFrames = 0;
         double stepRatio = srcRate / (double)dstRate;
-        outputResampleInputBalance += safeIn;
-        int outFrames = Math.Clamp((int)Math.Floor(outputResampleInputBalance / stepRatio + 1e-9), 0, MaxResampledFrames);
-        if (outFrames <= 0) {
-            outputResamplePendingIn = totalIn;
-            outInterleaved = resampledOutputBuffer;
-            return 0;
-        }
+        while (inOffset < dspFrames) {
+            int maxAppend = Math.Max(0, outputResampleInL.Length - outputResamplePendingIn);
+            int chunkIn = maxAppend > 0 ? Math.Min(dspFrames - inOffset, maxAppend) : 0;
+            for (int i = 0; i < chunkIn; i++) {
+                int srcIdx = (inOffset + i) * 2;
+                outputResampleInL[outputResamplePendingIn + i] = srcInterleaved[srcIdx];
+                outputResampleInR[outputResamplePendingIn + i] = srcInterleaved[srcIdx + 1];
+            }
 
-        outputResamplerL.Process(outputResampleInL, totalIn, outputResampleOutL, outFrames, stepRatio);
-        outputResamplerR.Process(outputResampleInR, totalIn, outputResampleOutR, outFrames, stepRatio);
-        outputResamplePendingIn = 0;
-        outputResampleInputBalance = Math.Max(0.0, outputResampleInputBalance - outFrames * stepRatio);
+            inOffset += chunkIn;
+            int totalIn = outputResamplePendingIn + chunkIn;
+            outputResampleInputBalance += chunkIn;
+            int outAvail = MaxResampledFrames - totalOutFrames;
+            if (outAvail <= 0) {
+                outputResamplePendingIn = totalIn;
+                break;
+            }
+            int outFrames = Math.Clamp((int)Math.Floor(outputResampleInputBalance / stepRatio + 1e-9), 0, outAvail);
+            if (outFrames <= 0) {
+                outputResamplePendingIn = totalIn;
+                if (chunkIn == 0) {
+                    break;
+                }
+                continue;
+            }
 
-        for (int i = 0; i < outFrames; i++) {
-            resampledOutputBuffer[i * 2] = outputResampleOutL[i];
-            resampledOutputBuffer[i * 2 + 1] = outputResampleOutR[i];
+            outputResamplerL.Process(outputResampleInL, totalIn, outputResampleOutL, outFrames, stepRatio);
+            outputResamplerR.Process(outputResampleInR, totalIn, outputResampleOutR, outFrames, stepRatio);
+            outputResamplePendingIn = 0;
+            outputResampleInputBalance = Math.Max(0.0, outputResampleInputBalance - outFrames * stepRatio);
+
+            for (int i = 0; i < outFrames; i++) {
+                int dstIdx = (totalOutFrames + i) * 2;
+                resampledOutputBuffer[dstIdx] = outputResampleOutL[i];
+                resampledOutputBuffer[dstIdx + 1] = outputResampleOutR[i];
+            }
+            totalOutFrames += outFrames;
         }
         outInterleaved = resampledOutputBuffer;
-        return outFrames;
+        return totalOutFrames;
     }
 
     bool ShouldAttemptNativeProAudio() {

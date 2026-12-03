@@ -399,8 +399,8 @@ public partial class MainActivity {
             ((activeOpts.EnableAiSpatialUpmix && !IsActiveTrackMultichannelOrAtmos()) ||
              activeOpts.EnableKaraokeInstrumental ||
              activeOpts.EnableLosslessTwinRestoration);
-        bool onnxReady = IsComposableExportNeuralReady(activeOpts, out _);
-        bool showOnnxBadge = !onnxReady && (needsOnnxNow || !OnnxRuntimeInstallerService.IsRuntimeInstalled(this));
+        bool onnxReady = IsComposableExportNeuralReady(activeOpts, out bool onnxRuntimeInstalled);
+        bool showOnnxBadge = !onnxReady && (needsOnnxNow || !onnxRuntimeInstalled);
         if (studioBadgeOnnxBtn != null) {
             studioBadgeOnnxBtn.Visibility = showOnnxBadge ? ViewStates.Visible : ViewStates.Gone;
             if (showOnnxBadge) {
@@ -463,7 +463,7 @@ public partial class MainActivity {
     }
 
     void OnOnnxReadinessBadgeClicked() {
-        if (OnnxRuntimeInstallerService.IsRuntimeInstalled(this)) {
+        if (OnnxRuntimeInstallerService.IsRuntimeInstalledCached(this)) {
             ShowNeuralModelsModal();
         } else {
             ShowAppSettingsSheet();

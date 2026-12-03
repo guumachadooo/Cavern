@@ -120,10 +120,55 @@ public static class OnnxRuntimeInstallerService {
     public static string ReadBundledVersionText(Context context) =>
         ReadAssetText(context, BundledVersionAssetPath).Trim();
 
+    public sealed class OnnxModelCatalogSnapshot {
+        public static readonly OnnxModelCatalogSnapshot Empty = new(
+            Array.AsReadOnly(Array.Empty<NeuralModelCatalogEntry>()),
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase),
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase));
+
+        public IReadOnlyList<NeuralModelCatalogEntry> RegisteredModels { get; }
+        public IReadOnlyList<NeuralModelCatalogEntry> InstalledModels { get; }
+        public HashSet<string> InstalledModelIds { get; }
+        public IReadOnlyDictionary<string, string> InstalledModelPaths { get; }
+        public int InstalledModelCount => InstalledModelIds.Count;
+
+        public OnnxModelCatalogSnapshot(
+            IReadOnlyList<NeuralModelCatalogEntry> registeredModels,
+            HashSet<string> installedModelIds,
+            IReadOnlyDictionary<string, string> installedModelPaths) {
+            RegisteredModels = registeredModels ?? Array.AsReadOnly(Array.Empty<NeuralModelCatalogEntry>());
+            InstalledModelIds = installedModelIds ?? new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            InstalledModelPaths = installedModelPaths ?? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            List<NeuralModelCatalogEntry> installed = [];
+            for (int i = 0; i < RegisteredModels.Count; i++) {
+                if (InstalledModelIds.Contains(RegisteredModels[i].Id)) {
+                    installed.Add(RegisteredModels[i]);
+                }
+            }
+            InstalledModels = installed.AsReadOnly();
+        }
+
+        public bool IsInstalled(string modelId) =>
+            !string.IsNullOrWhiteSpace(modelId) && InstalledModelIds.Contains(modelId);
+
+        public string ResolvePath(string modelId) =>
+            !string.IsNullOrWhiteSpace(modelId) && InstalledModelPaths.TryGetValue(modelId, out string p) ? p : "";
+    }
+
+    static readonly object cacheStateLock = new();
     static volatile int cachedRuntimeInstalled = -1; // -1 unknown, 0 false, 1 true
     static volatile int cachedInstalledModelCount = -1;
+    static volatile OnnxModelCatalogSnapshot cachedCatalogSnapshot;
+    static volatile Context lastKnownAppContext;
+    static int cacheGeneration;
+    static int prewarmInFlight;
+
+    public static event Action ModelCatalogCacheWarmed;
 
     public static bool IsRuntimeInstalled(Context context) {
+        if (context != null) {
+            lastKnownAppContext = context.ApplicationContext ?? context;
+        }
         int cached = cachedRuntimeInstalled;
         if (cached >= 0) {
             return cached == 1;
@@ -134,7 +179,26 @@ public static class OnnxRuntimeInstallerService {
         return ok;
     }
 
+    /// <summary>
+    /// Returns cached ONNX Runtime install state without synchronous disk I/O.
+    /// Triggers background prewarm and returns false when the cache is still cold.
+    /// </summary>
+    public static bool IsRuntimeInstalledCached(Context context) {
+        if (context != null) {
+            lastKnownAppContext = context.ApplicationContext ?? context;
+        }
+        int cached = cachedRuntimeInstalled;
+        if (cached >= 0) {
+            return cached == 1;
+        }
+        PrewarmStatusCacheAsync(context);
+        return false;
+    }
+
     public static int GetCachedInstalledModelCount(Context context) {
+        if (context != null) {
+            lastKnownAppContext = context.ApplicationContext ?? context;
+        }
         int cached = cachedInstalledModelCount;
         if (cached >= 0) {
             return cached;
@@ -143,21 +207,142 @@ public static class OnnxRuntimeInstallerService {
         return 0;
     }
 
-    public static void InvalidateModelCountCache() => cachedInstalledModelCount = -1;
+    /// <summary>
+    /// Returns the latest cached ONNX catalog &amp; install-state snapshot without performing synchronous disk I/O.
+    /// If the cache is cold, triggers <see cref="PrewarmStatusCacheAsync"/> and returns curated catalog metadata immediately.
+    /// </summary>
+    public static OnnxModelCatalogSnapshot GetCachedCatalogSnapshot(Context context) {
+        if (context != null) {
+            lastKnownAppContext = context.ApplicationContext ?? context;
+        }
+        OnnxModelCatalogSnapshot snap = cachedCatalogSnapshot;
+        if (snap != null) {
+            return snap;
+        }
+        PrewarmStatusCacheAsync(context);
+        return new OnnxModelCatalogSnapshot(
+            NeuralModelCatalog.Entries,
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase),
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase));
+    }
+
+    /// <summary>
+    /// Scans ONNX models off the UI thread and atomically refreshes the cached catalog snapshot.
+    /// </summary>
+    public static OnnxModelCatalogSnapshot BuildCatalogSnapshot(Context context) {
+        if (context == null) {
+            return OnnxModelCatalogSnapshot.Empty;
+        }
+        Context appCtx = context.ApplicationContext ?? context;
+        int gen;
+        lock (cacheStateLock) {
+            lastKnownAppContext = appCtx;
+            gen = cacheGeneration;
+        }
+        OnnxModelCatalogSnapshot snap = ScanCatalogSnapshot(appCtx);
+        bool notify = false;
+        lock (cacheStateLock) {
+            if (cacheGeneration == gen) {
+                bool changed = cachedCatalogSnapshot == null || cachedInstalledModelCount != snap.InstalledModelCount;
+                cachedCatalogSnapshot = snap;
+                cachedInstalledModelCount = snap.InstalledModelCount;
+                notify = changed;
+            }
+        }
+        if (notify) {
+            NotifyCacheWarmed();
+        }
+        return snap;
+    }
+
+    public static void InvalidateModelCountCache() {
+        Context appCtx;
+        lock (cacheStateLock) {
+            cacheGeneration++;
+            cachedInstalledModelCount = -1;
+            cachedCatalogSnapshot = null;
+            appCtx = lastKnownAppContext;
+        }
+        if (appCtx != null) {
+            PrewarmStatusCacheAsync(appCtx);
+        }
+    }
 
     public static void PrewarmStatusCacheAsync(Context context) {
         if (context == null) {
             return;
         }
         Context appCtx = context.ApplicationContext ?? context;
+        lock (cacheStateLock) {
+            lastKnownAppContext = appCtx;
+            if (prewarmInFlight != 0) {
+                return;
+            }
+            prewarmInFlight = 1;
+        }
         _ = Task.Run(() => {
-            try {
-                _ = IsRuntimeInstalled(appCtx);
-                cachedInstalledModelCount = GetInstalledModelIds(appCtx).Count;
-            } catch {
-                // Best-effort background cache warm-up
+            while (true) {
+                int gen;
+                Context scanCtx;
+                lock (cacheStateLock) {
+                    gen = cacheGeneration;
+                    scanCtx = lastKnownAppContext ?? appCtx;
+                }
+                bool notify = false;
+                bool retry = false;
+                try {
+                    _ = IsRuntimeInstalled(scanCtx);
+                    OnnxModelCatalogSnapshot snap = ScanCatalogSnapshot(scanCtx);
+                    lock (cacheStateLock) {
+                        if (cacheGeneration == gen) {
+                            cachedCatalogSnapshot = snap;
+                            cachedInstalledModelCount = snap.InstalledModelCount;
+                            prewarmInFlight = 0;
+                            notify = true;
+                        } else {
+                            retry = true;
+                        }
+                    }
+                } catch {
+                    lock (cacheStateLock) {
+                        if (cacheGeneration != gen) {
+                            retry = true;
+                        } else {
+                            prewarmInFlight = 0;
+                        }
+                    }
+                }
+                if (notify) {
+                    NotifyCacheWarmed();
+                }
+                if (!retry) {
+                    return;
+                }
             }
         });
+    }
+
+    static OnnxModelCatalogSnapshot ScanCatalogSnapshot(Context appCtx) {
+        List<NeuralModelCatalogEntry> registered = GetAllRegisteredModels(appCtx);
+        HashSet<string> ids = new(StringComparer.OrdinalIgnoreCase);
+        Dictionary<string, string> paths = new(StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < registered.Count; i++) {
+            string id = registered[i].Id;
+            string p = ResolveModelPath(appCtx, id);
+            if (!string.IsNullOrEmpty(p)) {
+                ids.Add(id);
+                paths[id] = p;
+            }
+        }
+        return new OnnxModelCatalogSnapshot(registered.AsReadOnly(), ids, paths);
+    }
+
+    static void NotifyCacheWarmed() {
+        try {
+            ModelCatalogCacheWarmed?.Invoke();
+        } catch {
+            // Listener failure must never crash background cache warm-up
+        }
     }
 
     public static bool IsQnnAvailableOnDisk(Context context) {
@@ -636,6 +821,8 @@ public static class OnnxRuntimeInstallerService {
             }
         } catch {
             // Best-effort cleanup
+        } finally {
+            InvalidateModelCountCache();
         }
     }
 

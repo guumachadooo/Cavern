@@ -685,7 +685,7 @@ AddDivider(slot2bCard);
         bool needQnnStatus = neuralSocCacheStatusText != null;
         _ = Task.Run(() => {
             bool installed = OnnxRuntimeInstallerService.IsRuntimeInstalled(appCtx);
-            int modelCount = OnnxRuntimeInstallerService.GetInstalledModelIds(appCtx).Count;
+            int modelCount = OnnxRuntimeInstallerService.BuildCatalogSnapshot(appCtx).InstalledModelCount;
             long totalBytes = OnnxRuntimeInstallerService.GetModelsAndRuntimeSizeBytes(appCtx);
             var cacheStats = neuralTrackCache?.GetStats() ?? default;
             string socLine = null;
@@ -703,6 +703,20 @@ AddDivider(slot2bCard);
                 cachedNeuralTrackStats = cacheStats;
                 hasCachedNeuralDiskSnapshot = true;
                 UpdateNeuralDiskViews(installed, modelCount, totalBytes, cacheStats);
+                string aiSummary = BuildActiveAiPickerSummaryText();
+                if (neuralModelPickerBtn != null) {
+                    neuralModelPickerBtn.Text = aiSummary;
+                }
+                if (studioAiModelPickerBtn != null) {
+                    studioAiModelPickerBtn.Text = aiSummary;
+                }
+                if (!IsCoordinatorUpdating) {
+                    RefreshSettingsCategorySubtitles();
+                    RefreshSoundHubCardsUi();
+                    if (activeSettingsCategory == 2) RefreshSettingsHubVisibility();
+                    RefreshNeuralPrepUi();
+                    RefreshStudioReadinessUi();
+                }
                 if (socLine != null && neuralSocCacheStatusText != null) neuralSocCacheStatusText.Text = socLine;
             });
         });

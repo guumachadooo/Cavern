@@ -13,6 +13,7 @@
 - **Anti-Regression & Live S25U Discipline:** Never regress verified `v2.9.80–v2.9.82` fixes (`EnableFullScreenRenderEffectBlur=false`, Scarlett dual-watermark RT `<10 ms` duplex & bit-exact bypass, low-RAM/`:worker` ONNX isolation, `W51.1–W51.6` vocal/cache/loudness/volume guards). Verify C# probes in RAM via `omni_agent.py hot-exec` (`<3s`) before 6-min APK builds.
 
 ## 2. Prioritized Pending Work Queue (Structural Track A FIRST -> HW Track B -> App Reform Track C LAST)
+- **NEXT-CHAT PRIORITY (`FEATURE FREEZE` | `BP_SOTA_OSS_AND_FORENSIC_ARCH_REFORM.md` `W1->W3`):** (`BP_STRUCTURAL_REVITALIZATION_4WAVE` `DONE`+archived; `W64.8`+QA R1-R6 verified): **W1** DFP `v2.29.0` (`bp_schema=2` `OSS_REFS|`+license, `partial` ratchet, `W1-D` Domain-Sharded/Incremental QA, `rules/AGENTS.md<=14868B`) -> **W2** read-only 4-axis Checkup on clean `master` (0 git reconcile) -> **W3** `full` arch BP (`<850/999` files).
 
 ### TRACK A | P0 — Structural, Coherence & Bug-Hunting Foundations (W56.1-W56.5, W58-W60 & W67 DONE -> Track B NEXT)
 1. **`W56.1–W56.3` (`[DONE | DFP v2.21.1–v2.22.5]` — `BP_ECOSYSTEM_COHERENCE_AND_SELF_GOVERNANCE.md`):** `PLANNER_REEXEC=1`, Triad parity, `shlex` guard, `<1,500L` split, `COHERENCE_HUB.md` + `domains.json` + `@verify_check`, & Meta-Gov (`T0-T2` + canary + Living `CODE_ANCHORS` + Plane-2 `<=4/wk`).
@@ -50,7 +51,7 @@
 
 ## 4. Live Machine-Synced Inventory
 <!-- HUB:AUTO_START -->
-HUB_STATS|blueprints=12 (done=0, partial=9, active=1, deferred=1, superseded=1)|archived_done=20|min_score=100/100|open_conflicts=0|monoliths_gt2000=0
+HUB_STATS|blueprints=12 (done=0, partial=9, active=1, deferred=1, superseded=1)|archived_done=21|min_score=100/100|open_conflicts=0|monoliths_gt2000=0
 
 | Blueprint ID | Status | Score | Tier | H2+ Stubs | Hygiene / Lineage Note |
 | :--- | :---: | :---: | :---: | :---: | :--- |
@@ -62,12 +63,12 @@ HUB_STATS|blueprints=12 (done=0, partial=9, active=1, deferred=1, superseded=1)|
 | `BP_QUAD_AUTH_COOKIE_AND_ANTISTALL` | `PARTIAL` | `100/100` | `T1` | `0` | W1=v2.3.27; W2 shipped userscript v1.4.6 + Edge ext v1.0.3 (18/18, 45/45, 8/8) + OmniAgent v2.3.29 (982b82e7,  |
 | `BP_QUAD_NEW_CHAT_AND_DOM_INSPECT` | `PARTIAL` | `100/100` | `T2` | `1` | W1 shipped OmniAgent v2.3.30 (a950f7f3); W2 shipped v2.3.31-v2.3.33 (59561227, 6be4170a); W3 shipped v2.3.34 ( |
 | `BP_SCARLETT_PROAUDIO_STABILITY_AND_LIVE_QA` | `PARTIAL` | `100/100` | `T2` | `1` | W1 native/C# code DONE (v2.9.80); W2-LiveReverify physical Scarlett 2i2 Gen4 S25U test pending. |
-| `BP_STRUCTURAL_REVITALIZATION_4WAVE` | `ACTIVE` | `100/100` | `T3` | `1` | - |
+| `BP_SOTA_OSS_AND_FORENSIC_ARCH_REFORM` | `ACTIVE` | `100/100` | `T2` | `2` | - |
 | `BP_TRACKB_LIVE_QA_REMEDIATION` | `PARTIAL` | `100/100` | `T2` | `0` | v2.9.111 live S25U verified PASS on SmartCleanInspector=22ms, ui.tabs_and_settings PASS, ui.modals_smoke PASS  |
 | `BP_V3_AI_SPATIAL_MODULAR_UX_ROADMAP` | `PARTIAL` | `100/100` | `T3` | `1` | ALL H1 slices (`W53.0`, `W53.Q1–Q4`, `W53.1`, `W53.1b`, `W53.2`, `W53.3`, `W53.4`, `W53.5`, `W53.6`) DONE & CI |
 | `BP_VOCAL_STABILITY_CACHE_UX_LOUDNESS` | `PARTIAL` | `100/100` | `T3` | `1` | W51.1-W51.7 (v2.9.81) + W62.1-W62.6 (v2.9.114) DONE; W63 resolves 5 live v2.9.114 S25U defects verified via re |
 
-ARCHIVED_DONE|count=20|ledger=`.agents/docs/archive/BLUEPRINTS_DONE_LEDGER.md`|tarball=`.agents/docs/archive/blueprints_done.tar.gz`|ids=`BP_AISTUDIO_ANTIGRAVITY_COMPAT_LAYER`, `BP_AISTUDIO_AUTO_HOOKS_AND_POSTFLIGHT`, `BP_AISTUDIO_STRUCTURAL_PARITY_V2`, `BP_AUDIO_AI_SEPARATION_ENSEMBLE_AND_MVSEP`, `BP_BLUEPRINT_ARCHITECTURE_V2`, `BP_CAPABILITY_ACTIVATION_RATCHET`, `BP_CORE_RUNTIME_STABILITY_AND_SCHEDULING`, `BP_DEVICE_LOG_REMEDIATION`, `BP_FRACTAL_PARALLEL_WAVE_ORCHESTRATION`, `BP_HORIZONTAL_FINE_GRAIN_ORCHESTRATION`, `BP_INSTANT_ZERO_WASTE_RESUME`, `BP_LEGACY_CAVERN_CORE_AND_SUITE_PARITY`, `BP_LIVE_QA_BUG_HUNTER_SOTA`, `BP_ONEUI9_UX_MOTION_DISCOVERY_AND_LYRICS`, `BP_PLAN_GOVERNANCE_AND_CENTRAL_HUB`, `BP_QA_V3_CHAOS_HEADROOM_AND_SCARLETT_DELTA`, `BP_STUDIO_EXPORT_METADATA_AND_DYNAMIC_ATMOS`, `BP_STUDIO_SPATIAL_EXPORT_COMPRESSION`, `BP_UI_AI_ORGANIZATION_MOTION_AND_STABILITY`, `BP_V4_REFORM_SPATIAL_AI_ONEUI9`
+ARCHIVED_DONE|count=21|ledger=`.agents/docs/archive/BLUEPRINTS_DONE_LEDGER.md`|tarball=`.agents/docs/archive/blueprints_done.tar.gz`|ids=`BP_AISTUDIO_ANTIGRAVITY_COMPAT_LAYER`, `BP_AISTUDIO_AUTO_HOOKS_AND_POSTFLIGHT`, `BP_AISTUDIO_STRUCTURAL_PARITY_V2`, `BP_AUDIO_AI_SEPARATION_ENSEMBLE_AND_MVSEP`, `BP_BLUEPRINT_ARCHITECTURE_V2`, `BP_CAPABILITY_ACTIVATION_RATCHET`, `BP_CORE_RUNTIME_STABILITY_AND_SCHEDULING`, `BP_DEVICE_LOG_REMEDIATION`, `BP_FRACTAL_PARALLEL_WAVE_ORCHESTRATION`, `BP_HORIZONTAL_FINE_GRAIN_ORCHESTRATION`, `BP_INSTANT_ZERO_WASTE_RESUME`, `BP_LEGACY_CAVERN_CORE_AND_SUITE_PARITY`, `BP_LIVE_QA_BUG_HUNTER_SOTA`, `BP_ONEUI9_UX_MOTION_DISCOVERY_AND_LYRICS`, `BP_PLAN_GOVERNANCE_AND_CENTRAL_HUB`, `BP_QA_V3_CHAOS_HEADROOM_AND_SCARLETT_DELTA`, `BP_STRUCTURAL_REVITALIZATION_4WAVE`, `BP_STUDIO_EXPORT_METADATA_AND_DYNAMIC_ATMOS`, `BP_STUDIO_SPATIAL_EXPORT_COMPRESSION`, `BP_UI_AI_ORGANIZATION_MOTION_AND_STABILITY`, `BP_V4_REFORM_SPATIAL_AI_ONEUI9`
 COHERENCE_HUB|.agents/docs/COHERENCE_HUB.md
 <!-- HUB:AUTO_END -->
 

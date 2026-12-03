@@ -638,25 +638,34 @@ namespace Cavern.Virtualizer {
             }
 
             internal int ConvertInterleavedChannel(float[] interleaved, int channelOffset, int stride, int inSamples, float[] dst, float[] scratch) {
-                int outCount = AdvanceOutputCount(inSamples);
-                if (outCount <= 0) {
+                if (inSamples <= 0 || scratch == null || scratch.Length <= 0) {
                     return 0;
                 }
-                int safeOut = Math.Min(outCount, dst.Length);
-                for (int i = 0; i < inSamples; i++) {
-                    scratch[i] = interleaved[i * stride + channelOffset];
+                int outCount = AdvanceOutputCount(inSamples);
+                int safeOut = outCount > 0 ? Math.Min(outCount, dst.Length) : 0;
+                int offset = 0;
+                while (offset < inSamples) {
+                    int chunk = Math.Min(inSamples - offset, scratch.Length);
+                    for (int i = 0; i < chunk; i++) {
+                        scratch[i] = interleaved[(offset + i) * stride + channelOffset];
+                    }
+                    offset += chunk;
+                    bool isFinalChunk = offset >= inSamples;
+                    resampler.Process(scratch, chunk, dst, isFinalChunk ? safeOut : 0, stepRatio);
                 }
-                resampler.Process(scratch, inSamples, dst, safeOut, stepRatio);
                 return safeOut;
             }
 
             internal void ConvertToFifo(float[] src, int inSamples, float[] fifo, int capacity, ref int writeIdx, ref int count, float[] scratch) {
-                int outCount = AdvanceOutputCount(inSamples);
-                if (outCount <= 0) {
+                if (inSamples <= 0) {
                     return;
                 }
-                int safeOut = Math.Min(outCount, scratch.Length);
+                int outCount = AdvanceOutputCount(inSamples);
+                int safeOut = outCount > 0 ? Math.Min(outCount, scratch.Length) : 0;
                 resampler.Process(src, inSamples, scratch, safeOut, stepRatio);
+                if (safeOut <= 0) {
+                    return;
+                }
                 for (int i = 0; i < safeOut; i++) {
                     if (count < capacity) {
                         fifo[writeIdx] = scratch[i];

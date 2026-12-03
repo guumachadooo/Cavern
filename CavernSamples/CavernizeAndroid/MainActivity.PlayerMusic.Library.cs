@@ -782,7 +782,11 @@ public partial class MainActivity {
             icon: OneUiIconType.CleanFilter,
             iconBadgeColor: OneUiTheme.Secondary,
             positiveText: S["CloseBtn"]);
-        dlg.DismissEvent += (_, _) => CancelInspectorDebounce();
+        if (dlg != null) {
+            dlg.DismissEvent += (_, _) => CancelInspectorDebounce();
+        } else {
+            CancelInspectorDebounce();
+        }
     }
 
     void ShowLibraryFolderFilterDialog() {

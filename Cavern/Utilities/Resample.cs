@@ -54,14 +54,15 @@ namespace Cavern.Utilities {
         /// <paramref name="outputLength"/> samples of <paramref name="output"/> with zero steady-state heap allocations.
         /// </summary>
         public void Process(float[] input, int inputLength, float[] output, int outputLength, double stepRatio) {
-            if (input == null || output == null || inputLength <= 0 || outputLength <= 0) {
+            if (input == null || inputLength <= 0 || outputLength < 0 || (outputLength > 0 && output == null)) {
                 return;
             }
-            if (stepRatio <= 0.0 || double.IsNaN(stepRatio) || double.IsInfinity(stepRatio)) {
+            if (outputLength > 0 && (stepRatio <= 0.0 || double.IsNaN(stepRatio) || double.IsInfinity(stepRatio))) {
                 stepRatio = (double)inputLength / outputLength;
             }
 
-            if (activeTable == null || Math.Abs(stepRatio - lastStepRatio) > 1e-6) {
+            if (stepRatio > 0.0 && !double.IsNaN(stepRatio) && !double.IsInfinity(stepRatio) &&
+                (activeTable == null || Math.Abs(stepRatio - lastStepRatio) > 1e-6)) {
                 activeTable = GetPolyphaseTable(stepRatio);
                 lastStepRatio = stepRatio;
             }
@@ -76,6 +77,10 @@ namespace Cavern.Utilities {
 
             Array.Copy(input, 0, buffer, writeCount, inputLength);
             writeCount += inputLength;
+
+            if (outputLength == 0) {
+                return;
+            }
 
             float[] table = activeTable;
             double pos = readPos;

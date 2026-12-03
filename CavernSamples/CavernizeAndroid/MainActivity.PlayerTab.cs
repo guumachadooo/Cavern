@@ -11,6 +11,7 @@ using Cavern.VocalChain;
 
 using Cavernize.Logic.Models;
 using Cavernize.Logic.Spatial;
+using CavernizeAndroid.Services;
 using CavernizeAndroid.Theme;
 using CavernizeAndroid.Views;
 
@@ -1103,7 +1104,7 @@ public partial class MainActivity {
     }
 
     void RefreshNeuralPrepUi() {
-        if (uiDestroyed) {
+        if (uiDestroyed || store == null) {
             return;
         }
         bool hasSpatialStems = playerEngine?.NeuralStage?.HasPlayableSpatialUpmixStems == true;
@@ -1183,8 +1184,14 @@ public partial class MainActivity {
                 roomNeuralStatusText.Text = S["NeuralPrepNoTrackToast"];
                 roomNeuralStatusText.SetTextColor(OneUiTheme.TextSub);
             } else {
-                Cavernize.Logic.Spatial.NeuralExecutionPlan plan = neuralOrchestrator?.BuildPlan(
-                    NeuralPipelineGoal.StemSeparation, store.BuildNeuralAudioConfig());
+                EnsureOnnxModelCacheWarmedHook();
+                OnnxRuntimeInstallerService.OnnxModelCatalogSnapshot catalogSnap =
+                    OnnxRuntimeInstallerService.GetCachedCatalogSnapshot(this);
+                Cavernize.Logic.Spatial.NeuralExecutionPlan plan = neuralOrchestrator?.BuildPreviewPlan(
+                    NeuralPipelineGoal.StemSeparation,
+                    store.BuildNeuralAudioConfig(),
+                    catalogSnap.InstalledModels,
+                    catalogSnap.InstalledModelPaths);
                 string summary = plan != null && plan.IsRunnable && !string.IsNullOrEmpty(plan.Summary)
                     ? plan.Summary.Replace("libonnxruntime.so", "ONNX Runtime")
                     : S["RoomNeuralIdleHint"];
