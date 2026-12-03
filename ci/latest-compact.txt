@@ -1,2 +1,2 @@
-VER=v2.9.121|SHA=b815740d|COMPILE=SUCCESS|PUBLISH=SUCCESS|ERR=0|WARN=0
-URL=https://github.com/guumachadooo/Cavern/actions/runs/47136156541
+VER=v2.9.122|SHA=ffc199f8|COMPILE=SUCCESS|PUBLISH=SUCCESS|ERR=0|WARN=0
+URL=https://github.com/guumachadooo/Cavern/actions/runs/47201358387
