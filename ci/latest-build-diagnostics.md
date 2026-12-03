@@ -1,8 +1,8 @@
-# Cavernize Android CI Build Diagnostics (`v2.9.120`)
+# Cavernize Android CI Build Diagnostics (`v2.9.121`)
 
-- **Generated (UTC):** `2026-12-03T03:12:40Z`
-- **Commit:** `14859a57fd10d1fb01507a31629f2e7cf034994a`
-- **Build / Run:** `#120` (https://github.com/guumachadooo/Cavern/actions/runs/47025083180)
+- **Generated (UTC):** `2026-12-03T15:20:33Z`
+- **Commit:** `b815740d7a00d7db3725a1d4ef1b751fb58f26bb`
+- **Build / Run:** `#121` (https://github.com/guumachadooo/Cavern/actions/runs/47136156541)
 - **Outcome:** `compile=SUCCESS` · `publish=SUCCESS`
 - **Totals:** **0 unique error(s)** · **0 unique warning(s)**
 
