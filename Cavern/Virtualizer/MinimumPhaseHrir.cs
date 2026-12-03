@@ -9,10 +9,20 @@ namespace Cavern.Virtualizer {
     /// </summary>
     public static class MinimumPhaseHrir {
         /// <summary>
-        /// Maximum impulse length eligible for minimum-phase conversion (longer impulses are BRIRs with room tails
+        /// Maximum impulse length at 48 kHz eligible for minimum-phase conversion (longer impulses are BRIRs with room tails
         /// whose non-minimum-phase reflections must remain intact).
         /// </summary>
         public const int MaxAnechoicTaps = 1024;
+
+        /// <summary>
+        /// Returns the sample-rate-scaled maximum anechoic HRIR tap count (~21.3 ms, matching
+        /// <see cref="MaxAnechoicTaps"/> at 48 kHz) so high-sample-rate anechoic HRIRs are not misclassified as BRIRs.
+        /// </summary>
+        /// <param name="sampleRate">Impulse sample rate in Hz (defaults to 48000 Hz when non-positive)</param>
+        public static int GetMaxAnechoicTaps(int sampleRate) {
+            int safeRate = sampleRate > 0 ? sampleRate : 48000;
+            return Math.Max(256, (int)Math.Round(MaxAnechoicTaps * (safeRate / 48000.0)));
+        }
 
         /// <summary>
         /// Converts a measured left/right HRIR pair into Minimum-Phase + measured ITD, preserving exact frequency
@@ -42,7 +52,7 @@ namespace Cavern.Virtualizer {
                 return;
             }
             int len = Math.Max(leftIR.Length, rightIR.Length);
-            if (len <= 0 || len > MaxAnechoicTaps) {
+            if (len <= 0 || len > GetMaxAnechoicTaps(sampleRate)) {
                 minLeft = (float[])leftIR.Clone();
                 minRight = (float[])rightIR.Clone();
                 return;

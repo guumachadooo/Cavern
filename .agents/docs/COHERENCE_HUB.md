@@ -20,7 +20,7 @@ DEP|flight-recorder-recover-alias|TOMBSTONE|cli:flight_recorder.py recover|fligh
 DEP|legacy-error-learner-wrapper|TOMBSTONE|.agents/scripts/error_learner.py|plan_tool.py learn|owner=dfp|expires_ver=2.28.1
 
 ## 3. COVERAGE_MATRIX
-COV|plugin=v2.28.2|triage_domains=8|bp_domains=8|verify_checks=23|hooks=9(unwired=0)|caps=5
+COV|plugin=v2.28.3|triage_domains=8|bp_domains=8|verify_checks=23|hooks=9(unwired=0)|caps=5
 COV|host_matrix_strict=true|host_entries=13|auto_blocks=3(drifted=0)|deprecated=3
 
 ## 4. CROSS_REPO_PARITY

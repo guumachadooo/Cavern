@@ -25,6 +25,10 @@ namespace Cavernize.Logic.Rendering;
 
 
 public sealed partial class RealtimePlayerEngine {
+    static readonly System.Reflection.FieldInfo listenerVirtualizerField = typeof(Listener).GetField(
+        "virtualizer",
+        System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+
     /// <summary>
     /// Loads a <see cref="CavernizeTrack"/> into the real-time spatial engine.
     /// </summary>
@@ -77,11 +81,14 @@ public sealed partial class RealtimePlayerEngine {
             }
             isPreviewingRecordedPerformance = false;
             previewPerformanceTake = null;
-            bs1770PostStage.Reset();
-            lgsrStage.Reset();
+            sceneHub.FullLoadReset();
             lgsrStage.SetAwaitingTwinDiscovery(false);
             lgsrStage.ClearExplicitLosslessStatus();
             lgsrStage.SetSourceTrackSampleRate(track.SampleRate);
+            if (HeadphoneVirtualizer) {
+                using ListenerContext.Scope listenerScope = listenerContext.EnterScope();
+                VirtualizerFilter.ResetActiveFilters();
+            }
 
             neuralStemStage.SetSourceTrackSampleRate(track.SampleRate);
             sourceItems = [];
@@ -197,6 +204,7 @@ public sealed partial class RealtimePlayerEngine {
             lastSourceMaskHash = 0;
 
             // W62.6: Clear stale BS.1770 state from outgoing track and prime incoming loudness atomically BEFORE sample 0
+            sceneHub.FullLoadReset();
             bs1770PostStage.Reset();
             if (float.IsFinite(primedTrackLufs)) {
                 bs1770PostStage.PrimeInitialTrackLoudnessLufs(primedTrackLufs);
@@ -277,7 +285,7 @@ public sealed partial class RealtimePlayerEngine {
                     return;
                 }
                 if (IsPlaying && hasRenderedAudio) {
-                    ArmCrossfadeLocked();
+                    ArmCrossfadeLocked(discardStagedSubBlock: true);
                 }
                 long targetSample = (long)Math.Round(seconds * track.SampleRate);
                 long sought = track.Seek(targetSample);
@@ -297,7 +305,12 @@ public sealed partial class RealtimePlayerEngine {
                     ConfigureListener(resetToStart: false);
                     rebuiltSources = true;
                 }
-                sceneHub.ResetStatefulStages();
+                if (HeadphoneVirtualizer) {
+                    using ListenerContext.Scope listenerScope = listenerContext.EnterScope();
+                    VirtualizerFilter.ResetActiveFilters();
+                    (listener != null ? listenerVirtualizerField?.GetValue(listener) as VirtualizerFilter : null)?.ResetPipelineTails();
+                }
+                sceneHub.TransientSeekReset();
                 OutputPipelineLatencySeconds = 0.0;
                 didSeek = true;
             }
@@ -791,7 +804,7 @@ public sealed partial class RealtimePlayerEngine {
         hasRenderedAudio = true;
     }
 
-    void ArmCrossfadeLocked(int holdOutFrames = 0) {
+    void ArmCrossfadeLocked(int holdOutFrames = 0, bool discardStagedSubBlock = false) {
         if (!hasRenderedAudio) {
             return;
         }
@@ -802,7 +815,8 @@ public sealed partial class RealtimePlayerEngine {
         int clampedHold = Math.Clamp(holdOutFrames, 0, Math.Max(0, crossfadeFrames - 256));
         int totalFrames = Math.Min(crossfadeFrames, clampedHold + fadeFrames);
 
-        int lastIdx = lastOutputRingWrite - 1;
+        int anchorOffset = discardStagedSubBlock ? subBlockAvailableFrames : 0;
+        int lastIdx = (lastOutputRingWrite - 1 - anchorOffset) % crossfadeFrames;
         if (lastIdx < 0) {
             lastIdx += crossfadeFrames;
         }
@@ -834,7 +848,7 @@ public sealed partial class RealtimePlayerEngine {
         int sr = OutputSampleRate >= 8000 ? OutputSampleRate : Listener.DefaultSampleRate;
         int totalFrames = Math.Clamp((int)Math.Round(sr * 0.032), 256, crossfadeFrames);
 
-        int lastIdx = lastOutputRingWrite - 1;
+        int lastIdx = (lastOutputRingWrite - 1 - subBlockAvailableFrames) % crossfadeFrames;
         if (lastIdx < 0) {
             lastIdx += crossfadeFrames;
         }

@@ -429,5 +429,9 @@ public sealed partial class AndroidStrings {
         d["FlightRecZipFailToast"] = "打包 zip 失败：{0}";
         d["FlightRecUploadStartedToast"] = "正在上传录制摘要到云端中心...";
         d["FlightRecAudioNone"] = "无音频";
+        d["FlightRecIncludeVoiceSwitch"] = "同时用手机麦克风口述故障说明（压缩语音）";
+        d["FlightRecVoicePermDeniedToast"] = "麦克风权限被拒绝 — 故障录制器仍将捕获日志和输出音频，但不含语音口述。";
+        d["FlightRecVoicePillDesc"] = "切换手机麦克风语音口述";
+        d["FlightRecVoiceActiveBadge"] = "麦";
     }
 }

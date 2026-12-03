@@ -1,10 +1,7 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
-
 using VoidX.WPF.Language;
-
 namespace CavernizeAndroid.Language;
-
 /// <summary>
 /// Full UI localization for CavernizeAndroid (pt-BR, en-US, hu-HU, zh-CN).
 /// </summary>
@@ -13,16 +10,12 @@ public sealed partial class AndroidStrings {
     static HashSet<string> allKnownKeys;
     static readonly Regex BadNumericFmtRegex = new(@"\{\d+:0\.[1-9]\}", RegexOptions.Compiled);
     readonly Dictionary<string, string> strings;
-
     public static AndroidStrings Active => active ??= Load();
-
     public static void Reload() {
         active = null;
         _ = Active;
     }
-
     public string this[string key] => strings.TryGetValue(key, out string val) ? val : key;
-
     public static bool IsKnownKey(string candidate) {
         if (string.IsNullOrWhiteSpace(candidate)) {
             return false;
@@ -30,7 +23,6 @@ public sealed partial class AndroidStrings {
         allKnownKeys ??= new HashSet<string>(CreateEnglish().Keys, StringComparer.Ordinal);
         return allKnownKeys.Contains(candidate.Trim());
     }
-
     /// <summary>
     /// Exhaustively audits 100% of EN and PT-BR localization keys for missing translations,
     /// empty strings, and invalid .NET format specifiers (such as :0.1 instead of :0.0).
@@ -39,11 +31,9 @@ public sealed partial class AndroidStrings {
         Dictionary<string, string> en = CreateEnglish();
         Dictionary<string, string> ptOnly = [];
         ApplyPortuguese(ptOnly);
-
         List<string> missingInPt = [];
         List<string> emptyValues = [];
         List<string> badFormats = [];
-
         foreach (KeyValuePair<string, string> kv in en) {
             if (string.IsNullOrWhiteSpace(kv.Value)) {
                 emptyValues.Add($"EN:{kv.Key}");
@@ -60,14 +50,11 @@ public sealed partial class AndroidStrings {
         }
         return (en.Count, ptOnly.Count, missingInPt, emptyValues, badFormats);
     }
-
     AndroidStrings(Dictionary<string, string> strings) => this.strings = strings;
-
     static AndroidStrings Load() {
         string culture = !string.IsNullOrEmpty(LanguageSettings.CultureOverride)
             ? LanguageSettings.CultureOverride
             : CultureInfo.CurrentUICulture.Name;
-
         Dictionary<string, string> dict = CreateEnglish();
         string lang = culture.Split('-')[0].ToLowerInvariant();
         if (lang == "pt") {
@@ -79,7 +66,6 @@ public sealed partial class AndroidStrings {
         }
         return new AndroidStrings(dict);
     }
-
     static Dictionary<string, string> CreateEnglish() => new() {
         ["AppTitle"] = "Cavernize",
         ["OpenFile"] = "Open File",
@@ -1994,5 +1980,9 @@ public sealed partial class AndroidStrings {
         ["FlightRecZipFailToast"] = "Could not package zip: {0}",
         ["FlightRecUploadStartedToast"] = "Uploading recording summary to cloud hub...",
         ["FlightRecAudioNone"] = "No audio",
+        ["FlightRecIncludeVoiceSwitch"] = "Also narrate bug with phone mic (compact voice)",
+        ["FlightRecVoicePermDeniedToast"] = "Microphone permission denied — bug recorder will still capture logs & output audio without voice narration.",
+        ["FlightRecVoicePillDesc"] = "Toggle phone mic voice narration",
+        ["FlightRecVoiceActiveBadge"] = "MIC",
     };
 }

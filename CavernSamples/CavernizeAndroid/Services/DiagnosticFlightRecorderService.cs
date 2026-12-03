@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Globalization;
@@ -7,11 +8,16 @@ using System.Text;
 using System.Text.Json;
 
 using Android.Content;
+using Android.Content.PM;
+using Android.Media;
 using Android.OS;
 
 using CavernizeAndroid.Audio;
 
+using AudioEncoding = Android.Media.Encoding;
+using Encoding = System.Text.Encoding;
 using Path = System.IO.Path;
+using Stream = System.IO.Stream;
 
 namespace CavernizeAndroid.Services;
 
@@ -25,6 +31,7 @@ public enum FlightRecorderState {
 /// <summary>Start options for an in-app diagnostic flight recording session.</summary>
 public sealed class FlightRecorderStartOptions {
     public bool IncludeDuplexInput { get; init; }
+    public bool IncludeVoiceNarration { get; init; }
     public bool CompressAudioToFlac { get; init; } = true;
     public double MaxDurationSeconds { get; init; } = DiagnosticAudioTapConfig.DefaultMaxDurationSeconds;
     public long MaxTotalBytes { get; init; } = DiagnosticAudioTapConfig.DefaultMaxTotalBytes;
@@ -47,6 +54,7 @@ public sealed class FlightRecorderLiveStatus {
     public int GlitchCount { get; init; }
     public long EstimatedBytes { get; init; }
     public bool IsAudioTapArmed { get; init; }
+    public bool IsVoiceNarrationActive { get; init; }
     public long AudioOutputFrames { get; init; }
     public long AudioOverruns { get; init; }
 }
@@ -76,6 +84,10 @@ public sealed class FlightRecordingManifest {
     public bool FlacCompressed { get; set; }
     public string AudioOutputFile { get; set; } = "";
     public string AudioInputFile { get; set; } = "";
+    public string VoiceNarrationFile { get; set; } = "";
+    public double VoiceNarrationStartOffsetSeconds { get; set; }
+    public string VoiceNarrationDevice { get; set; } = "";
+    public string VoiceNarrationStatus { get; set; } = "";
     public int EventCount { get; set; }
     public int DroppedEventCount { get; set; }
     public int BookmarkCount { get; set; }
@@ -262,6 +274,12 @@ public static class DiagnosticFlightRecorderService {
             Volatile.Write(ref activeAudioTap, tap);
             Volatile.Write(ref stateInt, (int)FlightRecorderState.Recording);
             Volatile.Write(ref recordingFlag, 1);
+
+            if (opts.IncludeVoiceNarration) {
+                PhoneMicNarrationCapture voice = new(session);
+                session.VoiceCapture = voice;
+                voice.Start();
+            }
         }
 
         // Capture start snapshot off UI thread so Start tap stays <1 ms
@@ -270,8 +288,8 @@ public static class DiagnosticFlightRecorderService {
         RecordEvent(
             "session_start",
             "RECORDER",
-            $"Recording started (id={recId}, includeDuplexInput={opts.IncludeDuplexInput}, screen='{opts.InitialScreen}')");
-        AppLogger.Info("RECORDER", $"DiagnosticFlightRecorder started id={recId} (duplexIn={opts.IncludeDuplexInput}, cap={session.MaxDurationSeconds:0}s/{session.MaxTotalBytes / (1024 * 1024)}MB)");
+            $"Recording started (id={recId}, includeDuplexInput={opts.IncludeDuplexInput}, includeVoiceNarration={opts.IncludeVoiceNarration}, screen='{opts.InitialScreen}')");
+        AppLogger.Info("RECORDER", $"DiagnosticFlightRecorder started id={recId} (duplexIn={opts.IncludeDuplexInput}, voice={opts.IncludeVoiceNarration}, cap={session.MaxDurationSeconds:0}s/{session.MaxTotalBytes / (1024 * 1024)}MB)");
         NotifyStateChanged(FlightRecorderState.Recording, recId);
         return (true, recId, "");
     }
@@ -325,6 +343,7 @@ public static class DiagnosticFlightRecorderService {
             GlitchCount = tap != null ? tap.TotalGlitchWindows : 0,
             EstimatedBytes = s.EstimatedTextBytes + (tap != null ? tap.TotalAudioBytesWritten : 0L),
             IsAudioTapArmed = tap != null && tap.IsArmed,
+            IsVoiceNarrationActive = s.VoiceCapture != null && s.VoiceCapture.IsActive,
             AudioOutputFrames = tap != null ? tap.TotalOutputFramesWritten : 0L,
             AudioOverruns = tap != null ? tap.OutputOverrunCount : 0L
         };
@@ -369,7 +388,7 @@ public static class DiagnosticFlightRecorderService {
                     $"Recording stopping after {session.ElapsedSeconds:0.00}s",
                     null);
 
-                // 1. Drain and finalize audio tap + text/timeline writers off UI thread
+                // 1. Drain and finalize audio tap, phone-mic voice narration & text/timeline writers off UI thread
                 DiagnosticAudioTapSummary audioSummary = null;
                 if (tap != null) {
                     audioSummary = await Task.Run(() => {
@@ -377,6 +396,18 @@ public static class DiagnosticFlightRecorderService {
                             return tap.StopAndFinalize();
                         } finally {
                             tap.Dispose();
+                        }
+                    }, CancellationToken.None).ConfigureAwait(false);
+                }
+
+                VoiceCaptureSummary voiceSummary = default;
+                if (session.VoiceCapture != null) {
+                    PhoneMicNarrationCapture vc = session.VoiceCapture;
+                    voiceSummary = await Task.Run(() => {
+                        try {
+                            return vc.StopAndFinalize();
+                        } finally {
+                            vc.Dispose();
                         }
                     }, CancellationToken.None).ConfigureAwait(false);
                 }
@@ -409,13 +440,29 @@ public static class DiagnosticFlightRecorderService {
                     }
                 }
 
+                string finalVoiceFile = "";
+                string finalVoiceStatus = voiceSummary.Status ?? "";
+                if (!string.IsNullOrEmpty(voiceSummary.WavPath) && File.Exists(voiceSummary.WavPath)) {
+                    (string compressedVoiceFile, string compressedStatus) = await Task.Run(
+                        () => TryCompressVoiceNarration(session.AppContext, voiceSummary.WavPath),
+                        CancellationToken.None).ConfigureAwait(false);
+                    finalVoiceFile = compressedVoiceFile;
+                    if (!string.IsNullOrEmpty(compressedStatus)) {
+                        finalVoiceStatus = compressedStatus;
+                    }
+                }
+
                 // 4. Build & persist manifest.json
                 FlightRecordingManifest manifest = BuildAndWriteManifest(
                     session,
                     audioSummary,
                     flacCompressed,
                     finalAudioOutputFile,
-                    finalAudioInputFile);
+                    finalAudioInputFile,
+                    finalVoiceFile,
+                    voiceSummary.StartOffsetSeconds,
+                    voiceSummary.DeviceLabel,
+                    finalVoiceStatus);
 
                 AppLogger.Info(
                     "RECORDER",
@@ -591,7 +638,9 @@ public static class DiagnosticFlightRecorderService {
                 foreach (string file in Directory.EnumerateFiles(bundleDir)) {
                     ct.ThrowIfCancellationRequested();
                     string name = Path.GetFileName(file);
-                    CompressionLevel level = name.EndsWith(".flac", StringComparison.OrdinalIgnoreCase)
+                    CompressionLevel level = (name.EndsWith(".flac", StringComparison.OrdinalIgnoreCase) ||
+                                              name.EndsWith(".ogg", StringComparison.OrdinalIgnoreCase) ||
+                                              name.EndsWith(".m4a", StringComparison.OrdinalIgnoreCase))
                         ? CompressionLevel.NoCompression
                         : CompressionLevel.Fastest;
                     archive.CreateEntryFromFile(file, name, level);
@@ -750,12 +799,49 @@ public static class DiagnosticFlightRecorderService {
     }
 
     static (bool ok, string flacFileName) TryCompressWavToFlac(Context context, string wavPath) {
+        string flacPath = Path.ChangeExtension(wavPath, ".flac");
+        bool ok = TryRunFfmpegAudioEncode(
+            context,
+            wavPath,
+            flacPath,
+            ["-c:a", "flac", "-compression_level", "5"],
+            minOutputBytes: 1024L);
+        return ok ? (true, Path.GetFileName(flacPath)) : (false, "");
+    }
+
+    static (string fileName, string status) TryCompressVoiceNarration(Context context, string wavPath) {
+        string oggPath = Path.ChangeExtension(wavPath, ".ogg");
+        if (TryRunFfmpegAudioEncode(
+                context,
+                wavPath,
+                oggPath,
+                ["-c:a", "libopus", "-b:a", "24k", "-vbr", "on", "-application", "voip", "-ac", "1", "-ar", "16000"],
+                minOutputBytes: 512L)) {
+            return (Path.GetFileName(oggPath), "opus");
+        }
+        string m4aPath = Path.ChangeExtension(wavPath, ".m4a");
+        if (TryRunFfmpegAudioEncode(
+                context,
+                wavPath,
+                m4aPath,
+                ["-c:a", "aac", "-b:a", "32k", "-ac", "1", "-ar", "16000", "-movflags", "+faststart"],
+                minOutputBytes: 512L)) {
+            return (Path.GetFileName(m4aPath), "aac");
+        }
+        return (Path.GetFileName(wavPath), "wav_fallback");
+    }
+
+    static bool TryRunFfmpegAudioEncode(
+        Context context,
+        string wavPath,
+        string outPath,
+        string[] codecArgs,
+        long minOutputBytes) {
         try {
             string ffmpegPath = FFmpegInstallerService.ResolveExistingFFmpegPath(context, null);
             if (string.IsNullOrEmpty(ffmpegPath) || !File.Exists(ffmpegPath) || !File.Exists(wavPath)) {
-                return (false, "");
+                return false;
             }
-            string flacPath = Path.ChangeExtension(wavPath, ".flac");
             ProcessStartInfo psi = new() {
                 FileName = ffmpegPath,
                 UseShellExecute = false,
@@ -768,31 +854,30 @@ public static class DiagnosticFlightRecorderService {
             psi.ArgumentList.Add("error");
             psi.ArgumentList.Add("-i");
             psi.ArgumentList.Add(wavPath);
-            psi.ArgumentList.Add("-c:a");
-            psi.ArgumentList.Add("flac");
-            psi.ArgumentList.Add("-compression_level");
-            psi.ArgumentList.Add("5");
-            psi.ArgumentList.Add(flacPath);
+            for (int i = 0; i < codecArgs.Length; i++) {
+                psi.ArgumentList.Add(codecArgs[i]);
+            }
+            psi.ArgumentList.Add(outPath);
 
             (int exitCode, _, _) = FFmpegInstallerService.RunProcessSafe(psi, timeoutMs: 25000);
-            if (exitCode == 0 && File.Exists(flacPath) && new FileInfo(flacPath).Length > 1024) {
+            if (exitCode == 0 && File.Exists(outPath) && new FileInfo(outPath).Length > minOutputBytes) {
                 try {
                     File.Delete(wavPath);
                 } catch {
-                    // Keep FLAC as primary
+                    // Keep compressed file as primary
                 }
-                return (true, Path.GetFileName(flacPath));
+                return true;
             }
             try {
-                if (File.Exists(flacPath)) {
-                    File.Delete(flacPath);
+                if (File.Exists(outPath)) {
+                    File.Delete(outPath);
                 }
             } catch {
-                // Ignore partial FLAC cleanup error
+                // Ignore partial output cleanup error
             }
-            return (false, "");
+            return false;
         } catch {
-            return (false, "");
+            return false;
         }
     }
 
@@ -801,7 +886,11 @@ public static class DiagnosticFlightRecorderService {
         DiagnosticAudioTapSummary audio,
         bool flacCompressed,
         string audioOutFile,
-        string audioInFile) {
+        string audioInFile,
+        string voiceNarrationFile,
+        double voiceNarrationStartOffsetSeconds,
+        string voiceNarrationDevice,
+        string voiceNarrationStatus) {
         (string ver, long buildCode) = AppUpdateService.GetInstalledVersion(session.AppContext);
         List<FlightRecordingFileEntry> files = [];
         long totalBytes = 0L;
@@ -844,6 +933,10 @@ public static class DiagnosticFlightRecorderService {
             FlacCompressed = flacCompressed,
             AudioOutputFile = audioOutFile ?? "",
             AudioInputFile = audioInFile ?? "",
+            VoiceNarrationFile = voiceNarrationFile ?? "",
+            VoiceNarrationStartOffsetSeconds = voiceNarrationStartOffsetSeconds,
+            VoiceNarrationDevice = voiceNarrationDevice ?? "",
+            VoiceNarrationStatus = voiceNarrationStatus ?? "",
             EventCount = session.EventCount,
             DroppedEventCount = session.DroppedEventCount,
             BookmarkCount = session.BookmarkCount,
@@ -961,6 +1054,7 @@ public static class DiagnosticFlightRecorderService {
         public double MaxDurationSeconds { get; }
         public long MaxTotalBytes { get; }
         public DiagnosticAudioTapWriter AudioTap { get; set; }
+        public PhoneMicNarrationCapture VoiceCapture { get; set; }
         public bool StoppedByCap { get; private set; }
         public string CapReason { get; private set; } = "";
 
@@ -1115,6 +1209,11 @@ public static class DiagnosticFlightRecorderService {
         public void AbortAndDispose() {
             Volatile.Write(ref stopFlag, 1);
             try {
+                VoiceCapture?.Dispose();
+            } catch {
+                // Ignore
+            }
+            try {
                 wakeEvent.Set();
             } catch {
                 // Ignore
@@ -1225,6 +1324,322 @@ public static class DiagnosticFlightRecorderService {
             } catch {
                 // Ignore
             }
+        }
+    }
+
+    readonly record struct VoiceCaptureSummary(
+        string WavPath,
+        double StartOffsetSeconds,
+        string DeviceLabel,
+        string Status);
+
+    sealed class PhoneMicNarrationCapture : IDisposable {
+        const int SampleRate = 16000;
+        const int Channels = 1;
+        const int WavHeaderBytes = 44;
+
+        readonly ActiveSession session;
+        readonly object recLock = new();
+        readonly object finalizeLock = new();
+
+        Thread captureThread;
+        AudioRecord activeRec;
+        int stopFlag;
+        int activeFlag;
+        int finalized;
+        bool loopFinished;
+        bool captureAbandoned;
+
+        public bool IsActive => Volatile.Read(ref activeFlag) != 0;
+        public string WavPath { get; private set; } = "";
+        public double StartOffsetSeconds { get; private set; }
+        public string DeviceLabel { get; private set; } = "";
+        public string Status { get; private set; } = "";
+
+        public PhoneMicNarrationCapture(ActiveSession session) {
+            this.session = session ?? throw new ArgumentNullException(nameof(session));
+        }
+
+        public void Start() {
+            if (session.AppContext.CheckSelfPermission(Android.Manifest.Permission.RecordAudio) != Permission.Granted) {
+                Status = "permission_denied";
+                session.EnqueueEventUnchecked("warn", "RECORDER_VOICE", "Voice narration skipped: RECORD_AUDIO permission not granted.", null);
+                return;
+            }
+            captureThread = new Thread(CaptureLoop) {
+                Name = "CavernizeFlightRecVoice",
+                IsBackground = true,
+                Priority = System.Threading.ThreadPriority.BelowNormal
+            };
+            captureThread.Start();
+        }
+
+        public VoiceCaptureSummary StopAndFinalize() {
+            if (Interlocked.Exchange(ref finalized, 1) != 0) {
+                lock (finalizeLock) {
+                    return new VoiceCaptureSummary(WavPath, StartOffsetSeconds, DeviceLabel, Status);
+                }
+            }
+            Volatile.Write(ref stopFlag, 1);
+            lock (recLock) {
+                if (activeRec != null) {
+                    try {
+                        activeRec.Stop();
+                    } catch {
+                        // Ignore stop error while unblocking read
+                    }
+                }
+            }
+            if (captureThread != null && captureThread.IsAlive && captureThread != Thread.CurrentThread) {
+                captureThread.Join(3500);
+            }
+            lock (finalizeLock) {
+                if (captureThread != null && !loopFinished) {
+                    captureAbandoned = true;
+                    WavPath = "";
+                    Status = "finalize_timeout";
+                }
+                return new VoiceCaptureSummary(WavPath, StartOffsetSeconds, DeviceLabel, Status);
+            }
+        }
+
+        void CaptureLoop() {
+            try {
+                AndroidRuntimeTelemetry.ApplyBackgroundThreadQoS();
+            } catch {
+                // Best-effort QoS
+            }
+
+            AudioDeviceInfo builtinMic = null;
+            string resolvedLabel = "BuiltinMic";
+            try {
+                if (session.AppContext.GetSystemService(Context.AudioService) is AudioManager am) {
+                    AudioDeviceInfo[] inputs = am.GetDevices(GetDevicesTargets.Inputs);
+                    if (inputs != null) {
+                        for (int i = 0; i < inputs.Length; i++) {
+                            AudioDeviceInfo dev = inputs[i];
+                            if (dev != null && dev.Type == AudioDeviceType.BuiltinMic) {
+                                builtinMic = dev;
+                                string prod = dev.ProductName?.ToString()?.Trim();
+                                if (!string.IsNullOrEmpty(prod)) {
+                                    resolvedLabel = prod;
+                                }
+                                break;
+                            }
+                        }
+                    }
+                }
+            } catch {
+                // Best-effort input device lookup
+            }
+            DeviceLabel = resolvedLabel;
+
+            AudioRecord rec = null;
+            FileStream wavStream = null;
+            string tempWavPath = Path.Combine(session.BundleDir, "narration_mic.wav");
+            long wavDataBytes = 0L;
+            bool gotFirstRead = false;
+
+            try {
+                int minBuf = AudioRecord.GetMinBufferSize(SampleRate, ChannelIn.Mono, AudioEncoding.Pcm16bit);
+                if (minBuf <= 0) {
+                    Status = "mic_busy_fallback";
+                    session.EnqueueEventUnchecked("warn", "RECORDER_VOICE", "Voice narration fallback: AudioRecord min buffer unavailable.", null);
+                    return;
+                }
+                int bufBytes = Math.Max(minBuf * 2, 16000);
+                rec = new AudioRecord(AudioSource.VoiceRecognition, SampleRate, ChannelIn.Mono, AudioEncoding.Pcm16bit, bufBytes);
+                if (rec.State != Android.Media.State.Initialized) {
+                    DisposeAudioRecordSafely(rec);
+                    rec = null;
+                    Status = "mic_busy_fallback";
+                    session.EnqueueEventUnchecked("warn", "RECORDER_VOICE", "Voice narration fallback: AudioRecord failed to initialize (mic busy).", null);
+                    return;
+                }
+                if (builtinMic != null && OperatingSystem.IsAndroidVersionAtLeast(28)) {
+                    try {
+                        rec.SetPreferredDevice(builtinMic);
+                    } catch {
+                        // Continue with default VoiceRecognition route
+                    }
+                }
+                if (Volatile.Read(ref stopFlag) != 0) {
+                    DisposeAudioRecordSafely(rec);
+                    rec = null;
+                    Status = "empty";
+                    return;
+                }
+
+                rec.StartRecording();
+                if (rec.RecordingState != RecordState.Recording) {
+                    DisposeAudioRecordSafely(rec);
+                    rec = null;
+                    Status = "mic_busy_fallback";
+                    session.EnqueueEventUnchecked("warn", "RECORDER_VOICE", "Voice narration fallback: AudioRecord did not enter Recording state.", null);
+                    return;
+                }
+
+                lock (recLock) {
+                    activeRec = rec;
+                }
+
+                if (!session.TryReserveExtraBytes(WavHeaderBytes)) {
+                    Status = "cap_reached";
+                    OnSessionCapReached(session, "max_bytes");
+                    return;
+                }
+
+                wavStream = new FileStream(tempWavPath, FileMode.Create, FileAccess.Write, FileShare.Read, 8192);
+                WriteMonoWavHeaderPlaceholder(wavStream);
+                Volatile.Write(ref activeFlag, 1);
+
+                short[] pcmBuf = new short[1024];
+                byte[] byteBuf = new byte[1024 * sizeof(short)];
+                while (Volatile.Read(ref stopFlag) == 0) {
+                    int read = rec.Read(pcmBuf, 0, pcmBuf.Length);
+                    if (read < 0) {
+                        break;
+                    }
+                    if (read == 0) {
+                        Thread.Sleep(10);
+                        continue;
+                    }
+                    if (!gotFirstRead) {
+                        gotFirstRead = true;
+                        StartOffsetSeconds = Math.Round(session.ElapsedSeconds, 3);
+                    }
+                    int byteCount = read * sizeof(short);
+                    if (!session.TryReserveExtraBytes(byteCount)) {
+                        OnSessionCapReached(session, "max_bytes");
+                        break;
+                    }
+                    for (int i = 0; i < read; i++) {
+                        BinaryPrimitives.WriteInt16LittleEndian(byteBuf.AsSpan(i * 2, 2), pcmBuf[i]);
+                    }
+                    wavStream.Write(byteBuf, 0, byteCount);
+                    wavDataBytes += byteCount;
+                }
+            } catch (IOException ex) {
+                AppLogger.Warn("RECORDER", $"PhoneMicNarrationCapture I/O error: {ex.Message}");
+                _ = AndroidFileHelper.IsDiskFullException(ex);
+                OnSessionCapReached(session, "enospc");
+            } catch (Exception ex) {
+                if (Volatile.Read(ref stopFlag) == 0 && !gotFirstRead) {
+                    Status = "mic_busy_fallback";
+                    session.EnqueueEventUnchecked("warn", "RECORDER_VOICE", $"Voice narration fallback: {ex.Message}", null);
+                } else {
+                    AppLogger.Warn("RECORDER", $"PhoneMicNarrationCapture loop error: {ex.Message}");
+                }
+            } finally {
+                Volatile.Write(ref activeFlag, 0);
+                lock (recLock) {
+                    DisposeAudioRecordSafely(activeRec ?? rec);
+                    activeRec = null;
+                    rec = null;
+                }
+                lock (finalizeLock) {
+                    PatchAndCloseMonoWav(ref wavStream, wavDataBytes);
+                    if (captureAbandoned) {
+                        try {
+                            if (File.Exists(tempWavPath)) {
+                                File.Delete(tempWavPath);
+                            }
+                        } catch {
+                            // Ignore timed-out temp WAV cleanup failure
+                        }
+                        WavPath = "";
+                        Status = "finalize_timeout";
+                    } else if (wavDataBytes > 0 && File.Exists(tempWavPath) && new FileInfo(tempWavPath).Length > WavHeaderBytes) {
+                        WavPath = tempWavPath;
+                        if (string.IsNullOrEmpty(Status)) {
+                            Status = "captured_wav";
+                        }
+                    } else {
+                        try {
+                            if (File.Exists(tempWavPath) && new FileInfo(tempWavPath).Length <= WavHeaderBytes) {
+                                File.Delete(tempWavPath);
+                            }
+                        } catch {
+                            // Ignore empty temp WAV cleanup failure
+                        }
+                        if (string.IsNullOrEmpty(Status)) {
+                            Status = "empty";
+                        }
+                    }
+                    loopFinished = true;
+                }
+            }
+        }
+
+        static void WriteMonoWavHeaderPlaceholder(Stream fs) {
+            Span<byte> hdr = stackalloc byte[WavHeaderBytes];
+            hdr[0] = (byte)'R';
+            hdr[1] = (byte)'I';
+            hdr[2] = (byte)'F';
+            hdr[3] = (byte)'F';
+            BinaryPrimitives.WriteUInt32LittleEndian(hdr.Slice(4, 4), 36u);
+            hdr[8] = (byte)'W';
+            hdr[9] = (byte)'A';
+            hdr[10] = (byte)'V';
+            hdr[11] = (byte)'E';
+            hdr[12] = (byte)'f';
+            hdr[13] = (byte)'m';
+            hdr[14] = (byte)'t';
+            hdr[15] = (byte)' ';
+            BinaryPrimitives.WriteUInt32LittleEndian(hdr.Slice(16, 4), 16u);
+            BinaryPrimitives.WriteUInt16LittleEndian(hdr.Slice(20, 2), 1); // PCM
+            BinaryPrimitives.WriteUInt16LittleEndian(hdr.Slice(22, 2), Channels);
+            BinaryPrimitives.WriteUInt32LittleEndian(hdr.Slice(24, 4), SampleRate);
+            uint byteRate = SampleRate * Channels * sizeof(short);
+            BinaryPrimitives.WriteUInt32LittleEndian(hdr.Slice(28, 4), byteRate);
+            BinaryPrimitives.WriteUInt16LittleEndian(hdr.Slice(32, 2), Channels * sizeof(short));
+            BinaryPrimitives.WriteUInt16LittleEndian(hdr.Slice(34, 2), 16);
+            hdr[36] = (byte)'d';
+            hdr[37] = (byte)'a';
+            hdr[38] = (byte)'t';
+            hdr[39] = (byte)'a';
+            BinaryPrimitives.WriteUInt32LittleEndian(hdr.Slice(40, 4), 0u);
+            fs.Write(hdr);
+        }
+
+        static void PatchAndCloseMonoWav(ref FileStream fs, long dataBytes) {
+            if (fs == null) {
+                return;
+            }
+            try {
+                uint safeData = (uint)Math.Clamp(dataBytes, 0L, uint.MaxValue - 36u);
+                Span<byte> u32 = stackalloc byte[4];
+                fs.Flush();
+                fs.Seek(4, SeekOrigin.Begin);
+                BinaryPrimitives.WriteUInt32LittleEndian(u32, safeData + 36u);
+                fs.Write(u32);
+                fs.Seek(40, SeekOrigin.Begin);
+                BinaryPrimitives.WriteUInt32LittleEndian(u32, safeData);
+                fs.Write(u32);
+                fs.Flush();
+            } catch {
+                // Keep written bytes readable
+            } finally {
+                try {
+                    fs.Dispose();
+                } catch {
+                    // Ignore
+                }
+                fs = null;
+            }
+        }
+
+        static void DisposeAudioRecordSafely(AudioRecord rec) {
+            if (rec == null) {
+                return;
+            }
+            try { rec.Stop(); } catch { }
+            try { rec.Release(); } catch { }
+            try { rec.Dispose(); } catch { }
+        }
+
+        public void Dispose() {
+            StopAndFinalize();
         }
     }
 }

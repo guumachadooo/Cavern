@@ -102,10 +102,10 @@ namespace Cavern.Virtualizer {
 
         /// <summary>
         /// True when the active virtualizer profile contains long measured room reflections
-        /// (&gt; <see cref="MinimumPhaseHrir.MaxAnechoicTaps"/>, i.e. &gt; 1024 taps), automatically
+        /// (&gt; <see cref="MinimumPhaseHrir.GetMaxAnechoicTaps(int)"/>), automatically
         /// engaging the BRIR double-room bypass guard for synthetic ISM reflections.
         /// </summary>
-        public static bool IsMeasuredBrirActive => ActiveMaxImpulseLength > MinimumPhaseHrir.MaxAnechoicTaps;
+        public static bool IsMeasuredBrirActive => ActiveMaxImpulseLength > MinimumPhaseHrir.GetMaxAnechoicTaps(FilterSampleRate);
 
         /// <summary>
         /// Monotonically increasing version counter incremented whenever the active virtualizer profile changes.
@@ -570,7 +570,7 @@ namespace Cavern.Virtualizer {
         bool[] channelOutputZeroed;
         int[] activeChannelIndices;
 
-        // Pre-allocated rational Catmull-Rom rate conversion state used when Listener.SampleRate != FilterSampleRate
+        // Pre-allocated rational 64-tap Kaiser-windowed polyphase sinc rate conversion state used when Listener.SampleRate != FilterSampleRate
         int rateSrcRate;
         int rateFltRate;
         int rateInBlockSize;
@@ -581,6 +581,8 @@ namespace Cavern.Virtualizer {
         ChannelRateConverter[] inRateConverters;
         ChannelRateConverter outRateConverterL;
         ChannelRateConverter outRateConverterR;
+        float[] rateInScratch;
+        float[] rateOutScratch;
         float[] outFifoL;
         float[] outFifoR;
         int outFifoCapacity;
@@ -598,8 +600,13 @@ namespace Cavern.Virtualizer {
             public float[] StereoR;
         }
 
+        /// <summary>
+        /// Zero-GC rational stream rate converter backed by <see cref="PolyphaseSincResampler"/>
+        /// (&gt;= 90 dB Kaiser-sinc stopband attenuation) with exact integer GCD phase accumulation.
+        /// </summary>
         sealed class ChannelRateConverter {
-            float s0, s1, s2, s3;
+            readonly PolyphaseSincResampler resampler = new PolyphaseSincResampler();
+            double stepRatio = 1.0;
             long accum;
             int stepNum, modDen;
 
@@ -607,11 +614,13 @@ namespace Cavern.Virtualizer {
                 int g = Gcd(srcRate, dstRate);
                 stepNum = srcRate / g;
                 modDen = dstRate / g;
+                stepRatio = (double)srcRate / dstRate;
+                Reset();
+            }
+
+            public void Reset() {
                 accum = 0;
-                s0 = 0f;
-                s1 = 0f;
-                s2 = 0f;
-                s3 = 0f;
+                resampler.Reset();
             }
 
             internal int PredictOutputCount(int inSamples) {
@@ -622,54 +631,42 @@ namespace Cavern.Virtualizer {
                 return (int)((num + stepNum - 1) / stepNum);
             }
 
-            internal int ConvertInterleavedChannel(float[] interleaved, int channelOffset, int stride, int inSamples, float[] dst) {
-                int outIdx = 0;
-                int maxOut = dst.Length;
-                for (int i = 0; i < inSamples; i++) {
-                    float x = interleaved[i * stride + channelOffset];
-                    s0 = s1;
-                    s1 = s2;
-                    s2 = s3;
-                    s3 = x;
-                    while (accum < modDen) {
-                        if (outIdx < maxOut) {
-                            dst[outIdx++] = EvalCatmullRom(s0, s1, s2, s3, (float)accum / modDen);
-                        }
-                        accum += stepNum;
-                    }
-                    accum -= modDen;
-                }
-                return outIdx;
+            int AdvanceOutputCount(int inSamples) {
+                int outCount = PredictOutputCount(inSamples);
+                accum += (long)outCount * stepNum - (long)inSamples * modDen;
+                return outCount;
             }
 
-            internal void ConvertToFifo(float[] src, int inSamples, float[] fifo, int capacity, ref int writeIdx, ref int count) {
-                for (int i = 0; i < inSamples; i++) {
-                    float x = src[i];
-                    s0 = s1;
-                    s1 = s2;
-                    s2 = s3;
-                    s3 = x;
-                    while (accum < modDen) {
-                        if (count < capacity) {
-                            fifo[writeIdx] = EvalCatmullRom(s0, s1, s2, s3, (float)accum / modDen);
-                            writeIdx++;
-                            if (writeIdx >= capacity) {
-                                writeIdx = 0;
-                            }
-                            count++;
-                        }
-                        accum += stepNum;
-                    }
-                    accum -= modDen;
+            internal int ConvertInterleavedChannel(float[] interleaved, int channelOffset, int stride, int inSamples, float[] dst, float[] scratch) {
+                int outCount = AdvanceOutputCount(inSamples);
+                if (outCount <= 0) {
+                    return 0;
                 }
+                int safeOut = Math.Min(outCount, dst.Length);
+                for (int i = 0; i < inSamples; i++) {
+                    scratch[i] = interleaved[i * stride + channelOffset];
+                }
+                resampler.Process(scratch, inSamples, dst, safeOut, stepRatio);
+                return safeOut;
             }
 
-            static float EvalCatmullRom(float s0, float s1, float s2, float s3, float t) {
-                float c0 = s1;
-                float c1 = 0.5f * (s2 - s0);
-                float c2 = s0 - 2.5f * s1 + 2f * s2 - 0.5f * s3;
-                float c3 = 0.5f * (s3 - s0) + 1.5f * (s1 - s2);
-                return ((c3 * t + c2) * t + c1) * t + c0;
+            internal void ConvertToFifo(float[] src, int inSamples, float[] fifo, int capacity, ref int writeIdx, ref int count, float[] scratch) {
+                int outCount = AdvanceOutputCount(inSamples);
+                if (outCount <= 0) {
+                    return;
+                }
+                int safeOut = Math.Min(outCount, scratch.Length);
+                resampler.Process(src, inSamples, scratch, safeOut, stepRatio);
+                for (int i = 0; i < safeOut; i++) {
+                    if (count < capacity) {
+                        fifo[writeIdx] = scratch[i];
+                        writeIdx++;
+                        if (writeIdx >= capacity) {
+                            writeIdx = 0;
+                        }
+                        count++;
+                    }
+                }
             }
 
             static int Gcd(int a, int b) {
@@ -718,6 +715,8 @@ namespace Cavern.Virtualizer {
         /// Restore the default HRIR filter set, optionally converted to mathematical Minimum-Phase + ITD.
         /// </summary>
         public static void Reset(bool minimumPhase) {
+            FilterSampleRate = defaultSampleRate;
+            ReferenceDistance = defaultDistance;
             VirtualChannel[] defaults;
             VirtualChannel.applyMinimumPhaseOnSubpar = minimumPhase;
             try {
@@ -732,8 +731,6 @@ namespace Cavern.Virtualizer {
                 threadState.OwnedDefaultChannels.Add(defaults);
             }
             SpatialChannels = defaults;
-            FilterSampleRate = defaultSampleRate;
-            ReferenceDistance = defaultDistance;
             ProfileVersion++;
         }
 
@@ -860,15 +857,83 @@ namespace Cavern.Virtualizer {
                 float xRad = activeSet[channel].x * VectorExtensions.Deg2Rad;
                 float yRad = activeSet[channel].y * VectorExtensions.Deg2Rad;
                 channelCosRight[channel] = MathF.Sin(yRad) * MathF.Cos(xRad);
-                if (activeSet[channel].active) {
-                    activeSet[channel].Filter?.Reset();
-                    activeSet[channel].Crossover?.Reset();
-                    activeSet[channel].LowDelay?.Reset();
-                }
+            }
+            rateSrcRate = 0;
+            ResetPipelineTails();
+        }
+
+        /// <summary>
+        /// Flushes all instance-level filter tails, ISM room delay lines, near-field DVF states,
+        /// center wall delay, scratch buffers, and rate-conversion resamplers/FIFOs so seeks and
+        /// profile hot-swaps never bleed stale audio across discontinuities.
+        /// </summary>
+        public void ResetPipelineTails() {
+            ResetChannelSet(boundChannels);
+            VirtualChannel[] activeSet = SpatialChannels;
+            if (activeSet != null && !ReferenceEquals(activeSet, boundChannels)) {
+                ResetChannelSet(activeSet);
             }
             ismRoomEngine.Reset();
             wasIsmActive = false;
-            rateSrcRate = 0;
+            centerDelay?.Reset();
+            if (delayedCenter != null) {
+                Array.Clear(delayedCenter, 0, delayedCenter.Length);
+            }
+            if (nearFieldFilters != null) {
+                for (int i = 0; i < nearFieldFilters.Length; i++) {
+                    nearFieldFilters[i]?.Reset();
+                }
+            }
+            if (channelTailRemaining != null) {
+                Array.Clear(channelTailRemaining, 0, channelTailRemaining.Length);
+            }
+            if (channelOutputZeroed != null) {
+                Array.Clear(channelOutputZeroed, 0, channelOutputZeroed.Length);
+            }
+            ClearSplitBuffers(originalSplit);
+            ClearSplitBuffers(lowSplit);
+            ClearSplitBuffers(leftSplit);
+            ClearSplitBuffers(rightSplit);
+            if (inRateConverters != null) {
+                for (int i = 0; i < inRateConverters.Length; i++) {
+                    inRateConverters[i]?.Reset();
+                }
+            }
+            outRateConverterL?.Reset();
+            outRateConverterR?.Reset();
+            if (outFifoL != null) {
+                Array.Clear(outFifoL, 0, outFifoL.Length);
+            }
+            if (outFifoR != null) {
+                Array.Clear(outFifoR, 0, outFifoR.Length);
+            }
+            fifoReadL = 0;
+            fifoWriteL = 0;
+            fifoCountL = 0;
+            fifoReadR = 0;
+            fifoWriteR = 0;
+            fifoCountR = 0;
+            if (rateSlots != null) {
+                for (int s = 0; s < rateSlots.Length; s++) {
+                    RateSlotBuffers slot = rateSlots[s];
+                    if (slot == null) {
+                        continue;
+                    }
+                    ClearSplitBuffers(slot.Original);
+                    ClearSplitBuffers(slot.Low);
+                    ClearSplitBuffers(slot.Left);
+                    ClearSplitBuffers(slot.Right);
+                    if (slot.DelayedCenter != null) {
+                        Array.Clear(slot.DelayedCenter, 0, slot.DelayedCenter.Length);
+                    }
+                    if (slot.StereoL != null) {
+                        Array.Clear(slot.StereoL, 0, slot.StereoL.Length);
+                    }
+                    if (slot.StereoR != null) {
+                        Array.Clear(slot.StereoR, 0, slot.StereoR.Length);
+                    }
+                }
+            }
         }
 
         /// <summary>
@@ -876,15 +941,29 @@ namespace Cavern.Virtualizer {
         /// so track switches, seeks, or isolated acoustic probes never bleed residual BRIR/HRIR tails.
         /// </summary>
         public static void ResetActiveFilters() {
-            VirtualChannel[] activeSet = SpatialChannels;
-            if (activeSet == null) {
+            ResetChannelSet(SpatialChannels);
+        }
+
+        static void ResetChannelSet(VirtualChannel[] channels) {
+            if (channels == null) {
                 return;
             }
-            for (int i = 0; i < activeSet.Length; i++) {
-                if (activeSet[i].active) {
-                    activeSet[i].Filter?.Reset();
-                    activeSet[i].Crossover?.Reset();
-                    activeSet[i].LowDelay?.Reset();
+            for (int i = 0; i < channels.Length; i++) {
+                if (channels[i].active) {
+                    channels[i].Filter?.Reset();
+                    channels[i].Crossover?.Reset();
+                    channels[i].LowDelay?.Reset();
+                }
+            }
+        }
+
+        static void ClearSplitBuffers(float[][] splits) {
+            if (splits == null) {
+                return;
+            }
+            for (int i = 0; i < splits.Length; i++) {
+                if (splits[i] != null && splits[i].Length > 0) {
+                    Array.Clear(splits[i], 0, splits[i].Length);
                 }
             }
         }
@@ -1101,7 +1180,7 @@ namespace Cavern.Virtualizer {
             RateSlotBuffers slot = rateSlots[slotIdx];
 
             for (int ch = 0; ch < channels; ch++) {
-                int produced = inRateConverters[ch].ConvertInterleavedChannel(output, ch, channels, inBlockSize, slot.Original[ch]);
+                int produced = inRateConverters[ch].ConvertInterleavedChannel(output, ch, channels, inBlockSize, slot.Original[ch], rateInScratch);
                 if (produced < fltBlockSize) {
                     Array.Clear(slot.Original[ch], produced, fltBlockSize - produced);
                 }
@@ -1166,8 +1245,8 @@ namespace Cavern.Virtualizer {
                     }
                 }
 
-                outRateConverterL.ConvertToFifo(slot.StereoL, fltBlockSize, outFifoL, outFifoCapacity, ref fifoWriteL, ref fifoCountL);
-                outRateConverterR.ConvertToFifo(slot.StereoR, fltBlockSize, outFifoR, outFifoCapacity, ref fifoWriteR, ref fifoCountR);
+                outRateConverterL.ConvertToFifo(slot.StereoL, fltBlockSize, outFifoL, outFifoCapacity, ref fifoWriteL, ref fifoCountL, rateOutScratch);
+                outRateConverterR.ConvertToFifo(slot.StereoR, fltBlockSize, outFifoR, outFifoCapacity, ref fifoWriteR, ref fifoCountR, rateOutScratch);
             }
 
             bool clearL = channels >= 1 && (activeSet[0].active || (activeSet[0].isLfe && activeSet[0].mixLfeToStereo));
@@ -1240,6 +1319,8 @@ namespace Cavern.Virtualizer {
             outRateConverterR.Configure(fltRate, srcRate);
 
             int maxOutPerBlock = outRateConverterL.PredictOutputCount(rateBaseFltBlockSize + 1);
+            rateInScratch = new float[Math.Max(1, inBlockSize)];
+            rateOutScratch = new float[Math.Max(1, maxOutPerBlock)];
             outFifoCapacity = Math.Max(64, Math.Max(inBlockSize, maxOutPerBlock) * 2 + 32);
             outFifoL = new float[outFifoCapacity];
             outFifoR = new float[outFifoCapacity];

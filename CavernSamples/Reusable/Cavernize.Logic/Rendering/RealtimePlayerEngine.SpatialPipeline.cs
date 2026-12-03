@@ -658,8 +658,9 @@ public sealed partial class RealtimePlayerEngine {
         OutputSampleRate = listener.SampleRate;
         if (currentTrack != null && currentTrack.SampleRate >= 8000) {
             neuralStemStage.SetSourceTrackSampleRate(currentTrack.SampleRate);
+            lgsrStage.SetSourceTrackSampleRate(currentTrack.SampleRate);
         }
-        neuralStemStage.Configure(listener.SampleRate, sceneHub.ProgramMetadata);
+        sceneHub.ConfigureStageProcessors(listener.SampleRate, sceneHub.ProgramMetadata);
         virtualizerRenderer.Bind(listener, HeadphoneVirtualizer, sceneHub.ActiveBinauralProfileName);
         SyncExternalizationLocked();
         sceneHub.ConfigurePostProcessingStages(listener.SampleRate, 2);

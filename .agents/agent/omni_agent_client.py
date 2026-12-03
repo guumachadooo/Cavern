@@ -1820,25 +1820,12 @@ def main() -> int:
         return 0 if res.get("ok") else 1
 
     if args.action == "recording-pull":
-        req_args: dict[str, Any] = {
-            "id": args.target,
-            "includeSummary": True,
-            "uploadAudioBlob": bool(args.audio),
-            "includeInputAudio": bool(args.include_input_audio),
-        }
+        req_args: dict[str, Any] = {"id": args.target, "includeSummary": True, "uploadAudioBlob": bool(args.audio), "includeInputAudio": bool(args.include_input_audio)}
         if args.include_file:
             req_args["includeFile"] = args.include_file
         payload = build_cavernize_cmd_payload("recording_get", json.dumps(req_args), 0, max(90, args.timeout))
         cav_chan = pick_cavernize_channel(relay, secret, args.channel, admin)
-        res = send_agent_command(
-            relay,
-            secret,
-            "cavernize_cmd",
-            payload,
-            channel=cav_chan,
-            admin_key=admin,
-            timeout_sec=max(120, args.timeout),
-        )
+        res = send_agent_command(relay, secret, "cavernize_cmd", payload, channel=cav_chan, admin_key=admin, timeout_sec=max(120, args.timeout))
         if not res.get("ok"):
             print(json.dumps(res, indent=2, ensure_ascii=False))
             return 1
@@ -1905,6 +1892,7 @@ def main() -> int:
 
         audio_saved = _fetch_raw_b64_blob(rec_data.get("audioBlob"))
         input_saved = _fetch_raw_b64_blob(rec_data.get("inputAudioBlob"))
+        narration_saved = _fetch_raw_b64_blob(rec_data.get("narrationAudioBlob"))
         out_summary = {
             "ok": True,
             "recordingId": rec_id,
@@ -1913,6 +1901,7 @@ def main() -> int:
             "savedFiles": saved_files,
             "audio": audio_saved,
             "inputAudio": input_saved,
+            "narrationAudio": narration_saved,
             "fileError": rec_data.get("fileError"),
         }
         print(json.dumps(out_summary, indent=2, ensure_ascii=False))

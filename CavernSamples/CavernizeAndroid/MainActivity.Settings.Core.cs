@@ -142,6 +142,7 @@ public partial class MainActivity {
     int activeSettingsCategory = -1;
     string settingsSearchQuery = "";
     bool isSettingsProMode = true;
+    bool suppressSettingsSearchTextChanged;
 
     void RegisterSettingsCard(LinearLayout card, int categoryIndex, bool isProOnly, string extraKeywords) {
         if (card == null) {
@@ -195,6 +196,9 @@ public partial class MainActivity {
         settingsSearchClearBtn.Click += (_, _) => ClearSettingsSearch();
 
         settingsSearchInput.TextChanged += (_, _) => {
+            if (suppressSettingsSearchTextChanged) {
+                return;
+            }
             string raw = settingsSearchInput.Text?.Trim() ?? "";
             if (settingsSearchClearBtn != null) {
                 settingsSearchClearBtn.Visibility = string.IsNullOrEmpty(raw) ? ViewStates.Gone : ViewStates.Visible;
@@ -635,14 +639,20 @@ public partial class MainActivity {
         }
     }
 
-    void SetSettingsProMode(bool proMode) {
+    void SetSettingsProMode(bool proMode) => ApplySettingsProMode(proMode, persistPreference: true);
+
+    void SetSettingsProModeForAudit(bool proMode) => ApplySettingsProMode(proMode, persistPreference: false);
+
+    void ApplySettingsProMode(bool proMode, bool persistPreference, bool refreshHub = true) {
         isSettingsProMode = proMode;
-        try {
-            GetSharedPreferences("cavernize_settings", FileCreationMode.Private)?
-                .Edit()?
-                .PutBoolean("settings_pro_mode", proMode)?
-                .Apply();
-        } catch { }
+        if (persistPreference) {
+            try {
+                GetSharedPreferences("cavernize_settings", FileCreationMode.Private)?
+                    .Edit()?
+                    .PutBoolean("settings_pro_mode", proMode)?
+                    .Apply();
+            } catch { }
+        }
         if (settingsModeToggleBtn != null) {
             settingsModeToggleBtn.Text = isSettingsProMode ? S["SettingsModeProChip"] : S["SettingsModeEssentialChip"];
             settingsModeToggleBtn.Background = isSettingsProMode
@@ -660,9 +670,11 @@ public partial class MainActivity {
         if (neuralProSection != null && !isNeuralProExpanded) {
             neuralProSection.Visibility = isSettingsProMode ? ViewStates.Visible : ViewStates.Gone;
         }
-        RefreshSettingsHubVisibility();
-        RefreshSoundHubCardsUi();
-        Refresh3DStageProVisibility();
+        if (refreshHub) {
+            RefreshSettingsHubVisibility();
+            RefreshSoundHubCardsUi();
+            Refresh3DStageProVisibility();
+        }
     }
 
     static void CollectViewText(View v, System.Text.StringBuilder sb) {
@@ -1170,18 +1182,18 @@ public partial class MainActivity {
                     } finally {
                         suppressAutoTrueHDPrepare = false;
                     }
-                });
+                }, ct: token);
                 job.Run();
                 RunOnUiThreadSync(() => {
                     renderQueue.Jobs.Remove(job);
                     RefreshQueueList();
-                });
+                }, ct: token);
             }
             RunOnUiThreadSync(() => {
                 protectedQueuePaths.Clear();
                 Reset();
                 TrueHDDecoderService.CleanupOrphanedCache(this);
-            });
+            }, ct: token);
         }, null);
     }
 

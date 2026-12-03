@@ -75,7 +75,7 @@ namespace Cavern.Virtualizer {
         /// </summary>
         public VirtualChannel(float x, float y, float[] leftEarIR, float[] rightEarIR, int sampleRate, float crossoverFrequency)
             : this(x, y, leftEarIR, rightEarIR, sampleRate, crossoverFrequency,
-                y % 180 > 0 ? GetDelay(y % 180) : 0, y < 0 ? GetDelay(-y) : 0) { }
+                y % 180 > 0 ? GetDelay(y % 180, sampleRate) : 0, y < 0 ? GetDelay(-y, sampleRate) : 0) { }
 
         /// <summary>
         /// Internal constructor supporting explicit delays (0, 0 for laboratory-measured HRIR/BRIRs with baked-in ITD).
@@ -115,12 +115,13 @@ namespace Cavern.Virtualizer {
 
         /// <summary>
         /// Constructs a virtualizable channel from real laboratory-measured HRIR/BRIR impulse responses,
-        /// optionally converting anechoic HRIRs (&lt;= 1024 taps) to mathematically exact Minimum-Phase + measured ITD.
-        /// Long BRIRs (&gt; 1024 taps) automatically bypass minimum-phase conversion so room reflections stay intact.
+        /// optionally converting anechoic HRIRs (&lt;= <see cref="MinimumPhaseHrir.GetMaxAnechoicTaps(int)"/>) to mathematically exact Minimum-Phase + measured ITD.
+        /// Long BRIRs automatically bypass minimum-phase conversion so room reflections stay intact.
         /// </summary>
         public static VirtualChannel FromMeasured(float x, float y, float[] leftEarIR, float[] rightEarIR,
             int sampleRate, float crossoverFrequency, bool minimumPhase) {
-            if (minimumPhase && leftEarIR.Length <= MinimumPhaseHrir.MaxAnechoicTaps && rightEarIR.Length <= MinimumPhaseHrir.MaxAnechoicTaps) {
+            int maxAnechoicTaps = MinimumPhaseHrir.GetMaxAnechoicTaps(sampleRate);
+            if (minimumPhase && leftEarIR.Length <= maxAnechoicTaps && rightEarIR.Length <= maxAnechoicTaps) {
                 MinimumPhaseHrir.ConvertPair(leftEarIR, rightEarIR, out leftEarIR, out rightEarIR, sampleRate);
             }
             return new VirtualChannel(x, y, leftEarIR, rightEarIR, sampleRate, crossoverFrequency, 0, 0);
@@ -162,7 +163,8 @@ namespace Cavern.Virtualizer {
                     }
                 }
             }
-            if (applyMinimumPhaseOnSubpar && leftCopy.Length <= MinimumPhaseHrir.MaxAnechoicTaps && rightCopy.Length <= MinimumPhaseHrir.MaxAnechoicTaps) {
+            int maxAnechoicTaps = MinimumPhaseHrir.GetMaxAnechoicTaps(sampleRate);
+            if (applyMinimumPhaseOnSubpar && leftCopy.Length <= maxAnechoicTaps && rightCopy.Length <= maxAnechoicTaps) {
                 MinimumPhaseHrir.ConvertPair(leftCopy, rightCopy, out leftCopy, out rightCopy, sampleRate);
             }
             return new VirtualChannel(x, y, leftCopy, rightCopy, sampleRate, crossoverFrequency);
@@ -304,11 +306,15 @@ namespace Cavern.Virtualizer {
         }
 
         /// <summary>
-        /// Get the secondary ear's delay by angle of attack.
+        /// Get the secondary ear's delay in samples by angle of attack, scaled to <paramref name="sampleRate"/> Hz
+        /// from the 48 kHz geometric reference measurement.
         /// </summary>
         /// <remarks>This formula is based on measurements and the sine wave's usability was disproven.
         /// See Bence S. (2022). Extending HRTF with distance simulation based on ray-tracing.</remarks>
-        static int GetDelay(float angle) => (int)((90 - Math.Abs(angle - 90)) / 2.7f);
+        static int GetDelay(float angle, int sampleRate) {
+            float rateScale = (sampleRate > 0 ? sampleRate : 48000) / 48000f;
+            return (int)(((90 - Math.Abs(angle - 90)) / 2.7f) * rateScale);
+        }
 
         /// <summary>
         /// Equal-power -3 dB voltage gain (<c>1 / sqrt(2)</c>) for centerline and LFE stereo downmix.

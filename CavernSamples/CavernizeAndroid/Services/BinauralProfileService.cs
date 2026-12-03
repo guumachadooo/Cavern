@@ -61,6 +61,7 @@ public static class BinauralProfileService {
     public const string Direct20Id = "direct_20";
     public const string ClassicId = "cavern_classic";
     public const string CustomId = "custom";
+    public const int CanonicalSampleRate = 48000;
 
     static readonly byte[] ChrirMagic = Encoding.ASCII.GetBytes("CHRIR1");
 
@@ -629,7 +630,7 @@ public static class BinauralProfileService {
         HrtfPersonalizationConfig personalization) {
         BinauralProfileInfo info = FindById(profileId) ?? FindById(DefaultProfileId);
         if (info == null || info.IsDirectStereo || info.IsClassic || info.IsCustom || string.IsNullOrEmpty(info.AssetFile)) {
-            return (null, VirtualizerFilter.FilterSampleRate, 1.0f, 0, false, HrtfPersonalizationDiagnostics.Default);
+            return (null, CanonicalSampleRate, 1.0f, 0, false, HrtfPersonalizationDiagnostics.Default);
         }
 
         CachedRawChrir cached = null;
@@ -652,7 +653,7 @@ public static class BinauralProfileService {
 
         using Stream assetStream = ctx.Assets.Open("hrir/" + info.AssetFile);
         CachedRawChrir parsed = ParseRawChrirStream(assetStream, info.IsGzipped);
-        if (!info.IsBrir && parsed.TapCount <= MinimumPhaseHrir.MaxAnechoicTaps) {
+        if (!info.IsBrir && parsed.TapCount <= MinimumPhaseHrir.GetMaxAnechoicTaps(parsed.SampleRate)) {
             lock (chrirCacheLock) {
                 anechoicChrirCache[info.AssetFile] = parsed;
             }
@@ -749,7 +750,7 @@ public static class BinauralProfileService {
             ParsedWavHrirSet parsed = ImpulciferHrirParser.Parse(
                 new MultichannelWaveform(reader.ReadMultichannelAfterHeader()),
                 reader.SampleRate,
-                VirtualizerFilter.FilterSampleRate);
+                CanonicalSampleRate);
             (VirtualChannel[] channels, HrtfPersonalizationDiagnostics diag) = BuildPersonalizedChannels(
                 parsed.Speakers,
                 parsed.SampleRate,
@@ -783,7 +784,7 @@ public static class BinauralProfileService {
             if (speakers[i].RightIr.Length > maxTap) maxTap = speakers[i].RightIr.Length;
         }
 
-        bool isBrir = forceBrir || maxTap > MinimumPhaseHrir.MaxAnechoicTaps;
+        bool isBrir = forceBrir || maxTap > MinimumPhaseHrir.GetMaxAnechoicTaps(sampleRate);
         bool wantsMagLs = personalization.MagLsMode != MagLsDecodeMode.Off;
         bool wantsBioItd = personalization.BiometricItdEnabled &&
             !BiometricItdScaler.IsBypass(personalization.HeadWidthCm, personalization.ManualItdOffsetUs);

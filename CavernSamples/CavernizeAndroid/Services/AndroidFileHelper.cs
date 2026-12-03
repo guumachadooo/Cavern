@@ -384,12 +384,14 @@ public static class AndroidFileHelper {
     /// <summary>
     /// Publishes an exported audio file to visible public storage (<c>Music/Cavernize</c> for standard audio,
     /// <c>Download/Cavernize</c> for <c>.iamf</c>/<c>.wv</c>/<c>.amb</c> or when Downloads is selected), indexes it via
-    /// <see cref="MediaScannerConnection"/> / <see cref="MediaStore"/>, and deletes private staging copies after atomic commit.
+    /// <see cref="MediaScannerConnection"/> / <see cref="MediaStore"/>, and optionally deletes private staging copies
+    /// after atomic commit when <paramref name="deleteStaging"/> is <see langword="true"/>.
     /// </summary>
     public static ExportPublishResult PublishExportedAudio(
         Context context,
         string localPath,
-        ExportStorageDestination requestedDest) {
+        ExportStorageDestination requestedDest,
+        bool deleteStaging = true) {
         if (context == null || string.IsNullOrEmpty(localPath) || !File.Exists(localPath)) {
             return new ExportPublishResult { LocalPath = localPath ?? "" };
         }
@@ -460,7 +462,7 @@ public static class AndroidFileHelper {
                     string cacheRoot = context.CacheDir?.AbsolutePath ?? "";
                     bool isStagingFile = !string.IsNullOrEmpty(cacheRoot) &&
                         localPath.StartsWith(cacheRoot, StringComparison.OrdinalIgnoreCase);
-                    if (isStagingFile) {
+                    if (deleteStaging && isStagingFile) {
                         try { File.Delete(localPath); } catch { }
                     }
                     return new ExportPublishResult {
@@ -557,6 +559,122 @@ public static class AndroidFileHelper {
         }
 
         return ApkFileProvider.GetUriForFile(context, localPath);
+    }
+
+    /// <summary>
+    /// Mirrors a downloaded update APK at <paramref name="localApkPath"/> to public <c>Download/Cavernize/</c>
+    /// as <c>Cavernize-Android-v{version}.apk</c>, pruning prior app-owned <c>Cavernize-Android*.apk</c>
+    /// MediaStore rows while preserving <paramref name="localApkPath"/> intact for the package installer.
+    /// </summary>
+    public static Android.Net.Uri PublishApkToDownloads(Context context, string localApkPath, string version = null) {
+        if (context == null || string.IsNullOrEmpty(localApkPath) || !File.Exists(localApkPath)) {
+            return null;
+        }
+
+        string cleanVer = (version ?? "").Trim();
+        if (cleanVer.StartsWith("v", StringComparison.OrdinalIgnoreCase)) {
+            cleanVer = cleanVer[1..].Trim();
+        }
+        foreach (char invalid in Path.GetInvalidFileNameChars()) {
+            cleanVer = cleanVer.Replace(invalid, '_');
+        }
+        string displayName = !string.IsNullOrWhiteSpace(cleanVer)
+            ? $"Cavernize-Android-v{cleanVer}.apk"
+            : "Cavernize-Android.apk";
+
+        if (OperatingSystem.IsAndroidVersionAtLeast(29)) {
+            ContentResolver resolver = context.ContentResolver;
+            if (resolver != null) {
+                DeletePriorOwnedApkRows(context, resolver);
+                Android.Net.Uri itemUri = null;
+                try {
+                    ContentValues values = new();
+                    values.Put(MediaStore.IMediaColumns.DisplayName, displayName);
+                    values.Put(MediaStore.IMediaColumns.MimeType, "application/vnd.android.package-archive");
+                    values.Put(MediaStore.IMediaColumns.RelativePath, "Download/Cavernize/");
+                    values.Put(MediaStore.IMediaColumns.IsPending, 1);
+
+                    itemUri = resolver.Insert(MediaStore.Downloads.ExternalContentUri, values);
+                    if (itemUri != null) {
+                        using (System.IO.Stream outStream = resolver.OpenOutputStream(itemUri)
+                            ?? throw new IOException("Cannot open MediaStore output stream."))
+                        using (FileStream inStream = File.OpenRead(localApkPath)) {
+                            inStream.CopyTo(outStream);
+                        }
+                        values.Clear();
+                        values.Put(MediaStore.IMediaColumns.IsPending, 0);
+                        resolver.Update(itemUri, values, null, null);
+                        return itemUri;
+                    }
+                } catch (Exception ex) {
+                    if (itemUri != null) {
+                        try {
+                            resolver.Delete(itemUri, null, null);
+                        } catch {
+                            // Ignore cleanup error
+                        }
+                    }
+                    if (IsDiskFullException(ex)) {
+                        throw;
+                    }
+                    AppLogger.Warn($"PublishApkToDownloads MediaStore fallback: {ex.Message}");
+                }
+            }
+        }
+
+        return ApkFileProvider.GetUriForFile(context, localApkPath);
+    }
+
+    static void DeletePriorOwnedApkRows(Context context, ContentResolver resolver) {
+        if (!OperatingSystem.IsAndroidVersionAtLeast(29) || context == null || resolver == null) {
+            return;
+        }
+        string pkg = context.PackageName;
+        if (string.IsNullOrEmpty(pkg)) {
+            return;
+        }
+        try {
+            using ICursor cursor = resolver.Query(
+                MediaStore.Downloads.ExternalContentUri,
+                ["_id", MediaStore.IMediaColumns.DisplayName, MediaStore.IMediaColumns.RelativePath, "owner_package_name"],
+                $"{MediaStore.IMediaColumns.DisplayName} LIKE ?",
+                ["Cavernize-Android%.apk"],
+                null);
+            if (cursor == null) {
+                return;
+            }
+            int idCol = cursor.GetColumnIndex("_id");
+            int nameCol = cursor.GetColumnIndex(MediaStore.IMediaColumns.DisplayName);
+            int relCol = cursor.GetColumnIndex(MediaStore.IMediaColumns.RelativePath);
+            int ownerCol = cursor.GetColumnIndex("owner_package_name");
+            if (idCol < 0 || nameCol < 0 || ownerCol < 0) {
+                return;
+            }
+            while (cursor.MoveToNext()) {
+                string name = cursor.GetString(nameCol) ?? "";
+                string owner = cursor.GetString(ownerCol) ?? "";
+                string relPath = relCol >= 0 ? (cursor.GetString(relCol) ?? "").Trim('/') : "";
+                if (!name.StartsWith("Cavernize-Android", StringComparison.OrdinalIgnoreCase) ||
+                    !name.EndsWith(".apk", StringComparison.OrdinalIgnoreCase) ||
+                    !string.Equals(owner, pkg, StringComparison.OrdinalIgnoreCase)) {
+                    continue;
+                }
+                if (!string.IsNullOrEmpty(relPath) &&
+                    !string.Equals(relPath, "Download/Cavernize", StringComparison.OrdinalIgnoreCase)) {
+                    continue;
+                }
+                long id = cursor.GetLong(idCol);
+                if (id >= 0) {
+                    try {
+                        resolver.Delete(ContentUris.WithAppendedId(MediaStore.Downloads.ExternalContentUri, id), null, null);
+                    } catch {
+                        // Ignore per-row cleanup error
+                    }
+                }
+            }
+        } catch {
+            // Best-effort prior APK MediaStore row pruning
+        }
     }
 
     /// <summary>

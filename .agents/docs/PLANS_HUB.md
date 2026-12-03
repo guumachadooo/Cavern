@@ -62,7 +62,7 @@ HUB_STATS|blueprints=12 (done=0, partial=9, active=1, deferred=1, superseded=1)|
 | `BP_QUAD_AUTH_COOKIE_AND_ANTISTALL` | `PARTIAL` | `100/100` | `T1` | `0` | W1=v2.3.27; W2 shipped userscript v1.4.6 + Edge ext v1.0.3 (18/18, 45/45, 8/8) + OmniAgent v2.3.29 (982b82e7,  |
 | `BP_QUAD_NEW_CHAT_AND_DOM_INSPECT` | `PARTIAL` | `100/100` | `T2` | `1` | W1 shipped OmniAgent v2.3.30 (a950f7f3); W2 shipped v2.3.31-v2.3.33 (59561227, 6be4170a); W3 shipped v2.3.34 ( |
 | `BP_SCARLETT_PROAUDIO_STABILITY_AND_LIVE_QA` | `PARTIAL` | `100/100` | `T2` | `1` | W1 native/C# code DONE (v2.9.80); W2-LiveReverify physical Scarlett 2i2 Gen4 S25U test pending. |
-| `BP_STRUCTURAL_REVITALIZATION_4WAVE` | `ACTIVE` | `100/100` | `T3` | `2` | - |
+| `BP_STRUCTURAL_REVITALIZATION_4WAVE` | `ACTIVE` | `100/100` | `T3` | `1` | - |
 | `BP_TRACKB_LIVE_QA_REMEDIATION` | `PARTIAL` | `100/100` | `T2` | `0` | v2.9.111 live S25U verified PASS on SmartCleanInspector=22ms, ui.tabs_and_settings PASS, ui.modals_smoke PASS  |
 | `BP_V3_AI_SPATIAL_MODULAR_UX_ROADMAP` | `PARTIAL` | `100/100` | `T3` | `1` | ALL H1 slices (`W53.0`, `W53.Q1–Q4`, `W53.1`, `W53.1b`, `W53.2`, `W53.3`, `W53.4`, `W53.5`, `W53.6`) DONE & CI |
 | `BP_VOCAL_STABILITY_CACHE_UX_LOUDNESS` | `PARTIAL` | `100/100` | `T3` | `1` | W51.1-W51.7 (v2.9.81) + W62.1-W62.6 (v2.9.114) DONE; W63 resolves 5 live v2.9.114 S25U defects verified via re |

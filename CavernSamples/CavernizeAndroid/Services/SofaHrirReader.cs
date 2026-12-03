@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.IO.Compression;
 using System.Text;
 
+using Cavern.Utilities;
 using Cavern.Virtualizer;
 
 using Cavernize.Logic.Spatial;
@@ -15,6 +16,10 @@ namespace CavernizeAndroid.Services;
 /// while preserving exact measured ITD, ILD, and full-band frequency response without inventing synthetic filters.
 /// </summary>
 public static class SofaHrirReader {
+    /// <summary>
+    /// Canonical Cavern HRTF processing sample rate (Hz) used regardless of previous filter state.
+    /// </summary>
+    public const int CanonicalSampleRate = 48000;
     /// <summary>
     /// Cavern's 16 standard virtual speaker positions (elevation X where -45 = up, clockwise azimuth Y where -90 = left).
     /// </summary>
@@ -49,7 +54,7 @@ public static class SofaHrirReader {
         public int OriginalSampleRate { get; init; }
         public float ReferenceDistance { get; init; }
         public int TapCount { get; init; }
-        public bool IsBrir => TapCount > MinimumPhaseHrir.MaxAnechoicTaps;
+        public bool IsBrir => TapCount > MinimumPhaseHrir.GetMaxAnechoicTaps(SampleRate);
     }
 
     /// <summary>
@@ -72,7 +77,7 @@ public static class SofaHrirReader {
         public bool BiometricItdApplied { get; } = biometricItdApplied;
         public bool BrirBypassed { get; } = brirBypassed;
         public int MeasuredDirectionCount { get; } = measuredDirectionCount;
-        public bool IsBrir => TapCount > MinimumPhaseHrir.MaxAnechoicTaps;
+        public bool IsBrir => TapCount > MinimumPhaseHrir.GetMaxAnechoicTaps(SampleRate);
     }
 
     /// <summary>
@@ -93,9 +98,9 @@ public static class SofaHrirReader {
     }
 
     /// <summary>
-    /// Loads the complete measured spherical grid from a .sofa file on disk (optionally resampled to 48 kHz).
+    /// Loads the complete measured spherical grid from a .sofa file on disk (resampled to <paramref name="targetSampleRate"/> Hz, defaulting to 48000 Hz).
     /// </summary>
-    public static SofaRawGrid LoadRawGrid(string filePath, int targetSampleRate = 0) {
+    public static SofaRawGrid LoadRawGrid(string filePath, int targetSampleRate = CanonicalSampleRate) {
         if (string.IsNullOrEmpty(filePath) || !File.Exists(filePath)) {
             throw new FileNotFoundException("SOFA file not found.", filePath);
         }
@@ -105,11 +110,12 @@ public static class SofaHrirReader {
     /// <summary>
     /// Parses raw SOFA (HDF5 v2/v3) file bytes into the complete spherical measurement grid.
     /// Applies optional AES69 <c>Data.Delay</c> interaural offsets and resamples non-48 kHz files (e.g. 96 kHz SONICOM
-    /// or 44.1 kHz HUTUBS) to <paramref name="targetSampleRate"/> using energy-preserving linear resampling.
+    /// or 44.1 kHz HUTUBS) to <paramref name="targetSampleRate"/> using energy-preserving 64-tap Kaiser-windowed
+    /// polyphase sinc resampling (<see cref="Resample.KaiserSinc"/>).
     /// </summary>
-    public static SofaRawGrid ParseRawGrid(byte[] data, int targetSampleRate = 0) {
+    public static SofaRawGrid ParseRawGrid(byte[] data, int targetSampleRate = CanonicalSampleRate) {
         if (targetSampleRate <= 0) {
-            targetSampleRate = VirtualizerFilter.FilterSampleRate;
+            targetSampleRate = CanonicalSampleRate;
         }
         Hdf5Reader reader = new(data);
         Dictionary<string, ulong> links = reader.ListGroup(reader.RootAddress);
@@ -261,6 +267,7 @@ public static class SofaHrirReader {
             }
 
             if (needsResample) {
+                // Delegates to Resample.KaiserSinc (>= 90 dB stopband) with L2 impulse energy preservation
                 l = ImpulciferHrirParser.ResampleImpulse(l, originalSampleRate, finalSampleRate);
                 r = ImpulciferHrirParser.ResampleImpulse(r, originalSampleRate, finalSampleRate);
             }
@@ -299,10 +306,10 @@ public static class SofaHrirReader {
     /// <summary>
     /// Parses raw SOFA (HDF5 v2/v3) file bytes into Cavern <see cref="VirtualChannel"/> instances with
     /// optional Slot 5B MagLS Ambisonics decoding (over the full measured spherical grid) and
-    /// Woodworth-Schlosberg biometric ITD scaling. Automatically bypasses both on measured BRIRs (&gt; 1024 taps).
+    /// Woodworth-Schlosberg biometric ITD scaling. Automatically bypasses both on measured BRIRs (&gt; <see cref="MinimumPhaseHrir.GetMaxAnechoicTaps(int)"/>).
     /// </summary>
     public static SofaLoadResult Parse(byte[] data, bool minimumPhase, HrtfPersonalizationConfig personalization) {
-        SofaRawGrid grid = ParseRawGrid(data, VirtualizerFilter.FilterSampleRate);
+        SofaRawGrid grid = ParseRawGrid(data, CanonicalSampleRate);
         int mCount = grid.AzimuthsRad.Length;
         bool isBrir = grid.IsBrir;
 

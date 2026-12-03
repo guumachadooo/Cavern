@@ -9,7 +9,7 @@ namespace Cavernize.Logic.Spatial.Adapters;
 /// with Dolby Dialnorm bitstream respect. Always meters Momentary (400 ms), Short-Term (3 s), Integrated (gated),
 /// LRA, Crest Factor, and 4x True Peak with zero heap allocations; remains bit-transparent when mode is <see cref="LoudnessNormalizationMode.Off"/>.
 /// </summary>
-public sealed class Bs1770LoudnessPostProcessingStage : IPostProcessingStage {
+public sealed class Bs1770LoudnessPostProcessingStage : IPostProcessingStage, ITransientSeekResettable {
     const float MaxBoostDb = 18f;
     const float MaxCutDb = -18f;
     const float SilenceFreezeLufs = -55f;
@@ -104,11 +104,11 @@ public sealed class Bs1770LoudnessPostProcessingStage : IPostProcessingStage {
         this.sampleRate = sampleRate >= 8000 ? sampleRate : Listener.DefaultSampleRate;
         meter.Configure(this.sampleRate, channels);
         analyzedFrames = 0;
-        if (hasPrimedTrackLoudness && mode != LoudnessNormalizationMode.Off) {
-            PrimeInitialTrackLoudnessLufs(primedTrackLufs);
-        } else {
+        if (mode == LoudnessNormalizationMode.Off) {
             smoothedGainLinear = 1f;
             appliedGainDb = 0f;
+        } else if (hasPrimedTrackLoudness) {
+            PrimeInitialTrackLoudnessLufs(primedTrackLufs);
         }
     }
 
@@ -223,6 +223,16 @@ public sealed class Bs1770LoudnessPostProcessingStage : IPostProcessingStage {
         hasPrimedTrackLoudness = false;
         smoothedGainLinear = 1f;
         appliedGainDb = 0f;
+    }
+
+    /// <inheritdoc/>
+    public void ResetTransientForSeek() {
+        meter.Reset();
+        analyzedFrames = 0;
+        if (mode == LoudnessNormalizationMode.Off) {
+            smoothedGainLinear = 1f;
+            appliedGainDb = 0f;
+        }
     }
 
     /// <inheritdoc/>

@@ -1900,6 +1900,11 @@ public sealed partial class AppSettingsStore {
         set => Edit().PutBoolean("floatingRecorderIncludeDuplexIn", value).Apply();
     }
 
+    public bool FloatingRecorderIncludeVoiceNarration {
+        get => prefs.GetBoolean("floatingRecorderIncludeVoiceNarration", false);
+        set => Edit().PutBoolean("floatingRecorderIncludeVoiceNarration", value).Apply();
+    }
+
     public float FloatingRecorderPosXFrac {
         get => Math.Clamp(prefs.GetFloat("floatingRecorderPosXFrac", 1.0f), 0f, 1f);
         set => Edit().PutFloat("floatingRecorderPosXFrac", Math.Clamp(value, 0f, 1f)).Apply();

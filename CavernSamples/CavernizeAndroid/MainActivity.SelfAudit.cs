@@ -185,16 +185,31 @@ public partial class MainActivity {
         }
 
         // Snapshot user navigation state so everything restores identically in finally
-        (int savedTab, int savedCat, bool savedPro, string savedSearch, bool savedNowPlaying, int savedNowPlayingSub) =
-            await RunOnUiThreadWithTimeoutAsync(() =>
-                (activeTab, activeSettingsCategory, isSettingsProMode, settingsSearchQuery ?? "", isNowPlayingSheetOpen, activeNowPlayingSubView), 4000).ConfigureAwait(false);
+        (int savedTab, int savedCat, bool savedPro, string savedSearch, bool savedNowPlaying, int savedNowPlayingSub,
+         bool savedAdvExpanded, bool savedNeuralProExpanded, int[] auditCategories) =
+            await RunOnUiThreadWithTimeoutAsync(() => (
+                activeTab,
+                activeSettingsCategory,
+                isSettingsProMode,
+                settingsSearchQuery ?? "",
+                isNowPlayingSheetOpen,
+                activeNowPlayingSubView,
+                isAdvancedExpanded,
+                isNeuralProExpanded,
+                settingsCardsRegistry
+                    .Where(e => e != null && e.CategoryIndex >= 0)
+                    .Select(e => e.CategoryIndex)
+                    .Concat(Enumerable.Range(0, settingsCatSubtitleViews.Length))
+                    .Distinct()
+                    .OrderBy(c => c)
+                    .ToArray()), 4000).ConfigureAwait(false);
 
         isRunningUiSelfAudit = true;
         int vsyncSampledCount = 0;
         try {
-            // ==================== L8: 3 TABS + 4 SOUND CATEGORIES + NOW PLAYING SHEET GEOMETRY, TEXT & LATENCY AUDIT ====================
+            // ==================== L8: 3 TABS + DYNAMIC SOUND/SETTINGS CATEGORIES + NOW PLAYING SHEET GEOMETRY, TEXT & LATENCY AUDIT ====================
             ct.ThrowIfCancellationRequested();
-            onProgress?.Invoke("L8/L12: Auditing 3 Tabs & 4 Sound Categories + Choreographer Latency");
+            onProgress?.Invoke($"L8/L12: Auditing 3 Tabs & {auditCategories.Length} Sound Categories + Choreographer Latency");
             Stopwatch swL8 = Stopwatch.StartNew();
             UiAuditAccumulator accL8 = new();
 
@@ -238,17 +253,16 @@ public partial class MainActivity {
                 }, 4000).ConfigureAwait(false);
             }
 
-            // Walk all 4 Sound categories in Pro mode so every hidden/pro card is audited too
+            // Walk all dynamic Sound/Settings categories in Pro mode so every hidden/pro card is audited too
             await RunOnUiThreadWithTimeoutAsync(() => {
                 SwitchTab(1);
-                SetSettingsProMode(true);
+                SetSettingsProModeForAudit(true);
                 ClearSettingsSearch();
                 return true;
             }, 4000).ConfigureAwait(false);
 
-            for (int cat = 0; cat < 4; cat++) {
+            foreach (int catIdx in auditCategories) {
                 ct.ThrowIfCancellationRequested();
-                int catIdx = cat;
                 string catLabel = $"SettingsCat{catIdx}";
                 (UiPerfSample perf, bool vsyncOk) = await MeasureUiTransitionAsync(catLabel, () => {
                     OpenSettingsCategory(catIdx);
@@ -316,11 +330,11 @@ public partial class MainActivity {
                 ? $"{accL8.Failures.Count} UI defect(s), {accL8.Warnings.Count} warn(s) across {accL8.ViewsInspected} views: {string.Join("; ", accL8.Failures.Take(8))}"
                 : (accL8.Warnings.Count > 0
                     ? $"0 fatal UI defects, {accL8.Warnings.Count} layout/click warn(s) across {accL8.ViewsInspected} views: {string.Join("; ", accL8.Warnings.Take(8))}"
-                    : $"All 3 tabs + 4 Sound categories clean ({accL8.ViewsInspected} views, {accL8.ButtonsInspected} buttons, {accL8.SelectorsInspected} selectors, 0 NaN/leaks/clipping)");
+                    : $"All 3 tabs + {auditCategories.Length} Sound categories clean ({accL8.ViewsInspected} views, {accL8.ButtonsInspected} buttons, {accL8.SelectorsInspected} selectors, 0 NaN/leaks/clipping)");
             results.Add(new SelfCheckItem {
                 Id = "ui.tabs_and_settings",
                 Layer = "L8-LiveUI",
-                Name = "3 Tabs & 4 Sound Categories Audit",
+                Name = $"3 Tabs & {auditCategories.Length} Sound Categories Audit",
                 Status = stL8,
                 ElapsedMs = swL8.ElapsedMilliseconds,
                 Details = detL8
@@ -460,13 +474,13 @@ public partial class MainActivity {
             await Task.Delay(16, ct).ConfigureAwait(false);
 
             await RunOnUiThreadWithTimeoutAsync(() => {
-                // 2. Pro mode toggle round-trip
+                // 2. Pro mode toggle round-trip (memory-only, skip SharedPreferences write)
                 bool beforePro = isSettingsProMode;
-                SetSettingsProMode(!beforePro);
+                SetSettingsProModeForAudit(!beforePro);
                 if (isSettingsProMode == beforePro) {
-                    ctrlFails.Add("SetSettingsProMode failed to toggle state");
+                    ctrlFails.Add("SetSettingsProModeForAudit failed to toggle state");
                 }
-                SetSettingsProMode(beforePro);
+                SetSettingsProModeForAudit(beforePro);
                 return true;
             }, 4000).ConfigureAwait(false);
             await Task.Delay(16, ct).ConfigureAwait(false);
@@ -601,26 +615,66 @@ public partial class MainActivity {
             isRunningUiSelfAudit = false;
             // Guaranteed restore of the user's exact screen state
             try {
-                await RunOnUiThreadWithTimeoutAsync(() => {
-                    OneUiModalDialog.DismissAllActiveDialogs();
-                    SetSettingsProMode(savedPro);
-                    if (string.IsNullOrEmpty(savedSearch)) {
-                        ClearSettingsSearch();
-                    } else if (settingsSearchInput != null) {
-                        settingsSearchInput.Text = savedSearch;
-                    }
-                    OpenSettingsCategory(savedCat);
-                    SwitchTab(savedTab);
-                    if (savedNowPlaying) {
-                        OpenNowPlayingSheet(savedNowPlayingSub);
-                    } else {
-                        CloseNowPlayingSheet();
-                    }
-                    RefreshLogSummaryLabel();
-                    return true;
-                }, 4000).ConfigureAwait(false);
+                if (!uiDestroyed) {
+                    await RunOnUiThreadWithTimeoutAsync(() => {
+                        if (!uiDestroyed) {
+                            OneUiModalDialog.DismissAllActiveDialogs();
+                        }
+                        isAdvancedExpanded = savedAdvExpanded;
+                        if (advContentContainer != null) {
+                            advContentContainer.Visibility = savedAdvExpanded ? ViewStates.Visible : ViewStates.Gone;
+                        }
+                        if (advChevron != null) {
+                            advChevron.IconType = savedAdvExpanded ? OneUiIconType.ChevronUp : OneUiIconType.ChevronDown;
+                        }
+                        isNeuralProExpanded = savedNeuralProExpanded;
+                        if (neuralProSection != null) {
+                            neuralProSection.Visibility = (savedNeuralProExpanded || savedPro) ? ViewStates.Visible : ViewStates.Gone;
+                        }
+                        if (neuralProChevron != null) {
+                            neuralProChevron.IconType = (savedNeuralProExpanded || savedPro) ? OneUiIconType.ChevronUp : OneUiIconType.ChevronDown;
+                        }
+                        ApplySettingsProMode(savedPro, persistPreference: false, refreshHub: false);
+                        suppressSettingsSearchTextChanged = true;
+                        try {
+                            settingsSearchQuery = savedSearch;
+                            if (settingsSearchInput != null && !string.Equals(settingsSearchInput.Text ?? "", savedSearch, StringComparison.Ordinal)) {
+                                settingsSearchInput.Text = savedSearch;
+                            }
+                            if (settingsSearchClearBtn != null) {
+                                settingsSearchClearBtn.Visibility = string.IsNullOrEmpty(savedSearch) ? ViewStates.Gone : ViewStates.Visible;
+                            }
+                        } finally {
+                            suppressSettingsSearchTextChanged = false;
+                        }
+                        activeSettingsCategory = savedCat;
+                        RefreshSettingsCategorySubtitles();
+                        RefreshSettingsHubVisibility();
+                        RefreshSoundHubCardsUi();
+                        Refresh3DStageProVisibility();
+                        SyncPredictiveBackRegistration();
+                        SwitchTab(savedTab);
+                        if (savedNowPlaying) {
+                            OpenNowPlayingSheet(savedNowPlayingSub);
+                        } else {
+                            CloseNowPlayingSheet();
+                        }
+                        RefreshLogSummaryLabel();
+                        return true;
+                    }, 4000).ConfigureAwait(false);
+                }
             } catch {
-                // Best effort restore
+                if (!uiDestroyed) {
+                    try {
+                        RunOnUiThread(() => {
+                            if (!uiDestroyed) {
+                                OneUiModalDialog.DismissAllActiveDialogs();
+                            }
+                        });
+                    } catch {
+                        // Best effort restore
+                    }
+                }
             }
         }
 

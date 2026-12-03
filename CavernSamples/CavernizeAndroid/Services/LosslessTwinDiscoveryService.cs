@@ -8,6 +8,7 @@ using System.Text.RegularExpressions;
 using Android.Content;
 using Android.Media;
 
+using Cavern.Channels;
 using Cavern.Format;
 using Cavern.Format.Common;
 using Cavern.Restoration;
@@ -34,6 +35,11 @@ public static partial class LosslessTwinDiscoveryService {
     const double AtmosProbeSeconds = 20.0;
     const double ExtendedAtmosProbeSeconds = 58.0;
     const int MaxDecodedTwinFrames = 48000 * 60 * 18; // Cap at ~18 min stereo (~414 MB float32 upper guard; typical song ~50 MB)
+    const float Bs775InvSqrt2 = 0.70710678f;
+    internal const string FfmpegBs775StereoPanFilter =
+        "pan=stereo|FL=FL+0.70710678*FC+0.70710678*SL+0.70710678*BL+0.70710678*TFL+0.70710678*TSL+0.70710678*TBL+0.70710678*WL+0.70710678*FLC+0.5*BC+0.5*TFC+0.5*TBC|FR=FR+0.70710678*FC+0.70710678*SR+0.70710678*BR+0.70710678*TFR+0.70710678*TSR+0.70710678*TBR+0.70710678*WR+0.70710678*FRC+0.5*BC+0.5*TFC+0.5*TBC";
+    const string FfmpegBs775MonoPanFilter =
+        "pan=mono|c0=0.5*FL+0.5*FR+0.70710678*FC+0.35355339*SL+0.35355339*SR+0.35355339*BL+0.35355339*BR+0.35355339*TFL+0.35355339*TFR+0.35355339*TSL+0.35355339*TSR+0.35355339*TBL+0.35355339*TBR+0.35355339*WL+0.35355339*WR+0.5*FLC+0.5*FRC+0.5*BC+0.5*TFC+0.5*TBC";
 
     /// <summary>
     /// Returns true when the active <see cref="CavernizeTrack"/> or file path is natively lossless and should auto-bypass LGSR.
@@ -537,6 +543,16 @@ public static partial class LosslessTwinDiscoveryService {
         0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71
     ];
 
+    static bool ReadExactWavBytes(System.IO.Stream fs, Span<byte> dst) {
+        int total = 0;
+        while (total < dst.Length) {
+            int n = fs.Read(dst.Slice(total));
+            if (n <= 0) return false;
+            total += n;
+        }
+        return true;
+    }
+
     static bool TryDecodeWavStereo(
         string path,
         CancellationToken ct,
@@ -548,9 +564,13 @@ public static partial class LosslessTwinDiscoveryService {
         sampleRate = 48000;
         try {
             using FileStream fs = new(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-            byte[] hdr = new byte[Math.Min(65536, (int)Math.Min(fs.Length, 65536))];
-            int hRead = fs.Read(hdr, 0, hdr.Length);
-            if (hRead < 44 || hdr[0] != 'R' || hdr[1] != 'I' || hdr[2] != 'F' || hdr[3] != 'F') {
+            if (fs.Length < 44) return false;
+
+            Span<byte> riffHdr = stackalloc byte[12];
+            if (!ReadExactWavBytes(fs, riffHdr)) return false;
+            bool isRiff = riffHdr[0] == 'R' && riffHdr[1] == 'I' && riffHdr[2] == 'F' && riffHdr[3] == 'F';
+            bool isRf64 = riffHdr[0] == 'R' && riffHdr[1] == 'F' && riffHdr[2] == '6' && riffHdr[3] == '4';
+            if ((!isRiff && !isRf64) || riffHdr[8] != 'W' || riffHdr[9] != 'A' || riffHdr[10] != 'V' || riffHdr[11] != 'E') {
                 return false;
             }
 
@@ -559,46 +579,74 @@ public static partial class LosslessTwinDiscoveryService {
             int bits = 16;
             bool isFloat = false;
             bool fmtValid = false;
-            int pos = 12;
             long dataOffset = -1;
             long dataLen = 0;
+            long rf64DataSize = -1;
+            Span<byte> chunkHdr = stackalloc byte[8];
+            Span<byte> fmtBuf = stackalloc byte[40];
+            Span<byte> ds64Buf = stackalloc byte[24];
+            int maxChunks = 512;
 
-            while (pos + 8 <= hRead) {
-                string id = System.Text.Encoding.ASCII.GetString(hdr, pos, 4);
-                int sz = BinaryPrimitives.ReadInt32LittleEndian(hdr.AsSpan(pos + 4, 4));
-                if (id == "fmt " && pos + 24 <= hRead) {
-                    audioFmt = BinaryPrimitives.ReadUInt16LittleEndian(hdr.AsSpan(pos + 8, 2));
-                    channels = BinaryPrimitives.ReadUInt16LittleEndian(hdr.AsSpan(pos + 10, 2));
-                    sampleRate = BinaryPrimitives.ReadInt32LittleEndian(hdr.AsSpan(pos + 12, 4));
-                    bits = BinaryPrimitives.ReadUInt16LittleEndian(hdr.AsSpan(pos + 22, 2));
-                    if (audioFmt == 1) {
-                        isFloat = false;
-                        fmtValid = true;
-                    } else if (audioFmt == 3) {
-                        isFloat = bits == 32;
-                        fmtValid = bits == 32;
-                    } else if (audioFmt == 0xFFFE && sz >= 40 && pos + 8 + 40 <= hRead) {
-                        // WAVE_FORMAT_EXTENSIBLE SubFormat GUID sits at fmt payload offset +24 (pos + 32)
-                        uint subFormatData1 = BinaryPrimitives.ReadUInt32LittleEndian(hdr.AsSpan(pos + 32, 4));
-                        bool tailMatches = hdr.AsSpan(pos + 36, 12).SequenceEqual(WaveExtensibleGuidTail);
-                        if (tailMatches && subFormatData1 == 3u && bits == 32) {
-                            isFloat = true;
-                            fmtValid = true;
-                        } else if (tailMatches && subFormatData1 == 1u) {
+            while (maxChunks-- > 0 && fs.Position + 8 <= fs.Length) {
+                ct.ThrowIfCancellationRequested();
+                if (!ReadExactWavBytes(fs, chunkHdr)) break;
+                uint szU32 = BinaryPrimitives.ReadUInt32LittleEndian(chunkHdr[4..8]);
+                long chunkDataStart = fs.Position;
+
+                bool isDs64 = chunkHdr[0] == 'd' && chunkHdr[1] == 's' && chunkHdr[2] == '6' && chunkHdr[3] == '4';
+                bool isFmt = chunkHdr[0] == 'f' && chunkHdr[1] == 'm' && chunkHdr[2] == 't' && chunkHdr[3] == ' ';
+                bool isData = chunkHdr[0] == 'd' && chunkHdr[1] == 'a' && chunkHdr[2] == 't' && chunkHdr[3] == 'a';
+
+                if (isDs64 && szU32 >= 24 && chunkDataStart + 24 <= fs.Length) {
+                    if (ReadExactWavBytes(fs, ds64Buf)) {
+                        rf64DataSize = BinaryPrimitives.ReadInt64LittleEndian(ds64Buf.Slice(8, 8));
+                    }
+                } else if (isFmt && szU32 >= 16 && chunkDataStart + 16 <= fs.Length) {
+                    int toRead = (int)Math.Min(40, Math.Min(szU32, (ulong)(fs.Length - chunkDataStart)));
+                    if (ReadExactWavBytes(fs, fmtBuf[..toRead])) {
+                        audioFmt = BinaryPrimitives.ReadUInt16LittleEndian(fmtBuf[..2]);
+                        channels = BinaryPrimitives.ReadUInt16LittleEndian(fmtBuf.Slice(2, 2));
+                        sampleRate = BinaryPrimitives.ReadInt32LittleEndian(fmtBuf.Slice(4, 4));
+                        bits = BinaryPrimitives.ReadUInt16LittleEndian(fmtBuf.Slice(14, 2));
+                        if (audioFmt == 1) {
                             isFloat = false;
                             fmtValid = true;
+                        } else if (audioFmt == 3) {
+                            isFloat = bits == 32;
+                            fmtValid = bits == 32;
+                        } else if (audioFmt == 0xFFFE && toRead >= 40) {
+                            uint subFormatData1 = BinaryPrimitives.ReadUInt32LittleEndian(fmtBuf.Slice(24, 4));
+                            bool tailMatches = fmtBuf.Slice(28, 12).SequenceEqual(WaveExtensibleGuidTail);
+                            if (tailMatches && subFormatData1 == 3u && bits == 32) {
+                                isFloat = true;
+                                fmtValid = true;
+                            } else if (tailMatches && subFormatData1 == 1u) {
+                                isFloat = false;
+                                fmtValid = true;
+                            }
                         }
                     }
-                } else if (id == "data") {
-                    dataOffset = pos + 8;
-                    dataLen = sz > 0 ? Math.Min(sz, fs.Length - dataOffset) : (fs.Length - dataOffset);
-                    break;
+                } else if (isData) {
+                    dataOffset = chunkDataStart;
+                    long avail = fs.Length - dataOffset;
+                    if (szU32 == 0xFFFFFFFF && rf64DataSize > 0) {
+                        dataLen = Math.Min(rf64DataSize, avail);
+                    } else if (szU32 > 0) {
+                        dataLen = Math.Min(szU32, avail);
+                    } else {
+                        dataLen = avail;
+                    }
+                    if (fmtValid) break;
                 }
-                if (sz < 0) break;
-                pos += 8 + sz + (sz & 1);
+
+                long chunkLen = (szU32 == 0xFFFFFFFF && isData && rf64DataSize > 0) ? rf64DataSize : szU32;
+                long paddedLen = chunkLen + (chunkLen & 1L);
+                long nextPos = chunkDataStart + paddedLen;
+                if (nextPos < chunkDataStart || nextPos > fs.Length) break;
+                fs.Position = nextPos;
             }
 
-            if (!fmtValid || dataOffset < 0 || channels <= 0 || bits < 16) {
+            if (!fmtValid || dataOffset < 0 || channels <= 0 || bits < 16 || sampleRate < 8000) {
                 return false;
             }
             int bytesPerSample = bits / 8;
@@ -609,6 +657,7 @@ public static partial class LosslessTwinDiscoveryService {
             }
 
             ct.ThrowIfCancellationRequested();
+            BuildBs775DownmixWeights(channels, out float[] wL, out float[] wR);
             fs.Seek(dataOffset, SeekOrigin.Begin);
             int targetFrames = (int)totalFrames;
             left = new float[targetFrames];
@@ -631,12 +680,9 @@ public static partial class LosslessTwinDiscoveryService {
                 int readyFrames = Math.Min(totalBytes / frameBytes, targetFrames - framesDone);
                 for (int f = 0; f < readyFrames; f++) {
                     int baseOff = f * frameBytes;
-                    float l = ReadWavSampleNormalized(chunk, baseOff, bits, isFloat);
-                    float r = channels > 1
-                        ? ReadWavSampleNormalized(chunk, baseOff + bytesPerSample, bits, isFloat)
-                        : l;
-                    left[framesDone + f] = SanitizeFloat(l);
-                    right[framesDone + f] = SanitizeFloat(r);
+                    DownmixBs775PcmStereo(chunk, baseOff, channels, bytesPerSample, bits, isFloat, wL, wR, out float l, out float r);
+                    left[framesDone + f] = l;
+                    right[framesDone + f] = r;
                 }
                 framesDone += readyFrames;
 
@@ -688,10 +734,146 @@ public static partial class LosslessTwinDiscoveryService {
         return v;
     }
 
+    static void BuildBs775DownmixWeights(int channels, out float[] weightL, out float[] weightR) =>
+        BuildBs775DownmixWeights(channels, 1f, out weightL, out weightR);
+
+    internal static void BuildBs775DownmixWeights(int channels, float monoChannelWeight, out float[] weightL, out float[] weightR) {
+        int ch = Math.Max(1, channels);
+        weightL = new float[ch];
+        weightR = new float[ch];
+        if (ch == 1) {
+            weightL[0] = monoChannelWeight;
+            weightR[0] = monoChannelWeight;
+            return;
+        }
+        if (ch == 2) {
+            weightL[0] = 1f;
+            weightR[1] = 1f;
+            return;
+        }
+        ReferenceChannel[] matrix = ChannelPrototype.GetStandardMatrix(ch);
+        for (int c = 0; c < ch; c++) {
+            ReferenceChannel rc = c < matrix.Length ? matrix[c] : ReferenceChannel.Unknown;
+            ChannelPrototype proto = ChannelPrototype.Mapping[(int)rc];
+            if (proto.LFE || proto.Muted) {
+                continue;
+            }
+            switch (rc) {
+                case ReferenceChannel.FrontLeft:
+                    weightL[c] = 1f;
+                    break;
+                case ReferenceChannel.FrontRight:
+                    weightR[c] = 1f;
+                    break;
+                case ReferenceChannel.FrontCenter:
+                    weightL[c] = Bs775InvSqrt2;
+                    weightR[c] = Bs775InvSqrt2;
+                    break;
+                case ReferenceChannel.FrontLeftCenter:
+                    weightL[c] = 0.8535534f;
+                    weightR[c] = 0.3535534f;
+                    break;
+                case ReferenceChannel.FrontRightCenter:
+                    weightL[c] = 0.3535534f;
+                    weightR[c] = 0.8535534f;
+                    break;
+                case ReferenceChannel.SideLeft:
+                case ReferenceChannel.RearLeft:
+                case ReferenceChannel.TopFrontLeft:
+                case ReferenceChannel.TopSideLeft:
+                case ReferenceChannel.TopRearLeft:
+                case ReferenceChannel.WideLeft:
+                    weightL[c] = Bs775InvSqrt2;
+                    break;
+                case ReferenceChannel.SideRight:
+                case ReferenceChannel.RearRight:
+                case ReferenceChannel.TopFrontRight:
+                case ReferenceChannel.TopSideRight:
+                case ReferenceChannel.TopRearRight:
+                case ReferenceChannel.WideRight:
+                    weightR[c] = Bs775InvSqrt2;
+                    break;
+                case ReferenceChannel.RearCenter:
+                case ReferenceChannel.TopFrontCenter:
+                case ReferenceChannel.TopRearCenter:
+                case ReferenceChannel.GodsVoice:
+                case ReferenceChannel.BottomSurround:
+                    weightL[c] = 0.5f;
+                    weightR[c] = 0.5f;
+                    break;
+                default:
+                    if ((c & 1) == 0) {
+                        weightL[c] = Bs775InvSqrt2;
+                    } else {
+                        weightR[c] = Bs775InvSqrt2;
+                    }
+                    break;
+            }
+        }
+    }
+
+    static void DownmixBs775PcmStereo(
+        byte[] buf,
+        int baseOff,
+        int channels,
+        int bytesPerSample,
+        int bits,
+        bool isFloat,
+        float[] weightL,
+        float[] weightR,
+        out float l,
+        out float r) {
+        if (channels <= 1) {
+            float m = SanitizeFloat(ReadWavSampleNormalized(buf, baseOff, bits, isFloat));
+            l = m;
+            r = m;
+            return;
+        }
+        if (channels == 2) {
+            l = SanitizeFloat(ReadWavSampleNormalized(buf, baseOff, bits, isFloat));
+            r = SanitizeFloat(ReadWavSampleNormalized(buf, baseOff + bytesPerSample, bits, isFloat));
+            return;
+        }
+        float sumL = 0f;
+        float sumR = 0f;
+        for (int c = 0; c < channels; c++) {
+            float wl = weightL[c];
+            float wr = weightR[c];
+            if (wl == 0f && wr == 0f) continue;
+            float s = SanitizeFloat(ReadWavSampleNormalized(buf, baseOff + c * bytesPerSample, bits, isFloat));
+            sumL += s * wl;
+            sumR += s * wr;
+        }
+        l = SanitizeFloat(sumL);
+        r = SanitizeFloat(sumR);
+    }
+
+    static float DownmixBs775InterleavedMono(
+        float[] interleaved,
+        int baseOff,
+        int channels,
+        float[] weightL,
+        float[] weightR) {
+        if (channels <= 1) {
+            return SanitizeFloat(interleaved[baseOff]);
+        }
+        float sumL = 0f;
+        float sumR = 0f;
+        for (int c = 0; c < channels; c++) {
+            float wl = weightL[c];
+            float wr = weightR[c];
+            if (wl == 0f && wr == 0f) continue;
+            float s = SanitizeFloat(interleaved[baseOff + c]);
+            sumL += s * wl;
+            sumR += s * wr;
+        }
+        return 0.5f * (SanitizeFloat(sumL) + SanitizeFloat(sumR));
+    }
+
     static bool IsPotentiallyDolbyDrcContainer(string path) {
         if (string.IsNullOrEmpty(path)) return false;
         string ext = IOPath.GetExtension(path).ToLowerInvariant();
-        return ext is ".ec3" or ".eac3" or ".ac3" or ".m4a" or ".mp4" or ".mkv" or ".mka" or ".ts" or ".m2ts";
+        return ext is ".ec3" or ".eac3" or ".ac3" or ".m4a" or ".mp4" or ".m4v" or ".mov" or ".mkv" or ".mka" or ".ts" or ".m2ts";
     }
 
     static bool TryDecodeFfmpegStereoFloat(
@@ -702,12 +884,16 @@ public static partial class LosslessTwinDiscoveryService {
         out float[] left,
         out float[] right) {
         // W47: Disable Dolby E-AC-3/AC-3 dynamic range compression (-drc_scale 0) when decoding Atmos/Dolby streams
-        // so vocal peaks match Cavern's uncompressed EnhancedAC3Decoder; auto-fallback cleanly if container holds non-AC3.
-        if (IsPotentiallyDolbyDrcContainer(path) &&
-            TryRunFfmpegStereoFloat(path, ffmpegPath, sampleRate, disableDolbyDrc: true, ct, out left, out right)) {
+        // and apply explicit ITU-R BS.775 stereo pan (!LFE) with clean fallbacks if container/layout differs.
+        bool tryDrc = IsPotentiallyDolbyDrcContainer(path);
+        if (tryDrc &&
+            TryRunFfmpegStereoFloat(path, ffmpegPath, sampleRate, disableDolbyDrc: true, useBs775Pan: true, ct, out left, out right)) {
             return true;
         }
-        return TryRunFfmpegStereoFloat(path, ffmpegPath, sampleRate, disableDolbyDrc: false, ct, out left, out right);
+        if (TryRunFfmpegStereoFloat(path, ffmpegPath, sampleRate, disableDolbyDrc: false, useBs775Pan: true, ct, out left, out right)) {
+            return true;
+        }
+        return TryRunFfmpegStereoFloat(path, ffmpegPath, sampleRate, disableDolbyDrc: false, useBs775Pan: false, ct, out left, out right);
     }
 
     static bool TryRunFfmpegStereoFloat(
@@ -715,6 +901,7 @@ public static partial class LosslessTwinDiscoveryService {
         string ffmpegPath,
         int sampleRate,
         bool disableDolbyDrc,
+        bool useBs775Pan,
         CancellationToken ct,
         out float[] left,
         out float[] right) {
@@ -739,6 +926,10 @@ public static partial class LosslessTwinDiscoveryService {
             psi.ArgumentList.Add("-i");
             psi.ArgumentList.Add(path);
             psi.ArgumentList.Add("-vn");
+            if (useBs775Pan) {
+                psi.ArgumentList.Add("-af");
+                psi.ArgumentList.Add(FfmpegBs775StereoPanFilter);
+            }
             psi.ArgumentList.Add("-ac");
             psi.ArgumentList.Add("2");
             psi.ArgumentList.Add("-ar");
@@ -807,9 +998,13 @@ public static partial class LosslessTwinDiscoveryService {
                             break;
                         }
                     }
+                    ct.ThrowIfCancellationRequested();
                 } catch (OperationCanceledException) {
                     try { proc.Kill(entireProcessTree: true); } catch { }
                     throw;
+                } catch when (ct.IsCancellationRequested) {
+                    try { proc.Kill(entireProcessTree: true); } catch { }
+                    ct.ThrowIfCancellationRequested();
                 } finally {
                     try { proc.WaitForExit(2000); } catch { }
                     try { stderrTask.Wait(400); } catch { }
@@ -912,6 +1107,7 @@ public static partial class LosslessTwinDiscoveryService {
                 bool inputDone = false;
                 int pcmEncoding = (int)Android.Media.Encoding.Pcm16bit;
                 int drainRetries = 0;
+                BuildBs775DownmixWeights(outChannels, out float[] wL, out float[] wR);
 
                 while (totalFrames < MaxDecodedTwinFrames) {
                     ct.ThrowIfCancellationRequested();
@@ -940,7 +1136,13 @@ public static partial class LosslessTwinDiscoveryService {
                         drainRetries = 0;
                         MediaFormat outFmt = codec.OutputFormat;
                         if (outFmt.ContainsKey(MediaFormat.KeySampleRate)) sampleRate = Math.Max(8000, outFmt.GetInteger(MediaFormat.KeySampleRate));
-                        if (outFmt.ContainsKey(MediaFormat.KeyChannelCount)) outChannels = Math.Max(1, outFmt.GetInteger(MediaFormat.KeyChannelCount));
+                        if (outFmt.ContainsKey(MediaFormat.KeyChannelCount)) {
+                            int nextChannels = Math.Max(1, outFmt.GetInteger(MediaFormat.KeyChannelCount));
+                            if (nextChannels != outChannels) {
+                                outChannels = nextChannels;
+                                BuildBs775DownmixWeights(outChannels, out wL, out wR);
+                            }
+                        }
                         if (outFmt.ContainsKey(MediaFormat.KeyPcmEncoding)) pcmEncoding = outFmt.GetInteger(MediaFormat.KeyPcmEncoding);
                     } else if (outIdx >= 0) {
                         drainRetries = 0;
@@ -961,12 +1163,9 @@ public static partial class LosslessTwinDiscoveryService {
                                     int take = Math.Min(frames, MaxDecodedTwinFrames - totalFrames);
                                     for (int s = 0; s < take; s++) {
                                         int baseOff = s * frameBytes;
-                                        float l = ReadWavSampleNormalized(chunk, baseOff, bits, isFloat);
-                                        float r = outChannels > 1
-                                            ? ReadWavSampleNormalized(chunk, baseOff + bytesPerSample, bits, isFloat)
-                                            : l;
-                                        curL[curCount] = SanitizeFloat(l);
-                                        curR[curCount] = SanitizeFloat(r);
+                                        DownmixBs775PcmStereo(chunk, baseOff, outChannels, bytesPerSample, bits, isFloat, wL, wR, out float l, out float r);
+                                        curL[curCount] = l;
+                                        curR[curCount] = r;
                                         curCount++;
                                         totalFrames++;
                                         if (curCount == blockFrames) {
@@ -1063,8 +1262,11 @@ public static partial class LosslessTwinDiscoveryService {
             : null;
         if (!string.IsNullOrEmpty(ffInputPath)) {
             bool tryDrcZero = IsPotentiallyDolbyDrcContainer(ffInputPath);
-            for (int attempt = 0; attempt < (tryDrcZero ? 2 : 1); attempt++) {
-                bool useDrcZero = tryDrcZero && attempt == 0;
+            (bool useDrcZero, bool useBs775Pan)[] attempts = tryDrcZero
+                ? [(true, true), (false, true), (false, false)]
+                : [(false, true), (false, false)];
+            for (int attempt = 0; attempt < attempts.Length; attempt++) {
+                (bool useDrcZero, bool useBs775Pan) = attempts[attempt];
                 try {
                     ct.ThrowIfCancellationRequested();
                     string durStr = seconds.ToString("0.0", CultureInfo.InvariantCulture);
@@ -1087,6 +1289,10 @@ public static partial class LosslessTwinDiscoveryService {
                     psi.ArgumentList.Add("-i");
                     psi.ArgumentList.Add(ffInputPath);
                     psi.ArgumentList.Add("-vn");
+                    if (useBs775Pan) {
+                        psi.ArgumentList.Add("-af");
+                        psi.ArgumentList.Add(FfmpegBs775MonoPanFilter);
+                    }
                     psi.ArgumentList.Add("-ac");
                     psi.ArgumentList.Add("1");
                     psi.ArgumentList.Add("-ar");
@@ -1124,9 +1330,13 @@ public static partial class LosslessTwinDiscoveryService {
                                     Buffer.BlockCopy(buf, consumed, buf, 0, carry);
                                 }
                             }
+                            ct.ThrowIfCancellationRequested();
                         } catch (OperationCanceledException) {
                             try { proc.Kill(entireProcessTree: true); } catch { }
                             throw;
+                        } catch when (ct.IsCancellationRequested) {
+                            try { proc.Kill(entireProcessTree: true); } catch { }
+                            ct.ThrowIfCancellationRequested();
                         } finally {
                             try { proc.WaitForExit(1500); } catch { }
                             try { stderrTask.Wait(400); } catch { }
@@ -1138,7 +1348,7 @@ public static partial class LosslessTwinDiscoveryService {
                 } catch (OperationCanceledException) {
                     throw;
                 } catch {
-                    // Retry without -drc_scale 0 or fall through to Android MediaCodec probe
+                    // Retry without -drc_scale 0 / -af pan or fall through to Android MediaCodec probe
                 }
             }
         }
@@ -1194,6 +1404,7 @@ public static partial class LosslessTwinDiscoveryService {
                 int pcmEncoding = (int)Android.Media.Encoding.Pcm16bit;
                 int guard = 0;
                 int drainRetries = 0;
+                BuildBs775DownmixWeights(outChannels, out float[] wL, out float[] wR);
 
                 while (monoCount < wantSamples && guard++ < 4000) {
                     ct.ThrowIfCancellationRequested();
@@ -1221,8 +1432,26 @@ public static partial class LosslessTwinDiscoveryService {
                     if (outIdx == (int)MediaCodecInfoState.OutputFormatChanged) {
                         drainRetries = 0;
                         MediaFormat outFmt = codec.OutputFormat;
-                        if (outFmt.ContainsKey(MediaFormat.KeySampleRate)) srcSr = Math.Max(8000, outFmt.GetInteger(MediaFormat.KeySampleRate));
-                        if (outFmt.ContainsKey(MediaFormat.KeyChannelCount)) outChannels = Math.Max(1, outFmt.GetInteger(MediaFormat.KeyChannelCount));
+                        if (outFmt.ContainsKey(MediaFormat.KeySampleRate)) {
+                            int nextSr = Math.Max(8000, outFmt.GetInteger(MediaFormat.KeySampleRate));
+                            if (nextSr != srcSr) {
+                                srcSr = nextSr;
+                                int updatedWant = Math.Max(SubSampleSyncEngine.GccFftSize, (int)Math.Ceiling(srcSr * seconds));
+                                if (updatedWant > mono.Length) {
+                                    Array.Resize(ref mono, updatedWant);
+                                    wantSamples = updatedWant;
+                                } else {
+                                    wantSamples = Math.Max(monoCount, updatedWant);
+                                }
+                            }
+                        }
+                        if (outFmt.ContainsKey(MediaFormat.KeyChannelCount)) {
+                            int nextChannels = Math.Max(1, outFmt.GetInteger(MediaFormat.KeyChannelCount));
+                            if (nextChannels != outChannels) {
+                                outChannels = nextChannels;
+                                BuildBs775DownmixWeights(outChannels, out wL, out wR);
+                            }
+                        }
                         if (outFmt.ContainsKey(MediaFormat.KeyPcmEncoding)) pcmEncoding = outFmt.GetInteger(MediaFormat.KeyPcmEncoding);
                     } else if (outIdx >= 0) {
                         drainRetries = 0;
@@ -1243,10 +1472,7 @@ public static partial class LosslessTwinDiscoveryService {
                                     int take = Math.Min(frames, wantSamples - monoCount);
                                     for (int f = 0; f < take; f++) {
                                         int baseOff = f * frameBytes;
-                                        float l = SanitizeFloat(ReadWavSampleNormalized(chunk, baseOff, bits, isFloat));
-                                        float r = outChannels > 1
-                                            ? SanitizeFloat(ReadWavSampleNormalized(chunk, baseOff + bytesPerSample, bits, isFloat))
-                                            : l;
+                                        DownmixBs775PcmStereo(chunk, baseOff, outChannels, bytesPerSample, bits, isFloat, wL, wR, out float l, out float r);
                                         mono[monoCount++] = 0.5f * (l + r);
                                     }
                                 }
@@ -1470,9 +1696,7 @@ public static partial class LosslessTwinDiscoveryService {
             const int blockFrames = 4096;
             float[] interleaved = new float[blockFrames * channels];
             float[] mono = new float[wantSrcFrames];
-            int lfeIdx = channels >= 6 ? 3 : -1;
-            int nonLfeCount = lfeIdx >= 0 ? (channels - 1) : channels;
-            float invCount = nonLfeCount > 0 ? (1f / nonLfeCount) : 1f;
+            BuildBs775DownmixWeights(channels, out float[] wL, out float[] wR);
 
             int written = 0;
             while (written < wantSrcFrames) {
@@ -1484,12 +1708,7 @@ public static partial class LosslessTwinDiscoveryService {
 
                 for (int f = 0; f < take; f++) {
                     int baseOff = f * channels;
-                    float sum = 0f;
-                    for (int c = 0; c < channels; c++) {
-                        if (c == lfeIdx) continue;
-                        sum += SanitizeFloat(interleaved[baseOff + c]);
-                    }
-                    mono[written + f] = sum * invCount;
+                    mono[written + f] = DownmixBs775InterleavedMono(interleaved, baseOff, channels, wL, wR);
                 }
                 written += take;
             }

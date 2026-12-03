@@ -47,8 +47,8 @@ namespace Cavern.Virtualizer {
         /// <summary>Maximum impulse tap length across all virtual speakers.</summary>
         public int TapCount { get; }
 
-        /// <summary>True when the parsed impulses exceed <see cref="MinimumPhaseHrir.MaxAnechoicTaps"/> (measured room BRIR).</summary>
-        public bool IsBrir => TapCount > MinimumPhaseHrir.MaxAnechoicTaps;
+        /// <summary>True when the parsed impulses exceed <see cref="MinimumPhaseHrir.GetMaxAnechoicTaps(int)"/> (measured room BRIR).</summary>
+        public bool IsBrir => TapCount > MinimumPhaseHrir.GetMaxAnechoicTaps(SampleRate);
 
         /// <summary>Measured virtual speaker impulse pairs with global unity-energy L2 normalization applied.</summary>
         public MeasuredHrirSpeaker[] Speakers { get; }
@@ -251,14 +251,18 @@ namespace Cavern.Virtualizer {
         }
 
         /// <summary>
-        /// Resamples an impulse response cleanly using Cavern's Catmull-Rom / cubic interpolation with energy preservation.
+        /// Resamples an impulse response with &gt;= 90 dB stopband anti-aliasing using Cavern's 64-tap Kaiser-windowed
+        /// polyphase sinc resampler (<see cref="Resample.KaiserSinc"/>) and L2 impulse energy preservation.
         /// </summary>
         public static float[] ResampleImpulse(float[] ir, int fromRate, int toRate) {
             if (ir == null || ir.Length == 0 || fromRate <= 0 || toRate <= 0 || fromRate == toRate) {
                 return ir != null ? (float[])ir.Clone() : Array.Empty<float>();
             }
             int newLen = Math.Max(16, (int)Math.Round(ir.Length * (double)toRate / fromRate));
-            float[] resampled = Resample.CatmullRom(ir, newLen);
+            float[] resampled = Resample.KaiserSinc(ir, newLen);
+            if (ReferenceEquals(resampled, ir)) {
+                resampled = (float[])ir.Clone();
+            }
             // Preserve L2 impulse energy after sample-rate conversion
             double eIn = 0.0, eOut = 0.0;
             for (int i = 0; i < ir.Length; i++) eIn += (double)ir[i] * ir[i];

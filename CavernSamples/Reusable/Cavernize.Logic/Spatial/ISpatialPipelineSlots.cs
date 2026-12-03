@@ -109,6 +109,19 @@ public interface ISpatialStageProcessor : IDisposable {
 }
 
 /// <summary>
+/// Optional capability for Slot 2 or Slot 6 stages that distinguish a transient intra-track seek reset
+/// (clearing delay lines / overlap-add tails while preserving track-level calibration anchors)
+/// from a full track-load reset (<c>Reset()</c>).
+/// </summary>
+public interface ITransientSeekResettable {
+    /// <summary>
+    /// Clears transient delay lines, metering windows, or WOLA buffers for a seek within the active track
+    /// while preserving track-level anchors (such as primed integrated loudness or micro-lag calibration).
+    /// </summary>
+    void ResetTransientForSeek();
+}
+
+/// <summary>
 /// Slot 4 contract: Supplies low-latency 3DoF/6DoF listener head pose (Manual UI, Galaxy Buds RFCOMM,
 /// Android GameRotationVector IMU, or BLE-OSC) with optional short-horizon angular latency prediction.
 /// </summary>

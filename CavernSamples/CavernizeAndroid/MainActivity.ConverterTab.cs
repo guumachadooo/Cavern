@@ -1160,10 +1160,25 @@ public partial class MainActivity {
             if (store.TruehddLicenceAccepted) {
                 return true;
             }
+            if (uiDestroyed || IsFinishing || IsDestroyed || token.IsCancellationRequested || uiTeardownCts.IsCancellationRequested) {
+                return false;
+            }
             bool accepted = false;
             using ManualResetEventSlim mre = new(false);
+            int mreDisposed = 0;
+            Android.App.Dialog shownDialog = null;
+            void SafeSignal() {
+                if (Volatile.Read(ref mreDisposed) != 0) {
+                    return;
+                }
+                try { mre.Set(); } catch (ObjectDisposedException) { }
+            }
             RunOnUiThread(() => {
-                OneUiModalDialog.Show(
+                if (uiDestroyed || IsFinishing || IsDestroyed || token.IsCancellationRequested || uiTeardownCts.IsCancellationRequested || Volatile.Read(ref mreDisposed) != 0) {
+                    SafeSignal();
+                    return;
+                }
+                Android.App.Dialog dlg = OneUiModalDialog.Show(
                     this,
                     S["TrueHDLicenceTitle"],
                     $"{desc}\n\n{text}",
@@ -1173,13 +1188,47 @@ public partial class MainActivity {
                     onPositive: () => {
                         store.TruehddLicenceAccepted = true;
                         accepted = true;
-                        mre.Set();
+                        SafeSignal();
                     },
                     negativeText: S["CancelBtn"],
-                    onNegative: () => { accepted = false; mre.Set(); },
+                    onNegative: () => {
+                        accepted = false;
+                        SafeSignal();
+                    },
                     cancelable: false);
+                if (dlg == null) {
+                    accepted = false;
+                    SafeSignal();
+                    return;
+                }
+                Volatile.Write(ref shownDialog, dlg);
+                void PostSignal() => (uiHandler ?? new Android.OS.Handler(Android.OS.Looper.MainLooper)).Post(SafeSignal);
+                dlg.DismissEvent += (_, _) => PostSignal();
+                dlg.CancelEvent += (_, _) => PostSignal();
+                if (Volatile.Read(ref mreDisposed) != 0) {
+                    try { if (dlg.IsShowing) dlg.Dismiss(); } catch { }
+                }
             });
-            mre.Wait();
+            using CancellationTokenSource linked = CancellationTokenSource.CreateLinkedTokenSource(token, uiTeardownCts.Token);
+            try {
+                if (!mre.Wait(TimeSpan.FromSeconds(120), linked.Token)) {
+                    accepted = false;
+                }
+            } catch (OperationCanceledException) {
+                accepted = false;
+            } finally {
+                Volatile.Write(ref mreDisposed, 1);
+                Android.App.Dialog dlgToDismiss = Volatile.Read(ref shownDialog);
+                if (dlgToDismiss != null) {
+                    RunOnUiThread(() => {
+                        try {
+                            if (dlgToDismiss.IsShowing) {
+                                dlgToDismiss.Dismiss();
+                            }
+                        } catch { }
+                    });
+                }
+            }
             return accepted;
         });
 

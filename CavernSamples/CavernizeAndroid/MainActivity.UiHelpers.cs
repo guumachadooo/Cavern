@@ -315,9 +315,12 @@ public partial class MainActivity {
         if (isUpdateDownloading) {
             return;
         }
-        if (!string.IsNullOrEmpty(downloadedUpdateApkPath) && File.Exists(downloadedUpdateApkPath)) {
-            InstallDownloadedApk(downloadedUpdateApkPath);
-            return;
+        if (!string.IsNullOrEmpty(downloadedUpdateApkPath)) {
+            if (File.Exists(downloadedUpdateApkPath)) {
+                InstallDownloadedApk(downloadedUpdateApkPath);
+                return;
+            }
+            downloadedUpdateApkPath = null;
         }
         if (latestUpdateInfo == null || string.IsNullOrEmpty(latestUpdateInfo.DownloadUrl)) {
             _ = CheckForUpdatesAsync(silent: false);
@@ -329,11 +332,12 @@ public partial class MainActivity {
 
         string url = latestUpdateInfo.DownloadUrl;
         long expected = latestUpdateInfo.AssetSizeBytes;
+        string remoteVer = latestUpdateInfo.RemoteVersion;
         _ = Task.Run(async () => {
             try {
                 string apkPath = await AppUpdateService.DownloadUpdateAsync(this, url, expected, (frac, msg) => {
                     RunOnUiThread(() => SetSettingsUpdateStatus(msg, frac));
-                });
+                }, remoteVer);
                 downloadedUpdateApkPath = apkPath;
                 RunOnUiThread(() => {
                     isUpdateDownloading = false;
@@ -353,6 +357,10 @@ public partial class MainActivity {
 
     void InstallDownloadedApk(string apkPath) {
         if (string.IsNullOrEmpty(apkPath) || !File.Exists(apkPath)) {
+            downloadedUpdateApkPath = null;
+            pendingInstallApkPath = null;
+            RefreshSettingsUpdateUi();
+            ShowError("Update APK file not found. Please download the update again.");
             return;
         }
         if (!AppUpdateService.CanInstallPackages(this)) {

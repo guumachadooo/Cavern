@@ -33,15 +33,19 @@ public sealed class FloatingRecorderOverlayController : IDisposable {
     readonly Func<FlightRecorderStartOptions> buildStartOptions;
     readonly Action<string, string, Action, string> confirmDestructiveAction;
     readonly Action onRecordingsChanged;
+    readonly Func<bool> ensureVoiceMicPermission;
 
     LinearLayout pillContainer;
     View statusDot;
     FrameLayout recStopBtn;
     View recStopGlyph;
     TextView timerText;
+    FrameLayout micToggleBtn;
+    TextView micToggleText;
     FrameLayout bookmarkBtn;
     TextView bookmarkBadgeText;
     View dividerView;
+    int lastVoiceVisualState = -1;
 
     bool isEnabled;
     bool isActivityResumed = true;
@@ -90,7 +94,8 @@ public sealed class FloatingRecorderOverlayController : IDisposable {
         Handler uiHandler,
         Func<FlightRecorderStartOptions> buildStartOptions,
         Action<string, string, Action, string> confirmDestructiveAction,
-        Action onRecordingsChanged) {
+        Action onRecordingsChanged,
+        Func<bool> ensureVoiceMicPermission = null) {
         this.activity = activity ?? throw new ArgumentNullException(nameof(activity));
         this.rootHost = rootHost ?? throw new ArgumentNullException(nameof(rootHost));
         this.store = store ?? throw new ArgumentNullException(nameof(store));
@@ -98,6 +103,7 @@ public sealed class FloatingRecorderOverlayController : IDisposable {
         this.buildStartOptions = buildStartOptions;
         this.confirmDestructiveAction = confirmDestructiveAction;
         this.onRecordingsChanged = onRecordingsChanged;
+        this.ensureVoiceMicPermission = ensureVoiceMicPermission;
         dragSlopPx = Math.Max(10f, OneUiTheme.Dp(activity, DragSlopDp));
 
         BuildPillView();
@@ -238,6 +244,30 @@ public sealed class FloatingRecorderOverlayController : IDisposable {
         timerText.SetTextColor(OneUiTheme.TextPrimary);
         pillContainer.AddView(timerText, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WrapContent, ViewGroup.LayoutParams.WrapContent));
 
+        // 3b. Compact 28dp phone-mic voice narration toggle / live badge
+        micToggleBtn = new FrameLayout(activity) {
+            Clickable = true,
+            Focusable = false,
+            ContentDescription = S["FlightRecVoicePillDesc"]
+        };
+        micToggleBtn.SetMinimumWidth(Dp(28));
+        micToggleBtn.SetPadding(Dp(6), 0, Dp(6), 0);
+        micToggleText = new TextView(activity) {
+            Text = S["FlightRecVoiceActiveBadge"],
+            TextSize = 10f,
+            Gravity = GravityFlags.Center
+        };
+        micToggleText.SetSingleLine(true);
+        micToggleText.SetIncludeFontPadding(false);
+        micToggleText.Typeface = OneUiTheme.GetAppleFontBold(activity);
+        micToggleBtn.AddView(micToggleText, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WrapContent, ViewGroup.LayoutParams.WrapContent) {
+            Gravity = GravityFlags.Center
+        });
+        pillContainer.AddView(micToggleBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WrapContent, Dp(28)) {
+            LeftMargin = Dp(6)
+        });
+        lastVoiceVisualState = -1;
+
         // 4. Vertical divider + Bookmark button (visible only while actively recording)
         dividerView = new View(activity) {
             Visibility = ViewStates.Gone
@@ -277,9 +307,11 @@ public sealed class FloatingRecorderOverlayController : IDisposable {
         // Unified drag-and-tap touch listener on container and child buttons so dragging works anywhere on the pill
         DragAndTapListener containerTouch = new(this, TapTarget.Container);
         DragAndTapListener recTouch = new(this, TapTarget.RecStop);
+        DragAndTapListener micTouch = new(this, TapTarget.MicToggle);
         DragAndTapListener bmTouch = new(this, TapTarget.Bookmark);
         pillContainer.SetOnTouchListener(containerTouch);
         recStopBtn.SetOnTouchListener(recTouch);
+        micToggleBtn.SetOnTouchListener(micTouch);
         bookmarkBtn.SetOnTouchListener(bmTouch);
 
         RefreshPillVisuals();
@@ -288,6 +320,7 @@ public sealed class FloatingRecorderOverlayController : IDisposable {
     enum TapTarget {
         Container,
         RecStop,
+        MicToggle,
         Bookmark
     }
 
@@ -364,6 +397,18 @@ public sealed class FloatingRecorderOverlayController : IDisposable {
         }
 
         FlightRecorderState state = DiagnosticFlightRecorderService.State;
+        if (target == TapTarget.MicToggle) {
+            if (state == FlightRecorderState.Idle) {
+                bool next = !store.FloatingRecorderIncludeVoiceNarration;
+                store.FloatingRecorderIncludeVoiceNarration = next;
+                RefreshVoiceToggleVisuals();
+                onRecordingsChanged?.Invoke();
+                if (next) {
+                    ensureVoiceMicPermission?.Invoke();
+                }
+            }
+            return;
+        }
         if (target == TapTarget.Bookmark && state == FlightRecorderState.Recording) {
             int count = DiagnosticFlightRecorderService.AddBookmark();
             if (count > 0) {
@@ -376,6 +421,7 @@ public sealed class FloatingRecorderOverlayController : IDisposable {
         if (state == FlightRecorderState.Idle) {
             FlightRecorderStartOptions opts = buildStartOptions?.Invoke() ?? new FlightRecorderStartOptions {
                 IncludeDuplexInput = store.FloatingRecorderIncludeDuplexInput,
+                IncludeVoiceNarration = store.FloatingRecorderIncludeVoiceNarration,
                 SettingsStore = store
             };
             (bool ok, _, string err) = DiagnosticFlightRecorderService.StartRecording(activity, opts);
@@ -523,6 +569,8 @@ public sealed class FloatingRecorderOverlayController : IDisposable {
             bookmarkBtn.Visibility = ViewStates.Gone;
         }
 
+        RefreshVoiceToggleVisuals();
+
         // Re-clamp once width changes (Idle <-> Recording)
         if (isEnabled && pillContainer.IsAttachedToWindow) {
             pillContainer.Post(() => {
@@ -533,6 +581,89 @@ public sealed class FloatingRecorderOverlayController : IDisposable {
                     ApplyClampedPosition(animateSnap: false);
                 }
             });
+        }
+    }
+
+    public void RefreshVoiceToggleVisuals() {
+        if (isDisposed || micToggleBtn == null || micToggleText == null) {
+            return;
+        }
+        FlightRecorderState state = DiagnosticFlightRecorderService.State;
+        bool fin = state == FlightRecorderState.Finalizing || isStopping;
+        if (fin) {
+            micToggleBtn.Visibility = ViewStates.Gone;
+            return;
+        }
+        micToggleBtn.Visibility = ViewStates.Visible;
+        micToggleText.Text = S["FlightRecVoiceActiveBadge"];
+
+        bool rec = state == FlightRecorderState.Recording;
+        bool enabledOpt = store.FloatingRecorderIncludeVoiceNarration;
+        int visualState;
+        if (rec) {
+            bool voiceLive = DiagnosticFlightRecorderService.GetLiveStatus().IsVoiceNarrationActive;
+            visualState = voiceLive ? 3 : (enabledOpt ? 4 : 5);
+        } else {
+            bool hasPerm = activity.CheckSelfPermission(Android.Manifest.Permission.RecordAudio) == Android.Content.PM.Permission.Granted;
+            visualState = enabledOpt ? (hasPerm ? 1 : 2) : 0;
+        }
+        if (visualState == lastVoiceVisualState) {
+            return;
+        }
+        lastVoiceVisualState = visualState;
+
+        switch (visualState) {
+            case 3: // Recording + live phone mic active
+                micToggleBtn.Background = OneUiTheme.CreateRoundedDrawable(
+                    activity,
+                    OneUiTheme.WithAlpha(OneUiTheme.FunctionalGreen, 62),
+                    99f,
+                    OneUiTheme.FunctionalGreen,
+                    1.1f);
+                micToggleText.SetTextColor(Color.White);
+                micToggleBtn.Alpha = 1f;
+                break;
+            case 4: // Recording + requested but mic busy / denied
+            case 2: // Idle + enabled but mic permission pending/denied
+                micToggleBtn.Background = OneUiTheme.CreateRoundedDrawable(
+                    activity,
+                    OneUiTheme.WithAlpha(OneUiTheme.FunctionalAmber, 48),
+                    99f,
+                    OneUiTheme.FunctionalAmber,
+                    1.1f);
+                micToggleText.SetTextColor(OneUiTheme.FunctionalAmber);
+                micToggleBtn.Alpha = 0.92f;
+                break;
+            case 1: // Idle + enabled + permission granted
+                micToggleBtn.Background = OneUiTheme.CreateRoundedDrawable(
+                    activity,
+                    OneUiTheme.WithAlpha(OneUiTheme.Primary, 64),
+                    99f,
+                    OneUiTheme.PrimaryHigh,
+                    1.1f);
+                micToggleText.SetTextColor(OneUiTheme.TextPrimary);
+                micToggleBtn.Alpha = 1f;
+                break;
+            case 5: // Recording + voice narration off
+                micToggleBtn.Background = OneUiTheme.CreateRoundedDrawable(
+                    activity,
+                    OneUiTheme.WithAlpha(OneUiTheme.SurfaceElevated, 140),
+                    99f,
+                    OneUiTheme.BorderSubtle,
+                    1f);
+                micToggleText.SetTextColor(OneUiTheme.TextMuted);
+                micToggleBtn.Alpha = 0.45f;
+                break;
+            default: // Idle + voice narration off
+                micToggleBtn.Background = OneUiTheme.CreateRoundedDrawable(
+                    activity,
+                    OneUiTheme.WithAlpha(OneUiTheme.SurfaceElevated, 170),
+                    99f,
+                    OneUiTheme.BorderSubtle,
+                    1f);
+                micToggleText.SetTextColor(OneUiTheme.TextMuted);
+                micToggleBtn.Alpha = 0.65f;
+                break;
         }
     }
 
@@ -565,6 +696,7 @@ public sealed class FloatingRecorderOverlayController : IDisposable {
         timerText.Text = $"{totalSec / 60:00}:{totalSec % 60:00}";
         statusDot.Alpha = pulseBright ? 1f : 0.32f;
         bookmarkBadgeText.Text = live.BookmarkCount > 0 ? $"#{live.BookmarkCount}" : "#";
+        RefreshVoiceToggleVisuals();
         uiHandler.PostDelayed(OnTimerTick, TimerTickMs);
     }
 
@@ -725,6 +857,7 @@ public sealed class FloatingRecorderOverlayController : IDisposable {
                 pillContainer.Animate()?.Cancel();
                 pillContainer.SetOnTouchListener(null);
                 recStopBtn?.SetOnTouchListener(null);
+                micToggleBtn?.SetOnTouchListener(null);
                 bookmarkBtn?.SetOnTouchListener(null);
             } catch {
                 // Best-effort cleanup on stale pill
@@ -1010,6 +1143,14 @@ public sealed class FloatingRecorderOverlayController : IDisposable {
         OneUiModalDialog.DialogDismissed -= OnOneUiDialogDismissed;
         DiagnosticFlightRecorderService.StateChanged -= OnRecorderStateChanged;
         DiagnosticFlightRecorderService.RecordingAutoStopped -= OnRecordingAutoStopped;
+        try {
+            pillContainer?.SetOnTouchListener(null);
+            recStopBtn?.SetOnTouchListener(null);
+            micToggleBtn?.SetOnTouchListener(null);
+            bookmarkBtn?.SetOnTouchListener(null);
+        } catch {
+            // Best-effort touch listener cleanup
+        }
         DetachFromCurrentHost();
     }
 }

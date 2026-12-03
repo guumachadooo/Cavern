@@ -772,6 +772,7 @@ public static partial class AudioQualityAnalyzer {
     // DEEP PCM + FFT + EFFECTIVE BIT-DEPTH + DR + CLIPPING ENGINE
     // ============================================================
     static AudioQualityReport RunDeepAnalysis(Context ctx, LibraryTrackItem item, string ffmpegPath, CancellationToken ct = default) {
+        ct.ThrowIfCancellationRequested();
         Context effectiveCtx = ctx ?? Android.App.Application.Context;
         string safeFfmpeg = ResolveSafeFfmpegPath(effectiveCtx, ffmpegPath);
         string key = BuildCacheKey(item);
@@ -792,7 +793,7 @@ public static partial class AudioQualityAnalyzer {
                 localPath = TryResolveReadablePath(effectiveCtx, uri);
             }
             if (!string.IsNullOrEmpty(localPath)) {
-                monoSamples = DecodeWavWindow(localPath, out int wavSr, out int wavBits, out inspectedRaw24Bit, out lsbZeroPadded);
+                monoSamples = DecodeWavWindow(localPath, ct, out int wavSr, out int wavBits, out inspectedRaw24Bit, out lsbZeroPadded);
                 if (monoSamples != null && wavSr > 0) decodedSr = wavSr;
                 if (wavBits > 0) report.DeclaredBitDepth = wavBits;
             }
@@ -813,7 +814,7 @@ public static partial class AudioQualityAnalyzer {
         // Standard Android hardware/software MediaExtractor + MediaCodec decode for all other formats
         if (monoSamples == null) {
             ct.ThrowIfCancellationRequested();
-            monoSamples = DecodeWithMediaCodecWindow(effectiveCtx, item, item.DurationMs, out int mcSr, out inspectedRaw24Bit, out lsbZeroPadded);
+            monoSamples = DecodeWithMediaCodecWindow(effectiveCtx, item, item.DurationMs, ct, out int mcSr, out inspectedRaw24Bit, out lsbZeroPadded);
             if (monoSamples != null && mcSr > 0) decodedSr = mcSr;
         }
 
@@ -833,12 +834,12 @@ public static partial class AudioQualityAnalyzer {
         }
 
         // 2. Dynamic Range (Crest Factor / Pseudo-DR) & Hard-Clipping Analysis
-        ComputeDynamicsAndClipping(monoSamples, decodedSr, out double drDb, out double clippedPct);
+        ComputeDynamicsAndClipping(monoSamples, decodedSr, ct, out double drDb, out double clippedPct);
         report.DynamicRangeDb = Math.Round(drDb, 1);
         report.ClippedPercent = Math.Round(clippedPct, 3);
 
         // 3. 4096-pt Hann-Windowed FFT Spectral Bandwidth & Brickwall Cutoff Analysis
-        AnalyzeSpectrum(monoSamples, decodedSr, out int cutoffHz, out bool sharpBrickwall, out double midDb, out int activeFrames);
+        AnalyzeSpectrum(monoSamples, decodedSr, ct, out int cutoffHz, out bool sharpBrickwall, out double midDb, out int activeFrames);
         report.SpectralCutoffHz = cutoffHz;
 
         // Detect Fake Lossless (lossless container with steep lossy lowpass shelf)
@@ -901,12 +902,13 @@ public static partial class AudioQualityAnalyzer {
         return report;
     }
 
-    static float[] DecodeWavWindow(string path, out int sr, out int bits, out bool inspected24, out bool lsbZero) {
+    static float[] DecodeWavWindow(string path, CancellationToken ct, out int sr, out int bits, out bool inspected24, out bool lsbZero) {
         sr = 48000;
         bits = 16;
         inspected24 = false;
         lsbZero = false;
         try {
+            ct.ThrowIfCancellationRequested();
             using FileStream fs = new(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
             if (!TryFindWavHeaderAndData(fs, out int audioFmt, out int channels, out int parsedSr, out int parsedBits, out long dataOffset, out long dataLen, stopAtFmtOnly: false)) {
                 return null;
@@ -920,6 +922,7 @@ public static partial class AudioQualityAnalyzer {
             long totalFrames = dataLen / frameBytes;
             if (totalFrames < 4096) return null;
 
+            ct.ThrowIfCancellationRequested();
             int wantFrames = (int)Math.Min(totalFrames, (long)(sr * 2.2));
             long startFrame = totalFrames > wantFrames * 2 ? (long)(totalFrames * 0.35) : 0;
             fs.Seek(dataOffset + startFrame * frameBytes, SeekOrigin.Begin);
@@ -935,6 +938,7 @@ public static partial class AudioQualityAnalyzer {
             bool check24 = bits == 24 && (audioFmt == 1 || audioFmt == 0xFFFE);
 
             for (int f = 0; f < gotFrames; f++) {
+                if ((f & 4095) == 0) ct.ThrowIfCancellationRequested();
                 float sum = 0f;
                 int baseOff = f * frameBytes;
                 for (int c = 0; c < channels; c++) {
@@ -965,6 +969,8 @@ public static partial class AudioQualityAnalyzer {
                 lsbZero = (double)zeroLsbCount / nonSilent > 0.992;
             }
             return mono;
+        } catch (OperationCanceledException) {
+            throw;
         } catch {
             return null;
         }
@@ -1023,13 +1029,21 @@ public static partial class AudioQualityAnalyzer {
             Task<string> stderrTask = proc.StandardError.ReadToEndAsync();
             using MemoryStream ms = new();
             Task copyTask = proc.StandardOutput.BaseStream.CopyToAsync(ms, ct);
-            if (!copyTask.Wait(4500)) {
-                try { proc.Kill(entireProcessTree: true); } catch { }
+            bool completed = false;
+            try {
+                completed = copyTask.Wait(4500);
+            } finally {
+                if (!completed || ct.IsCancellationRequested) {
+                    try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); } catch { }
+                }
+                try { proc.WaitForExit(1000); } catch { }
+                try { copyTask.Wait(500); } catch { }
                 try { stderrTask.Wait(300); } catch { }
+            }
+            ct.ThrowIfCancellationRequested();
+            if (!completed) {
                 return null;
             }
-            try { proc.WaitForExit(1000); } catch { }
-            try { stderrTask.Wait(300); } catch { }
 
             byte[] raw = ms.ToArray();
             if (raw.Length < 44 || raw[0] != 'R' || raw[1] != 'I' || raw[2] != 'F' || raw[3] != 'F') {
@@ -1078,18 +1092,24 @@ public static partial class AudioQualityAnalyzer {
                 lsbZero = (double)zero16Lsb / nonSilent > 0.992;
             }
             return mono;
+        } catch (OperationCanceledException) {
+            throw;
+        } catch (AggregateException aex) when (aex.InnerException is OperationCanceledException oce) {
+            throw oce;
         } catch {
+            if (ct.IsCancellationRequested) ct.ThrowIfCancellationRequested();
             return null;
         }
     }
 
-    static float[] DecodeWithMediaCodecWindow(Context ctx, LibraryTrackItem item, long durationMs, out int sampleRate, out bool inspected24, out bool lsbZero) {
+    static float[] DecodeWithMediaCodecWindow(Context ctx, LibraryTrackItem item, long durationMs, CancellationToken ct, out int sampleRate, out bool inspected24, out bool lsbZero) {
         sampleRate = 48000;
         inspected24 = false;
         lsbZero = false;
         MediaExtractor extractor = null;
         MediaCodec codec = null;
         try {
+            ct.ThrowIfCancellationRequested();
             extractor = new MediaExtractor();
             if (!TrySetExtractorSource(extractor, ctx, item)) {
                 return null;
@@ -1123,6 +1143,7 @@ public static partial class AudioQualityAnalyzer {
                 return null;
             }
 
+            ct.ThrowIfCancellationRequested();
             bool codecStarted = false;
             bool codecFaulted = false;
             try {
@@ -1141,8 +1162,10 @@ public static partial class AudioQualityAnalyzer {
                 long nonSilent = 0;
                 long zeroLsb = 0;
                 int safetyIterations = 0;
+                int drainRetries = 0;
 
                 while (mono.Count < targetSamples && safetyIterations++ < 600) {
+                    ct.ThrowIfCancellationRequested();
                     if (!inputDone) {
                         int inIdx = codec.DequeueInputBuffer(8000);
                         if (inIdx >= 0) {
@@ -1165,11 +1188,16 @@ public static partial class AudioQualityAnalyzer {
 
                     int outIdx = codec.DequeueOutputBuffer(info, 8000);
                     if (outIdx == (int)MediaCodecInfoState.OutputFormatChanged) {
+                        drainRetries = 0;
                         MediaFormat outFmt = codec.OutputFormat;
-                        if (outFmt.ContainsKey(MediaFormat.KeySampleRate)) sampleRate = Math.Max(8000, outFmt.GetInteger(MediaFormat.KeySampleRate));
+                        if (outFmt.ContainsKey(MediaFormat.KeySampleRate)) {
+                            sampleRate = Math.Max(8000, outFmt.GetInteger(MediaFormat.KeySampleRate));
+                            targetSamples = (int)Math.Min(sampleRate * 2.2, 210_000);
+                        }
                         if (outFmt.ContainsKey(MediaFormat.KeyChannelCount)) outChannels = Math.Max(1, outFmt.GetInteger(MediaFormat.KeyChannelCount));
                         if (outFmt.ContainsKey(MediaFormat.KeyPcmEncoding)) pcmEncoding = outFmt.GetInteger(MediaFormat.KeyPcmEncoding);
                     } else if (outIdx >= 0) {
+                        drainRetries = 0;
                         if (info.Size > 0) {
                             Java.Nio.ByteBuffer outBuf = codec.GetOutputBuffer(outIdx);
                             if (outBuf != null) {
@@ -1218,6 +1246,8 @@ public static partial class AudioQualityAnalyzer {
                         }
                         codec.ReleaseOutputBuffer(outIdx, false);
                         if ((info.Flags & MediaCodecBufferFlags.EndOfStream) != 0) break;
+                    } else if (inputDone && outIdx == (int)MediaCodecInfoState.TryAgainLater) {
+                        if (++drainRetries >= 40) break;
                     }
                 }
 
@@ -1226,6 +1256,8 @@ public static partial class AudioQualityAnalyzer {
                     lsbZero = (double)zeroLsb / nonSilent > 0.992;
                 }
                 return mono.Count >= 4096 ? mono.ToArray() : null;
+            } catch (OperationCanceledException) {
+                throw;
             } catch {
                 codecFaulted = true;
                 return null;
@@ -1239,6 +1271,8 @@ public static partial class AudioQualityAnalyzer {
                     codec = null;
                 }
             }
+        } catch (OperationCanceledException) {
+            throw;
         } catch {
             return null;
         } finally {
@@ -1249,7 +1283,7 @@ public static partial class AudioQualityAnalyzer {
         }
     }
 
-    static void ComputeDynamicsAndClipping(float[] samples, int sr, out double drDb, out double clippedPct) {
+    static void ComputeDynamicsAndClipping(float[] samples, int sr, CancellationToken ct, out double drDb, out double clippedPct) {
         int blockSize = Math.Max(1024, sr / 5); // 200 ms windows
         List<double> blockRms = [];
         List<double> blockPeak = [];
@@ -1257,6 +1291,7 @@ public static partial class AudioQualityAnalyzer {
         long clippedSamples = 0;
 
         for (int i = 0; i < samples.Length; i++) {
+            if ((i & 4095) == 0) ct.ThrowIfCancellationRequested();
             float a = MathF.Abs(samples[i]);
             if (a >= 0.9985f) {
                 consecutiveClip++;
@@ -1270,6 +1305,7 @@ public static partial class AudioQualityAnalyzer {
         clippedPct = samples.Length > 0 ? (double)clippedSamples / samples.Length * 100.0 : 0.0;
 
         for (int start = 0; start + blockSize <= samples.Length; start += blockSize) {
+            ct.ThrowIfCancellationRequested();
             double sumSq = 0;
             double peak = 0;
             for (int i = 0; i < blockSize; i++) {
@@ -1301,7 +1337,7 @@ public static partial class AudioQualityAnalyzer {
         drDb = topRms > 1e-6 && refPeak > topRms ? 20.0 * Math.Log10(refPeak / topRms) : 0;
     }
 
-    static void AnalyzeSpectrum(float[] samples, int sr, out int cutoffHz, out bool sharpBrickwall, out double midDb, out int activeFrames) {
+    static void AnalyzeSpectrum(float[] samples, int sr, CancellationToken ct, out int cutoffHz, out bool sharpBrickwall, out double midDb, out int activeFrames) {
         cutoffHz = sr / 2;
         sharpBrickwall = false;
         midDb = -100.0;
@@ -1322,6 +1358,7 @@ public static partial class AudioQualityAnalyzer {
         int frames = 0;
 
         for (int start = 0; start + fftSize <= samples.Length && frames < 48; start += hop) {
+            ct.ThrowIfCancellationRequested();
             double frameEnergy = 0;
             for (int n = 0; n < fftSize; n++) {
                 double v = samples[start + n] * hann[n];
@@ -1339,6 +1376,7 @@ public static partial class AudioQualityAnalyzer {
 
         activeFrames = frames;
         if (frames < 3) return;
+        ct.ThrowIfCancellationRequested();
         for (int k = 1; k < half; k++) {
             powerAvg[k] /= frames;
         }

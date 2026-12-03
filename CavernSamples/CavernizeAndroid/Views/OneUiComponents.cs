@@ -120,6 +120,7 @@ public sealed class OneUiInlineSelector : LinearLayout {
             currentValueView.Text = "-";
             expanded = false;
             optionsPanel.Visibility = ViewStates.Gone;
+            CancelOptionRowAnimators();
             optionsPanel.RemoveAllViews();
             return;
         }
@@ -147,7 +148,31 @@ public sealed class OneUiInlineSelector : LinearLayout {
         chevronView.IconType = expanded ? OneUiIconType.ChevronUp : OneUiIconType.ChevronDown;
     }
 
+    void CancelOptionRowAnimators() {
+        for (int i = 0; i < optionsPanel.ChildCount; i++) {
+            View child = optionsPanel.GetChildAt(i);
+            if (child != null) {
+                child.Animate()?.Cancel();
+                child.ScaleX = 1f;
+                child.ScaleY = 1f;
+            }
+        }
+    }
+
+    protected override void OnDetachedFromWindow() {
+        headerPill?.Animate()?.Cancel();
+        if (headerPill != null) {
+            headerPill.ScaleX = 1f;
+            headerPill.ScaleY = 1f;
+        }
+        optionsPanel?.Animate()?.Cancel();
+        chevronView?.Animate()?.Cancel();
+        CancelOptionRowAnimators();
+        base.OnDetachedFromWindow();
+    }
+
     void RebuildOptionRows() {
+        CancelOptionRowAnimators();
         optionsPanel.RemoveAllViews();
         int dp(float v) => OneUiTheme.Dp(Context, v);
 
@@ -322,6 +347,10 @@ public static class OneUiModalDialog {
         bool monospaceBody = false,
         Action onHelp = null,
         string helpContentDesc = null) {
+        Activity ownerActivity = ctx as Activity ?? (ctx as ContextWrapper)?.BaseContext as Activity;
+        if (ctx == null || (ownerActivity != null && (ownerActivity.IsFinishing || ownerActivity.IsDestroyed))) {
+            return null;
+        }
         Dialog dialog = new(ctx);
         dialog.RequestWindowFeature((int)WindowFeatures.NoTitle);
         dialog.SetCancelable(cancelable);
@@ -468,14 +497,26 @@ public static class OneUiModalDialog {
             }
         }
 
-        RegisterActiveDialog(dialog);
-        dialog.DismissEvent += (_, _) => UnregisterActiveDialog(dialog);
-        dialog.CancelEvent += (_, _) => UnregisterActiveDialog(dialog);
-        frame.ViewDetachedFromWindow += (_, _) => UnregisterActiveDialog(dialog);
+        Java.Lang.Runnable showNotifyRunnable = null;
+        int cleanedUp = 0;
+        void CleanupDialogAnimationsAndCallbacks() {
+            if (Interlocked.Exchange(ref cleanedUp, 1) != 0) {
+                return;
+            }
+            if (showNotifyRunnable != null) {
+                frame.RemoveCallbacks(showNotifyRunnable);
+            }
+            card.Animate()?.Cancel();
+            UnregisterActiveDialog(dialog);
+        }
 
-        dialog.Show();
-        frame.Post(() => {
-            if (dialog.IsShowing) {
+        RegisterActiveDialog(dialog);
+        dialog.DismissEvent += (_, _) => CleanupDialogAnimationsAndCallbacks();
+        dialog.CancelEvent += (_, _) => CleanupDialogAnimationsAndCallbacks();
+        frame.ViewDetachedFromWindow += (_, _) => CleanupDialogAnimationsAndCallbacks();
+
+        showNotifyRunnable = new Java.Lang.Runnable(() => {
+            if (Volatile.Read(ref cleanedUp) == 0 && dialog.IsShowing && (ownerActivity == null || (!ownerActivity.IsFinishing && !ownerActivity.IsDestroyed))) {
                 try {
                     DialogShown?.Invoke(dialog);
                 } catch {
@@ -483,6 +524,9 @@ public static class OneUiModalDialog {
                 }
             }
         });
+
+        dialog.Show();
+        frame.Post(showNotifyRunnable);
         card.Alpha = 0f;
         card.ScaleX = OneUiTheme.QsEditRestScale;
         card.ScaleY = OneUiTheme.QsEditRestScale;

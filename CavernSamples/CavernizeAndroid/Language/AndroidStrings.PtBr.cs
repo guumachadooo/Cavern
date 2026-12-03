@@ -1986,5 +1986,9 @@ public sealed partial class AndroidStrings {
         d["FlightRecZipFailToast"] = "Falha ao empacotar zip: {0}";
         d["FlightRecUploadStartedToast"] = "Enviando resumo da gravação para a nuvem...";
         d["FlightRecAudioNone"] = "Sem áudio";
+        d["FlightRecIncludeVoiceSwitch"] = "Também narrar bug com microfone do celular (voz compacta)";
+        d["FlightRecVoicePermDeniedToast"] = "Permissão de microfone negada — o gravador ainda capturará logs e áudio de saída sem narração de voz.";
+        d["FlightRecVoicePillDesc"] = "Alternar narração por voz no microfone do celular";
+        d["FlightRecVoiceActiveBadge"] = "VOZ";
     }
 }

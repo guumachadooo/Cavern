@@ -952,6 +952,7 @@ public static partial class LiveDiagnosticBridgeService {
         string includeFile = GetArgString(argsEl, "includeFile", "").Trim();
         bool uploadAudioBlob = GetArgBool(argsEl, "uploadAudioBlob", false);
         bool includeInputAudio = GetArgBool(argsEl, "includeInputAudio", false);
+        bool includeNarrationAudio = GetArgBool(argsEl, "includeNarrationAudio", uploadAudioBlob);
         int maxChars = GetArgInt(argsEl, "maxChars", 48_000, 200, 90_000);
 
         List<FlightRecordingManifest> all = await Task.Run(() => DiagnosticFlightRecorderService.ListRecordings(context), ct).ConfigureAwait(false);
@@ -991,7 +992,7 @@ public static partial class LiveDiagnosticBridgeService {
                 fileError = $"Requested file '{includeFile}' not found or outside confined bundle.";
             } else {
                 string ext = Path.GetExtension(safePath).ToLowerInvariant();
-                if (ext is ".wav" or ".flac" or ".zip") {
+                if (ext is ".wav" or ".flac" or ".ogg" or ".m4a" or ".opus" or ".zip") {
                     fileError = $"File '{includeFile}' is binary; pass uploadAudioBlob=true to fetch audio via Cloudflare /v1/blob/*.";
                 } else {
                     fileContent = await Task.Run(() => {
@@ -1007,6 +1008,7 @@ public static partial class LiveDiagnosticBridgeService {
 
         object audioBlobResult = null;
         object inputAudioBlobResult = null;
+        object narrationAudioBlobResult = null;
         if (uploadAudioBlob) {
             if (!string.IsNullOrEmpty(target.AudioOutputFile) &&
                 DiagnosticFlightRecorderService.TryGetBundleFilePath(target.Id, target.AudioOutputFile, out string outAudioPath, context)) {
@@ -1017,6 +1019,11 @@ public static partial class LiveDiagnosticBridgeService {
                 DiagnosticFlightRecorderService.TryGetBundleFilePath(target.Id, target.AudioInputFile, out string inAudioPath, context)) {
                 inputAudioBlobResult = await UploadBinaryFileToCloudflareBlobAsync(store, target.Id, target.AudioInputFile, inAudioPath, ct).ConfigureAwait(false);
             }
+            if (includeNarrationAudio &&
+                !string.IsNullOrEmpty(target.VoiceNarrationFile) &&
+                DiagnosticFlightRecorderService.TryGetBundleFilePath(target.Id, target.VoiceNarrationFile, out string narrationAudioPath, context)) {
+                narrationAudioBlobResult = await UploadBinaryFileToCloudflareBlobAsync(store, target.Id, target.VoiceNarrationFile, narrationAudioPath, ct).ConfigureAwait(false);
+            }
         }
 
         return (true, JsonSerializer.Serialize(new {
@@ -1026,7 +1033,8 @@ public static partial class LiveDiagnosticBridgeService {
             fileContent,
             fileError,
             audioBlob = audioBlobResult,
-            inputAudioBlob = inputAudioBlobResult
+            inputAudioBlob = inputAudioBlobResult,
+            narrationAudioBlob = narrationAudioBlobResult
         }, new JsonSerializerOptions { WriteIndented = true }));
     }
 

@@ -34,6 +34,8 @@ using Path = System.IO.Path;
 namespace CavernizeAndroid;
 
 public partial class MainActivity {
+    Switch floatingRecorderVoiceNarrationSwitch;
+
     void BuildSettingsDiagnosticsCard() {
         // Diagnostics & Shared Logs
         LinearLayout logCard = Card(S["DiagnosticsTitle"], OneUiIconType.Logs, OneUiTheme.IconSystemInfo);
@@ -142,6 +144,17 @@ public partial class MainActivity {
             S["FlightRecIncludeDuplexSwitch"],
             store.FloatingRecorderIncludeDuplexInput,
             v => store.FloatingRecorderIncludeDuplexInput = v);
+        floatingRecorderVoiceNarrationSwitch = AddSwitchRow(
+            logCard,
+            S["FlightRecIncludeVoiceSwitch"],
+            store.FloatingRecorderIncludeVoiceNarration,
+            v => {
+                store.FloatingRecorderIncludeVoiceNarration = v;
+                floatingRecorderOverlay?.RefreshVoiceToggleVisuals();
+                if (v) {
+                    RequestRecordAudioPermissionIfNeeded();
+                }
+            });
 
         LinearLayout recBtns = HRow();
         recBtns.SetPadding(0, Dp(4), 0, 0);
@@ -948,6 +961,10 @@ public partial class MainActivity {
         if (floatingRecorderDuplexSwitch != null && floatingRecorderDuplexSwitch.Checked != store.FloatingRecorderIncludeDuplexInput) {
             floatingRecorderDuplexSwitch.Checked = store.FloatingRecorderIncludeDuplexInput;
         }
+        if (floatingRecorderVoiceNarrationSwitch != null && floatingRecorderVoiceNarrationSwitch.Checked != store.FloatingRecorderIncludeVoiceNarration) {
+            floatingRecorderVoiceNarrationSwitch.Checked = store.FloatingRecorderIncludeVoiceNarration;
+        }
+        floatingRecorderOverlay?.RefreshVoiceToggleVisuals();
 
         FlightRecorderLiveStatus live = DiagnosticFlightRecorderService.GetLiveStatus();
         if (floatingRecorderStatusText != null) {

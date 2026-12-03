@@ -1725,6 +1725,510 @@
           "message": "FloatingRecorderOverlayController.cs must guard posted callbacks with IsActivityAlive and clear handler on Dispose"
         }
       ]
+    },
+    {
+      "id": "REG-W3-SPSC-PEEK-COMMIT-AND-RATESPLIT",
+      "bug_ref": "W3/Wave3-Audio",
+      "title": "Enforce SPSC Peek/CommitRead/ConsumeFadeInOnCommit, flushReqEpoch, hw/dsp sample-rate PolyphaseSincResampler split, sinkIoLock/diagLock, and PathB/mic ownership",
+      "domain": "media-native",
+      "severity": "CRITICAL",
+      "status": "frozen",
+      "immutable": true,
+      "mode": "offline",
+      "test_ref": "check_android_cs.py + run_w46_unit_tests.py:PY_T32",
+      "added_date": "2026-12-03",
+      "offline_checks": [
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Audio/AndroidAudioOutput.cs",
+          "pattern": "Peek\\(",
+          "message": "AndroidAudioOutput.cs must use lock-free SPSC Peek() before AudioTrack blocking writes"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Audio/AndroidAudioOutput.cs",
+          "pattern": "CommitRead\\(",
+          "message": "AndroidAudioOutput.cs must advance SPSC read cursor via CommitRead() after verified write"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Audio/AndroidAudioOutput.cs",
+          "pattern": "flushReqEpoch",
+          "message": "AndroidAudioOutput.cs must fence stale flushes across render/output threads with flushReqEpoch"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Audio/AndroidAudioOutput.cs",
+          "pattern": "hwSampleRate[\\s\\S]*?dspSampleRate|dspSampleRate[\\s\\S]*?hwSampleRate",
+          "message": "AndroidAudioOutput.cs must keep hwSampleRate and dspSampleRate cleanly split"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Audio/AndroidAudioOutput.cs",
+          "pattern": "PolyphaseSincResampler",
+          "message": "AndroidAudioOutput.cs must use PolyphaseSincResampler for hw/dsp rate conversion"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Audio/AndroidAudioOutput.cs",
+          "pattern": "sinkIoLock",
+          "message": "AndroidAudioOutput.cs must serialize AudioTrack/PathB I/O via sinkIoLock"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Audio/AndroidAudioOutput.cs",
+          "pattern": "diagLock",
+          "message": "AndroidAudioOutput.cs must protect telemetry/diag state via diagLock"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Audio/AndroidAudioOutput.cs",
+          "pattern": "NotifyPathBFileDescriptorState\\(ownedByPathB:\\s*false\\)",
+          "message": "AndroidAudioOutput.cs must release PathB FD ownership on teardown/error"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Audio/AndroidAudioOutput.TransportAndTelemetry.cs",
+          "pattern": "ConsumeFadeInOnCommit\\(",
+          "message": "AndroidAudioOutput.TransportAndTelemetry.cs must expose ConsumeFadeInOnCommit()"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Audio/AndroidAudioOutput.TransportAndTelemetry.cs",
+          "pattern": "fallbackMicOwnsStreamingFlag",
+          "message": "AndroidAudioOutput.TransportAndTelemetry.cs must track fallbackMicOwnsStreamingFlag"
+        }
+      ]
+    },
+    {
+      "id": "REG-W3-TRANSIENT-SEEK-AND-HRIR-KAISERSINC",
+      "bug_ref": "W3/Wave3-DSP",
+      "title": "Enforce ITransientSeekResettable seek preservation, LGSR clickless standby/reset, KaiserSinc rate-scaled HRIR taps, and VirtualizerFilter reset order",
+      "domain": "dsp-format",
+      "severity": "CRITICAL",
+      "status": "frozen",
+      "immutable": true,
+      "mode": "offline",
+      "test_ref": "run_w46_unit_tests.py:T80+T81+T82+T83",
+      "added_date": "2026-12-03",
+      "offline_checks": [
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/Reusable/Cavernize.Logic/Spatial/Adapters/Bs1770LoudnessPostProcessingStage.cs",
+          "pattern": "ITransientSeekResettable[\\s\\S]*?ResetTransientForSeek\\(",
+          "message": "Bs1770LoudnessPostProcessingStage must implement ITransientSeekResettable.ResetTransientForSeek()"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/Reusable/Cavernize.Logic/Spatial/SpatialSceneHub.cs",
+          "pattern": "TransientSeekReset\\([\\s\\S]*?FullLoadReset\\(",
+          "message": "SpatialSceneHub must distinguish TransientSeekReset() from FullLoadReset()"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "Cavern/Restoration/LgsrSpectralFusionEngine.cs",
+          "pattern": "ResetTransientForSeek\\([\\s\\S]*?ProcessStandbyDelayInPlace\\(",
+          "message": "LgsrSpectralFusionEngine must preserve ResetTransientForSeek() and clickless ProcessStandbyDelayInPlace()"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "Cavern/Virtualizer/MinimumPhaseHrir.cs",
+          "pattern": "int\\s+GetMaxAnechoicTaps\\(",
+          "message": "MinimumPhaseHrir must expose sample-rate-scaled GetMaxAnechoicTaps(int sampleRate)"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "Cavern/Virtualizer/ImpulciferHrirParser.cs",
+          "pattern": "Resample\\.KaiserSinc",
+          "message": "ImpulciferHrirParser must resample impulses via Resample.KaiserSinc"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "Cavern/Virtualizer/VirtualizerFilter.cs",
+          "pattern": "FilterSampleRate\\s*=\\s*defaultSampleRate[\\s\\S]*?GetDefaultHRIRSet\\(\\)",
+          "message": "VirtualizerFilter.Reset must restore FilterSampleRate before calling GetDefaultHRIRSet()"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "Cavern/Virtualizer/VirtualizerFilter.cs",
+          "pattern": "void\\s+ResetPipelineTails\\(",
+          "message": "VirtualizerFilter must expose ResetPipelineTails()"
+        }
+      ]
+    },
+    {
+      "id": "REG-W3-TWIN-BS775-DOWNMIX",
+      "bug_ref": "W3/Wave3-Twin",
+      "title": "Enforce LosslessTwinDiscoveryService ITU-R BS.775 downmix via ChannelPrototype.GetStandardMatrix, drc_scale, pan=, and OutputFormatChanged handling",
+      "domain": "dsp-format",
+      "severity": "HIGH",
+      "status": "frozen",
+      "immutable": true,
+      "mode": "offline",
+      "test_ref": "check_android_cs.py + run_w46_unit_tests.py:PY_T33",
+      "added_date": "2026-12-03",
+      "offline_checks": [
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Services/LosslessTwinDiscoveryService.cs",
+          "pattern": "ChannelPrototype\\.GetStandardMatrix",
+          "message": "LosslessTwinDiscoveryService must map channels using ChannelPrototype.GetStandardMatrix"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Services/LosslessTwinDiscoveryService.cs",
+          "pattern": "drc_scale",
+          "message": "LosslessTwinDiscoveryService must disable Dolby DRC via -drc_scale"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Services/LosslessTwinDiscoveryService.cs",
+          "pattern": "pan=",
+          "message": "LosslessTwinDiscoveryService must preserve BS.775 pan= downmix matrix"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Services/LosslessTwinDiscoveryService.cs",
+          "pattern": "OutputFormatChanged",
+          "message": "LosslessTwinDiscoveryService MediaCodec probe must handle OutputFormatChanged"
+        }
+      ]
+    },
+    {
+      "id": "REG-W3-ANALYZER-CANCEL-AND-CODEC-CLEANUP",
+      "bug_ref": "W3/Wave3-Analyzer",
+      "title": "Enforce CancellationToken propagation, OperationCanceledException rethrow, !codecFaulted Stop() gate, and bounded drainRetries in AudioQualityAnalyzer",
+      "domain": "runtime-infra",
+      "severity": "HIGH",
+      "status": "frozen",
+      "immutable": true,
+      "mode": "offline",
+      "test_ref": "check_android_cs.py + run_w46_unit_tests.py:PY_T33",
+      "added_date": "2026-12-03",
+      "offline_checks": [
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Services/AudioQualityAnalyzer.cs",
+          "pattern": "CancellationToken\\s+ct\\b",
+          "message": "AudioQualityAnalyzer.cs must thread CancellationToken ct"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Services/AudioQualityAnalyzer.cs",
+          "pattern": "OperationCanceledException",
+          "message": "AudioQualityAnalyzer.cs must rethrow OperationCanceledException cleanly"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Services/AudioQualityAnalyzer.Loudness.cs",
+          "pattern": "CancellationToken\\s+ct\\b[\\s\\S]*?drainRetries[\\s\\S]*?!codecFaulted[\\s\\S]*?codec\\?\\.Stop\\(\\)",
+          "message": "AudioQualityAnalyzer.Loudness.cs must thread ct, bound drainRetries, and gate codec?.Stop() on !codecFaulted"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Services/AudioQualityAnalyzer.Loudness.cs",
+          "pattern": "OperationCanceledException",
+          "message": "AudioQualityAnalyzer.Loudness.cs must rethrow OperationCanceledException cleanly"
+        }
+      ]
+    },
+    {
+      "id": "REG-W4-NEURAL-MODALS-OFFUI-SPLIT",
+      "bug_ref": "W4/Wave4-UI",
+      "title": "Preserve MainActivity.Settings.NeuralModals.cs partial split and off-UI Task.Run ONNX/CNTC directory scans",
+      "domain": "ui-oneui9",
+      "severity": "HIGH",
+      "status": "frozen",
+      "immutable": true,
+      "mode": "offline",
+      "test_ref": "check_android_cs.py + run_w46_unit_tests.py:PY_T34",
+      "added_date": "2026-12-03",
+      "offline_checks": [
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/MainActivity.Settings.NeuralModals.cs",
+          "pattern": "partial\\s+class\\s+MainActivity",
+          "message": "MainActivity.Settings.NeuralModals.cs must remain split from MainActivity.Settings.Neural.cs"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/MainActivity.Settings.Neural.cs",
+          "pattern": "Task\\.Run\\(",
+          "message": "MainActivity.Settings.Neural.cs must offload directory scans via Task.Run()"
+        }
+      ]
+    },
+    {
+      "id": "REG-W4-SELFAUDIT-MEMONLY-PRO-AND-RESTORE",
+      "bug_ref": "W4/Wave4-SelfAudit",
+      "title": "Preserve memory-only SetSettingsProModeForAudit, suppressSettingsSearchTextChanged, and isAdvancedExpanded/isNeuralProExpanded restore in SelfAudit",
+      "domain": "ui-oneui9",
+      "severity": "HIGH",
+      "status": "frozen",
+      "immutable": true,
+      "mode": "offline",
+      "test_ref": "check_android_cs.py + run_w46_unit_tests.py:PY_T34",
+      "added_date": "2026-12-03",
+      "offline_checks": [
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/MainActivity.Settings.Core.cs",
+          "pattern": "suppressSettingsSearchTextChanged",
+          "message": "MainActivity.Settings.Core.cs must guard search bar updates with suppressSettingsSearchTextChanged"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/MainActivity.Settings.Core.cs",
+          "pattern": "SetSettingsProModeForAudit",
+          "message": "MainActivity.Settings.Core.cs must expose memory-only SetSettingsProModeForAudit"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/MainActivity.SelfAudit.cs",
+          "pattern": "isAdvancedExpanded[\\s\\S]*?isNeuralProExpanded",
+          "message": "MainActivity.SelfAudit.cs must capture and restore isAdvancedExpanded and isNeuralProExpanded"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/MainActivity.SelfAudit.cs",
+          "pattern": "SetSettingsProModeForAudit[\\s\\S]*?suppressSettingsSearchTextChanged",
+          "message": "MainActivity.SelfAudit.cs must use SetSettingsProModeForAudit and suppressSettingsSearchTextChanged"
+        }
+      ]
+    },
+    {
+      "id": "REG-W4-MEDIASTORE-VERSIONED-APK-NONDELETE",
+      "bug_ref": "W4/Wave4-OTA",
+      "title": "Preserve versioned MediaStore PublishApkToDownloads non-delete mirroring, ZIP 0x50 magic validation, and deleteStaging = true export publish",
+      "domain": "runtime-infra",
+      "severity": "HIGH",
+      "status": "frozen",
+      "immutable": true,
+      "mode": "offline",
+      "test_ref": "check_android_cs.py + run_w46_unit_tests.py:PY_T35",
+      "added_date": "2026-12-03",
+      "offline_checks": [
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Services/AndroidFileHelper.cs",
+          "pattern": "bool\\s+deleteStaging\\s*=\\s*true",
+          "message": "AndroidFileHelper.cs PublishExportedAudio must retain bool deleteStaging = true"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Services/AndroidFileHelper.cs",
+          "pattern": "PublishApkToDownloads\\(",
+          "message": "AndroidFileHelper.cs must expose PublishApkToDownloads()"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Services/AppUpdateService.cs",
+          "pattern": "0x50[\\s\\S]*?PublishApkToDownloads\\(",
+          "message": "AppUpdateService.cs must verify ZIP 0x50 magic before calling PublishApkToDownloads()"
+        }
+      ]
+    },
+    {
+      "id": "REG-W4-ONEUI-DETACH-AND-BOUNDED-UISYNC",
+      "bug_ref": "W4/Wave4-Lifecycle",
+      "title": "Enforce OneUiComponents/OneUiTheme.Controls detach & bitmap cleanup, uiTeardownCts + bounded RunOnUiThreadSync, and bounded TrueHD license Wait",
+      "domain": "ui-oneui9",
+      "severity": "CRITICAL",
+      "status": "frozen",
+      "immutable": true,
+      "mode": "offline",
+      "test_ref": "check_android_cs.py + run_w46_unit_tests.py:PY_T35",
+      "added_date": "2026-12-03",
+      "offline_checks": [
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Views/OneUiComponents.cs",
+          "pattern": "OnDetachedFromWindow",
+          "message": "OneUiComponents.cs must clean up animators in OnDetachedFromWindow"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Views/OneUiComponents.cs",
+          "pattern": "IsFinishing[\\s\\S]*?IsDestroyed",
+          "message": "OneUiComponents.cs must guard dialogs with IsFinishing/IsDestroyed"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Theme/OneUiTheme.Controls.cs",
+          "pattern": "ViewDetachedFromWindow[\\s\\S]*?Dispose\\(bool\\s+disposing\\)",
+          "message": "OneUiTheme.Controls.cs must detach view listeners and release cached bitmaps in Dispose"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/MainActivity.cs",
+          "pattern": "uiTeardownCts[\\s\\S]*?void\\s+RunOnUiThreadSync\\([^)]*int\\s+timeoutMs",
+          "message": "MainActivity.cs must define uiTeardownCts and bounded RunOnUiThreadSync(Action, int timeoutMs)"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/MainActivity.ConverterTab.cs",
+          "pattern": "mre\\.Wait\\(TimeSpan\\.FromSeconds\\(",
+          "message": "MainActivity.ConverterTab.cs must bound TrueHD license Wait with TimeSpan"
+        }
+      ]
+    },
+    {
+      "id": "REG-W64-VOICE-NARRATION-COMPACT-OPUS",
+      "bug_ref": "W64.8/FlightRecorder",
+      "title": "Enforce W64.8 Flight Recorder compact Opus voice narration across settings, recorder, floating mic toggle, bridge blob upload, CLI puller, and 4-lang L10n",
+      "domain": "infra-ops",
+      "severity": "HIGH",
+      "status": "frozen",
+      "immutable": true,
+      "mode": "offline",
+      "test_ref": "check_android_cs.py + run_w46_unit_tests.py:PY_T36",
+      "added_date": "2026-12-03",
+      "offline_checks": [
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Services/AppSettingsStore.Schema.cs",
+          "pattern": "FloatingRecorderIncludeVoiceNarration",
+          "message": "AppSettingsStore.Schema.cs must declare FloatingRecorderIncludeVoiceNarration"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Services/DiagnosticFlightRecorderService.cs",
+          "pattern": "PhoneMicNarrationCapture",
+          "message": "DiagnosticFlightRecorderService.cs must implement PhoneMicNarrationCapture"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Services/DiagnosticFlightRecorderService.cs",
+          "pattern": "TryCompressVoiceNarration[\\s\\S]*?libopus",
+          "message": "DiagnosticFlightRecorderService.cs must compress voice narration via TryCompressVoiceNarration + libopus"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Views/FloatingRecorderOverlayController.cs",
+          "pattern": "micToggleBtn",
+          "message": "FloatingRecorderOverlayController.cs must render micToggleBtn"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Views/FloatingRecorderOverlayController.cs",
+          "pattern": "RefreshVoiceToggleVisuals",
+          "message": "FloatingRecorderOverlayController.cs must implement RefreshVoiceToggleVisuals"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Views/FloatingRecorderOverlayController.cs",
+          "pattern": "TapTarget\\.MicToggle",
+          "message": "FloatingRecorderOverlayController.cs must handle TapTarget.MicToggle"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Services/LiveDiagnosticBridgeService.Commands.cs",
+          "pattern": "narrationAudioBlob",
+          "message": "LiveDiagnosticBridgeService.Commands.cs must return narrationAudioBlob for RecordingGet"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": ".agents/agent/omni_agent_client.py",
+          "pattern": "narrationAudioBlob",
+          "message": "omni_agent_client.py must pull narrationAudioBlob on recording-pull"
+        }
+      ]
+    },
+    {
+      "id": "REG-QA1-AUDIOTRACK-NONBLOCKING-STOP",
+      "bug_ref": "QA1/deadlock_blocking_write_under_lock",
+      "title": "Forbid WriteMode.Blocking under sinkIoLock, recheck playback active state post-render, and Stop() AudioTrack before acquiring sinkIoLock in ReleaseTrack()",
+      "domain": "media-native",
+      "severity": "CRITICAL",
+      "status": "frozen",
+      "immutable": true,
+      "mode": "offline",
+      "test_ref": "check_android_cs.py + run_w46_unit_tests.py:PY_T37",
+      "added_date": "2026-12-03",
+      "offline_checks": [
+        {
+          "kind": "file_forbids_regex",
+          "path": "CavernSamples/CavernizeAndroid/Audio/AndroidAudioOutput.cs",
+          "pattern": "WriteMode\\.Blocking",
+          "message": "AndroidAudioOutput.cs must NEVER call AudioTrack.Write with WriteMode.Blocking under sinkIoLock"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Audio/AndroidAudioOutput.cs",
+          "pattern": "WriteMode\\.NonBlocking",
+          "message": "AndroidAudioOutput.cs must use WriteMode.NonBlocking for AudioTrack writes"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Audio/AndroidAudioOutput.cs",
+          "pattern": "RenderBlockInstrumented\\(framesToRequest,\\s*siteIndex:\\s*1\\);[\\s\\S]{0,180}IsLiveMonitoringOrCalibrating",
+          "message": "AndroidAudioOutput.AudioLoop must recheck engine.IsPlaying || engine.IsLiveMonitoringOrCalibrating after RenderBlockInstrumented"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Audio/AndroidAudioOutput.cs",
+          "pattern": "allowStoppedPrefill[\\s\\S]{0,600}track\\.PlayState\\s*!=\\s*PlayState\\.Playing",
+          "message": "WriteBlockZeroGc must skip steady-state writes when AudioTrack is not Playing"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Audio/AndroidAudioOutput.TransportAndTelemetry.cs",
+          "pattern": "Interlocked\\.Exchange\\(ref\\s+audioTrack,\\s*null\\)[\\s\\S]{0,220}toDispose\\??\\.Stop\\(\\)[\\s\\S]{0,220}lock\\s*\\(sinkIoLock\\)",
+          "message": "ReleaseTrack() must exchange audioTrack and call toDispose.Stop() before acquiring sinkIoLock"
+        }
+      ]
+    },
+    {
+      "id": "REG-QA1-RESAMPLER-NO-TAIL-DROP",
+      "bug_ref": "QA1/resampler_tail_drop",
+      "title": "Preserve sub-step-ratio input samples across ConvertDspToHardwareRate calls without subtracting safeIn when outFrames == 0",
+      "domain": "dsp-format",
+      "severity": "MEDIUM",
+      "status": "frozen",
+      "immutable": true,
+      "mode": "offline",
+      "test_ref": "check_android_cs.py + run_w46_unit_tests.py:PY_T37",
+      "added_date": "2026-12-03",
+      "offline_checks": [
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Audio/AndroidAudioOutput.cs",
+          "pattern": "outputResamplePendingIn",
+          "message": "ConvertDspToHardwareRate must preserve pending input samples via outputResamplePendingIn when outFrames == 0"
+        },
+        {
+          "kind": "file_forbids_regex",
+          "path": "CavernSamples/CavernizeAndroid/Audio/AndroidAudioOutput.cs",
+          "pattern": "outputResampleInputBalance\\s*-\\s*safeIn",
+          "message": "ConvertDspToHardwareRate must NOT drop samples by subtracting safeIn from outputResampleInputBalance"
+        }
+      ]
+    },
+    {
+      "id": "REG-QA1-VOICE-JOIN-FINALIZE-RACE",
+      "bug_ref": "QA1/join_timeout_manifest_race",
+      "title": "Synchronize PhoneMicNarrationCapture StopAndFinalize Join timeout with CaptureLoop finally under finalizeLock so orphan WAV never races manifest",
+      "domain": "runtime-infra",
+      "severity": "MEDIUM",
+      "status": "frozen",
+      "immutable": true,
+      "mode": "offline",
+      "test_ref": "check_android_cs.py + run_w46_unit_tests.py:PY_T37",
+      "added_date": "2026-12-03",
+      "offline_checks": [
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Services/DiagnosticFlightRecorderService.cs",
+          "pattern": "finalizeLock[\\s\\S]{0,300}loopFinished[\\s\\S]{0,300}captureAbandoned",
+          "message": "PhoneMicNarrationCapture must synchronize StopAndFinalize and CaptureLoop via finalizeLock/loopFinished/captureAbandoned"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Services/DiagnosticFlightRecorderService.cs",
+          "pattern": "captureAbandoned[\\s\\S]{0,200}File\\.Delete\\(tempWavPath\\)",
+          "message": "CaptureLoop finally must delete tempWavPath if StopAndFinalize timed out and abandoned capture"
+        }
+      ]
     }
   ]
 }

@@ -147,8 +147,86 @@ DSP_PARITY_LEDGER: dict[str, list[dict[str, Any]]] = {
 }
 
 
+_RE_ENUM = re.compile(r"public\s+enum\s+BridgeCommandOpcode\s*:\s*ushort\s*\{")
+_RE_ENUM_MEMBER = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(\d+)")
+_RE_CATALOG = re.compile(r"CapabilitiesCatalog\s*=\s*\[")
+_RE_CATALOG_ENTRY = re.compile(
+    r'new\(\s*BridgeCommandOpcode\.([A-Za-z0-9_]+)\s*,\s*"([^"]+)"\s*,\s*(\d+)\s*,\s*"((?:[^"\\]|\\.)*)"\s*,\s*"((?:[^"\\]|\\.)*)"\s*\)'
+)
+_RE_SWITCH_CASE = re.compile(r"\bcase\s+BridgeCommandOpcode\.([A-Za-z0-9_]+)\s*:")
+_RE_TABS = re.compile(r"CanonicalTabNames\s*=\s*\[([^\]]+)\]")
+_RE_QUOTED_STR = re.compile(r'"([^"]+)"')
+_RE_HARDCODED_TAB_ARG = re.compile(r'GetArgInt\(\s*argsEl\s*,\s*"(?:index|tab)"\s*,\s*-1\s*,\s*-1\s*,\s*4\s*\)')
+_RE_HARDCODED_TAB_TGT = re.compile(r"target\s*<\s*0\s*\|\|\s*target\s*>\s*4\b")
+
+_RE_APPID = re.compile(r"<ApplicationId>([^<]+)</ApplicationId>")
+_RE_DISPVER = re.compile(r"<ApplicationDisplayVersion>([^<]+)</ApplicationDisplayVersion>")
+_RE_MINSDK_PROJ = re.compile(r"<SupportedOSPlatformVersion>([^<]+)</SupportedOSPlatformVersion>")
+_RE_MANIFEST_PKG = re.compile(r'package="([^"]+)"')
+_RE_MANIFEST_MIN = re.compile(r'android:minSdkVersion="(\d+)"')
+_RE_MANIFEST_TGT = re.compile(r'android:targetSdkVersion="(\d+)"')
+_RE_REQ_LIBS = re.compile(r"RequiredNativeLibs\s*=\s*\[([^\]]+)\]", re.S)
+_RE_UPD_CONSTS = {
+    cname: re.compile(rf'\b{cname}\s*=\s*"([^"]+)"')
+    for cname in (
+        "RepoOwnerAndName",
+        "DisplayVersionPrefix",
+        "FallbackDisplayVersion",
+        "UserAgentProductName",
+        "UserAgentProductVersion",
+        "TargetAssetName",
+    )
+}
+
+_RE_CONST_STR = re.compile(r'\bconst\s+string\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*"([^"]*)"')
+_RE_GET_KEYS = re.compile(r'prefs\.Get(?:Boolean|Int|Long|Float|String)\(\s*"([^"]+)"')
+_RE_READ_SS = re.compile(r'ReadStringSetPref\(\s*"([^"]+)"')
+_RE_CONTAINS = re.compile(r'prefs\.Contains\(\s*"([^"]+)"')
+_RE_PUT_KEYS = re.compile(r'\.Put(?:Boolean|Int|Long|Float|String)\(\s*"([^"]+)"')
+_RE_PROP = re.compile(r"(?m)^    public\s+([A-Za-z0-9_<>\[\]\.\?]+)\s+([A-Za-z0-9_]+)\s*(\{|=>)")
+_RE_SET_KW = re.compile(r"\bset\b")
+_RE_NOOP_SET = re.compile(r"\bset\s*\{\s*\}")
+_RE_PREF_GET_CALL = re.compile(r"prefs\.Get(?:Boolean|Int|Long|Float|String)\s*\(")
+_RE_CONST_GETTER = re.compile(r"get\s*=>\s*([^;]+);")
+
+_RE_NM_HEAVY = re.compile(r"public\s+static\s+bool\s+IsMemoryHeavyModel\([^)]*\)\s*(?:=>[^;]+;|\{[^}]*\})", re.S)
+_RE_ORT_HEAVY = re.compile(r"internal\s+static\s+bool\s+IsMemoryHeavyModel\([^)]*\)\s*(?:=>[^;]+;|\{[^}]*\})", re.S)
+
+
+def _read_bytes_fast(path: Path | str) -> bytes:
+    """Read file bytes via direct os.open/os.read/os.close to minimize PRoot syscall overhead."""
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        chunks: list[bytes] = []
+        while True:
+            chunk = os.read(fd, 1048576)
+            if not chunk:
+                break
+            chunks.append(chunk)
+        if not chunks:
+            return b""
+        return chunks[0] if len(chunks) == 1 else b"".join(chunks)
+    finally:
+        os.close(fd)
+
+
+def _get_bytes(path: Path, cache: dict[Path, bytes] | None = None) -> bytes:
+    if cache is not None:
+        data = cache.get(path)
+        if data is not None:
+            return data
+        data = _read_bytes_fast(path)
+        cache[path] = data
+        return data
+    return _read_bytes_fast(path)
+
+
+def _get_text(path: Path, cache: dict[Path, bytes] | None = None) -> str:
+    return _get_bytes(path, cache).decode("utf-8")
+
+
 def _read_text(path: Path) -> str:
-    return path.read_text(encoding="utf-8")
+    return _read_bytes_fast(path).decode("utf-8")
 
 
 def _extract_balanced(src: str, start_idx: int, open_ch: str, close_ch: str) -> tuple[str, int]:
@@ -246,29 +324,34 @@ def _escape_csharp_string(val: str) -> str:
     return val.replace("\\", "\\\\").replace('"', '\\"').replace("\r", "").replace("\n", "\\n")
 
 
-def _load_federation_packaging() -> tuple[str, dict[str, Any]]:
-    fed = json.loads(_read_text(FEDERATION_PATH))
+def _load_federation_packaging(
+    cache: dict[Path, bytes] | None = None,
+) -> tuple[str, dict[str, Any], dict[str, Any]]:
+    fed = json.loads(_get_text(FEDERATION_PATH, cache))
     cavern = fed["repos"]["cavern"]
-    return str(cavern["ownerRepo"]), dict(cavern["packaging"])
+    return str(cavern["ownerRepo"]), dict(cavern["packaging"]), fed
 
 
 # ==================== 1. BRIDGE CMD UNIFICATION ====================
 
 
-def check_bridge_cmd(packaging: dict[str, Any]) -> tuple[list[str], dict[str, Any]]:
+def check_bridge_cmd(
+    packaging: dict[str, Any],
+    cache: dict[Path, bytes] | None = None,
+) -> tuple[list[str], dict[str, Any]]:
     errors: list[str] = []
-    svc_src = _read_text(BRIDGE_SVC_PATH)
-    cmd_src = _read_text(BRIDGE_CMD_PATH)
-    main_src = _read_text(MAIN_BRIDGE_PATH)
+    svc_src = _get_text(BRIDGE_SVC_PATH, cache)
+    cmd_src = _get_text(BRIDGE_CMD_PATH, cache)
+    main_src = _get_text(MAIN_BRIDGE_PATH, cache)
 
     # Parse enum BridgeCommandOpcode
-    m_enum = re.search(r"public\s+enum\s+BridgeCommandOpcode\s*:\s*ushort\s*\{", svc_src)
+    m_enum = _RE_ENUM.search(svc_src)
     if not m_enum:
         return ["bridge_cmd: missing `public enum BridgeCommandOpcode : ushort` in LiveDiagnosticBridgeService.cs"], {}
     enum_body, _ = _extract_balanced(svc_src, m_enum.end(), "{", "}")
     opcodes: dict[str, int] = {}
     seen_nums: set[int] = set()
-    for em in re.finditer(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(\d+)", enum_body):
+    for em in _RE_ENUM_MEMBER.finditer(enum_body):
         ename, num = em.group(1), int(em.group(2))
         if ename in opcodes:
             errors.append(f"bridge_cmd: duplicate enum member '{ename}'")
@@ -278,17 +361,14 @@ def check_bridge_cmd(packaging: dict[str, Any]) -> tuple[list[str], dict[str, An
         seen_nums.add(num)
 
     # Parse CapabilitiesCatalog
-    m_cat = re.search(r"CapabilitiesCatalog\s*=\s*\[", svc_src)
+    m_cat = _RE_CATALOG.search(svc_src)
     if not m_cat:
         return ["bridge_cmd: missing `CapabilitiesCatalog` in LiveDiagnosticBridgeService.cs"], {}
     cat_body, _ = _extract_balanced(svc_src, m_cat.end(), "[", "]")
     catalog: list[tuple[str, int, str, int, str]] = []
     cat_enum_names: set[str] = set()
     cat_cmd_names: set[str] = set()
-    entry_re = re.compile(
-        r'new\(\s*BridgeCommandOpcode\.([A-Za-z0-9_]+)\s*,\s*"([^"]+)"\s*,\s*(\d+)\s*,\s*"((?:[^"\\]|\\.)*)"\s*,\s*"((?:[^"\\]|\\.)*)"\s*\)'
-    )
-    for cm in entry_re.finditer(cat_body):
+    for cm in _RE_CATALOG_ENTRY.finditer(cat_body):
         enum_name, cmd_name, tier_s, _summary, args_schema = (
             cm.group(1),
             cm.group(2),
@@ -311,7 +391,7 @@ def check_bridge_cmd(packaging: dict[str, Any]) -> tuple[list[str], dict[str, An
     # Parse switch (desc.Opcode) cases in LiveDiagnosticBridgeService.Commands.cs
     if "switch (desc.Opcode)" not in cmd_src:
         errors.append("bridge_cmd: ExecuteSingleCommandAsync must dispatch via `switch (desc.Opcode)`")
-    switch_cases = set(re.findall(r"\bcase\s+BridgeCommandOpcode\.([A-Za-z0-9_]+)\s*:", cmd_src))
+    switch_cases = set(_RE_SWITCH_CASE.findall(cmd_src))
 
     enum_set = set(opcodes.keys())
     if enum_set != cat_enum_names:
@@ -342,17 +422,17 @@ def check_bridge_cmd(packaging: dict[str, Any]) -> tuple[list[str], dict[str, An
     # Canonical tabNames parity (kills hardcoded `4`)
     expected_tabs = list(packaging.get("tabNames", []))
     max_tab = len(expected_tabs) - 1
-    m_tabs = re.search(r"CanonicalTabNames\s*=\s*\[([^\]]+)\]", svc_src)
+    m_tabs = _RE_TABS.search(svc_src)
     if not m_tabs:
         errors.append("bridge_cmd: missing CanonicalTabNames in LiveDiagnosticBridgeService.cs")
     else:
-        actual_tabs = re.findall(r'"([^"]+)"', m_tabs.group(1))
+        actual_tabs = _RE_QUOTED_STR.findall(m_tabs.group(1))
         if actual_tabs != expected_tabs:
             errors.append(f"bridge_cmd: CanonicalTabNames {actual_tabs} != federation.json {expected_tabs}")
 
-    if re.search(r'GetArgInt\(\s*argsEl\s*,\s*"(?:index|tab)"\s*,\s*-1\s*,\s*-1\s*,\s*4\s*\)', cmd_src):
+    if _RE_HARDCODED_TAB_ARG.search(cmd_src):
         errors.append("bridge_cmd: hardcoded tab upper bound `4` still present in LiveDiagnosticBridgeService.Commands.cs (use MaxTabIndex)")
-    if re.search(r"target\s*<\s*0\s*\|\|\s*target\s*>\s*4\b", main_src):
+    if _RE_HARDCODED_TAB_TGT.search(main_src):
         errors.append("bridge_cmd: hardcoded tab upper bound `4` still present in MainActivity.LiveBridge.cs (use MaxTabIndex)")
 
     # Verify tab_switch & open_file arg schema ranges match max_tab
@@ -379,7 +459,12 @@ def check_bridge_cmd(packaging: dict[str, Any]) -> tuple[list[str], dict[str, An
 # ==================== 2. PACKAGING UNIFICATION ====================
 
 
-def check_packaging(owner_repo: str, packaging: dict[str, Any]) -> tuple[list[str], dict[str, Any]]:
+def check_packaging(
+    owner_repo: str,
+    packaging: dict[str, Any],
+    cache: dict[Path, bytes] | None = None,
+    fed_data: dict[str, Any] | None = None,
+) -> tuple[list[str], dict[str, Any]]:
     errors: list[str] = []
     app_id = str(packaging["applicationId"])
     ver_prefix = str(packaging["displayVersionPrefix"])
@@ -391,10 +476,10 @@ def check_packaging(owner_repo: str, packaging: dict[str, Any]) -> tuple[list[st
     req_libs = sorted(str(x) for x in packaging["requiredNativeLibs"])
 
     # 1. CavernizeAndroid.csproj
-    csproj = _read_text(CSPROJ_PATH)
-    m_appid = re.search(r"<ApplicationId>([^<]+)</ApplicationId>", csproj)
-    m_disp = re.search(r"<ApplicationDisplayVersion>([^<]+)</ApplicationDisplayVersion>", csproj)
-    m_minsdk = re.search(r"<SupportedOSPlatformVersion>([^<]+)</SupportedOSPlatformVersion>", csproj)
+    csproj = _get_text(CSPROJ_PATH, cache)
+    m_appid = _RE_APPID.search(csproj)
+    m_disp = _RE_DISPVER.search(csproj)
+    m_minsdk = _RE_MINSDK_PROJ.search(csproj)
     if not m_appid or m_appid.group(1).strip() != app_id:
         errors.append(f"packaging: csproj ApplicationId '{m_appid.group(1) if m_appid else None}' != '{app_id}'")
     if not m_disp or not m_disp.group(1).strip().startswith(f"{ver_prefix}."):
@@ -403,10 +488,10 @@ def check_packaging(owner_repo: str, packaging: dict[str, Any]) -> tuple[list[st
         errors.append(f"packaging: csproj SupportedOSPlatformVersion '{m_minsdk.group(1) if m_minsdk else None}' != '{min_sdk}.0'")
 
     # 2. AndroidManifest.xml
-    manifest = _read_text(MANIFEST_PATH)
-    m_pkg = re.search(r'package="([^"]+)"', manifest)
-    m_m_min = re.search(r'android:minSdkVersion="(\d+)"', manifest)
-    m_m_tgt = re.search(r'android:targetSdkVersion="(\d+)"', manifest)
+    manifest = _get_text(MANIFEST_PATH, cache)
+    m_pkg = _RE_MANIFEST_PKG.search(manifest)
+    m_m_min = _RE_MANIFEST_MIN.search(manifest)
+    m_m_tgt = _RE_MANIFEST_TGT.search(manifest)
     if not m_pkg or m_pkg.group(1) != app_id:
         errors.append(f"packaging: AndroidManifest package '{m_pkg.group(1) if m_pkg else None}' != '{app_id}'")
     if not m_m_min or int(m_m_min.group(1)) != min_sdk:
@@ -415,7 +500,7 @@ def check_packaging(owner_repo: str, packaging: dict[str, Any]) -> tuple[list[st
         errors.append(f"packaging: AndroidManifest targetSdkVersion != {target_sdk}")
 
     # 3. BuildAndroid.yml
-    yml = _read_text(BUILD_YML_PATH)
+    yml = _get_text(BUILD_YML_PATH, cache)
     if f"{ver_prefix}.${{{{ github.run_number }}}}" not in yml:
         errors.append(f"packaging: BuildAndroid.yml missing version prefix '{ver_prefix}.${{{{ github.run_number }}}}'")
     if owner_repo not in yml:
@@ -425,7 +510,7 @@ def check_packaging(owner_repo: str, packaging: dict[str, Any]) -> tuple[list[st
             errors.append(f"packaging: BuildAndroid.yml missing required native lib '{lib}'")
 
     # 4. AppUpdateService.cs
-    upd = _read_text(UPDATE_SVC_PATH)
+    upd = _get_text(UPDATE_SVC_PATH, cache)
     const_checks = {
         "RepoOwnerAndName": owner_repo,
         "DisplayVersionPrefix": ver_prefix,
@@ -435,24 +520,25 @@ def check_packaging(owner_repo: str, packaging: dict[str, Any]) -> tuple[list[st
         "TargetAssetName": apk_name,
     }
     for cname, expected_val in const_checks.items():
-        mc = re.search(rf'\b{cname}\s*=\s*"([^"]+)"', upd)
+        mc = _RE_UPD_CONSTS[cname].search(upd)
         if not mc or mc.group(1) != expected_val:
             errors.append(f"packaging: AppUpdateService.{cname} '{mc.group(1) if mc else None}' != '{expected_val}'")
-    m_libs = re.search(r"RequiredNativeLibs\s*=\s*\[([^\]]+)\]", upd, re.S)
+    m_libs = _RE_REQ_LIBS.search(upd)
     if not m_libs:
         errors.append("packaging: AppUpdateService.RequiredNativeLibs missing")
     else:
-        actual_libs = sorted(re.findall(r'"([^"]+)"', m_libs.group(1)))
+        actual_libs = sorted(_RE_QUOTED_STR.findall(m_libs.group(1)))
         if actual_libs != req_libs:
             errors.append(f"packaging: AppUpdateService.RequiredNativeLibs {actual_libs} != {req_libs}")
 
     # 5. LiveDiagnosticBridgeService.Commands.cs reuses AppUpdateService.RequiredNativeLibs
-    cmd_src = _read_text(BRIDGE_CMD_PATH)
+    cmd_src = _get_text(BRIDGE_CMD_PATH, cache)
     if "AppUpdateService.RequiredNativeLibs" not in cmd_src:
         errors.append("packaging: LiveDiagnosticBridgeService.Commands.cs must reuse AppUpdateService.RequiredNativeLibs")
 
     # 6. Shared One UI 9 Design Kit partial-file parity with OmniAgent mirror in federation.json
-    fed_data = json.loads(_read_text(FEDERATION_PATH))
+    if fed_data is None:
+        fed_data = json.loads(_get_text(FEDERATION_PATH, cache))
     kit_mirror = next(
         (m for m in fed_data.get("mirrors", []) if m.get("name") == "cavern-oneui9-design-kit"),
         None,
@@ -461,11 +547,22 @@ def check_packaging(owner_repo: str, packaging: dict[str, Any]) -> tuple[list[st
         errors.append("packaging: federation.json missing 'cavern-oneui9-design-kit' mirror")
     else:
         mapped_srcs = {str(m.get("src", "")) for m in kit_mirror.get("mappings", [])}
-        expected_kit_files = sorted(
-            p.relative_to(REPO_ROOT).as_posix()
-            for pat in ("Theme/OneUiTheme*.cs", "Views/OneUiIconView*.cs", "Views/OneUiComponents*.cs")
-            for p in ANDROID_ROOT.glob(pat)
-        )
+        expected_kit_files: list[str] = []
+        theme_dir = ANDROID_ROOT / "Theme"
+        if theme_dir.is_dir():
+            with os.scandir(theme_dir) as it:
+                for entry in it:
+                    if entry.name.startswith("OneUiTheme") and entry.name.endswith(".cs"):
+                        expected_kit_files.append(f"CavernSamples/CavernizeAndroid/Theme/{entry.name}")
+        views_dir = ANDROID_ROOT / "Views"
+        if views_dir.is_dir():
+            with os.scandir(views_dir) as it:
+                for entry in it:
+                    if (
+                        entry.name.startswith("OneUiIconView") or entry.name.startswith("OneUiComponents")
+                    ) and entry.name.endswith(".cs"):
+                        expected_kit_files.append(f"CavernSamples/CavernizeAndroid/Views/{entry.name}")
+        expected_kit_files.sort()
         for rel_src in expected_kit_files:
             if rel_src not in mapped_srcs:
                 errors.append(
@@ -516,8 +613,8 @@ def _cs_type_to_kind(cs_type: str, is_writable: bool) -> str:
     }.get(cs_type, "ReadOnly")
 
 
-def parse_app_settings_store() -> tuple[list[SettingProp], list[str]]:
-    src = _read_text(SETTINGS_STORE_PATH)
+def parse_app_settings_store(cache: dict[Path, bytes] | None = None) -> tuple[list[SettingProp], list[str]]:
+    src = _get_text(SETTINGS_STORE_PATH, cache)
     errors: list[str] = []
 
     if "public sealed partial class AppSettingsStore" not in src:
@@ -525,21 +622,20 @@ def parse_app_settings_store() -> tuple[list[SettingProp], list[str]]:
 
     # Resolve private string constants like MvsepPendingJobsPrefKey = "mvsepPendingJobsV1"
     const_map: dict[str, str] = {}
-    for cm in re.finditer(r'\bconst\s+string\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*"([^"]*)"', src):
+    for cm in _RE_CONST_STR.finditer(src):
         const_map[cm.group(1)] = cm.group(2)
 
     # Check put-only pref key drift (accounting for ReadStringSetPref & prefs.Contains)
-    get_keys = set(re.findall(r'prefs\.Get(?:Boolean|Int|Long|Float|String)\(\s*"([^"]+)"', src))
-    get_keys.update(re.findall(r'ReadStringSetPref\(\s*"([^"]+)"', src))
-    get_keys.update(re.findall(r'prefs\.Contains\(\s*"([^"]+)"', src))
-    put_keys = set(re.findall(r'\.Put(?:Boolean|Int|Long|Float|String)\(\s*"([^"]+)"', src))
+    get_keys = set(_RE_GET_KEYS.findall(src))
+    get_keys.update(_RE_READ_SS.findall(src))
+    get_keys.update(_RE_CONTAINS.findall(src))
+    put_keys = set(_RE_PUT_KEYS.findall(src))
     put_only = sorted(put_keys - get_keys)
     if put_only:
         errors.append(f"settings_schema: put-only drifted pref keys in AppSettingsStore.cs: {put_only}")
 
     props: list[SettingProp] = []
-    prop_re = re.compile(r"(?m)^    public\s+([A-Za-z0-9_<>\[\]\.\?]+)\s+([A-Za-z0-9_]+)\s*(\{|=>)")
-    for m in prop_re.finditer(src):
+    for m in _RE_PROP.finditer(src):
         cs_type, prop_name, opener = m.group(1), m.group(2), m.group(3)
         is_secret = _is_secret_name(prop_name)
         if opener == "=>":
@@ -558,8 +654,8 @@ def parse_app_settings_store() -> tuple[list[SettingProp], list[str]]:
             continue
 
         body, _ = _extract_balanced(src, m.end(), "{", "}")
-        has_set = bool(re.search(r"\bset\b", body))
-        is_noop_set = bool(re.search(r"\bset\s*\{\s*\}", body))
+        has_set = "set" in body and bool(_RE_SET_KW.search(body))
+        is_noop_set = has_set and bool(_RE_NOOP_SET.search(body))
         writable = has_set and not is_noop_set
 
         pref_key = ""
@@ -567,7 +663,7 @@ def parse_app_settings_store() -> tuple[list[SettingProp], list[str]]:
         default_display = ""
 
         # Case A: prefs.Get*(key, default)
-        m_get = re.search(r"prefs\.Get(?:Boolean|Int|Long|Float|String)\s*\(", body)
+        m_get = _RE_PREF_GET_CALL.search(body) if "prefs.Get" in body else None
         if m_get:
             args_raw, _ = _extract_balanced(body, m_get.end(), "(", ")")
             parts = _split_top_level_args(args_raw)
@@ -583,14 +679,14 @@ def parse_app_settings_store() -> tuple[list[SettingProp], list[str]]:
                 default_display = default_expr
         else:
             # Case B: ReadStringSetPref("key", ...)
-            m_ss = re.search(r'ReadStringSetPref\(\s*"([^"]+)"', body)
+            m_ss = _RE_READ_SS.search(body) if "ReadStringSetPref" in body else None
             if m_ss:
                 pref_key = m_ss.group(1)
                 default_expr = "new HashSet<string>(StringComparer.OrdinalIgnoreCase)"
                 default_display = "[]"
             else:
                 # Case C: constant getter (e.g., get => true; set { })
-                m_const = re.search(r"get\s*=>\s*([^;]+);", body)
+                m_const = _RE_CONST_GETTER.search(body) if "get" in body else None
                 if m_const:
                     default_expr = m_const.group(1).strip()
                     default_display = default_expr
@@ -737,9 +833,12 @@ def render_settings_schema_cs(props: list[SettingProp]) -> tuple[str, str]:
     return "\n".join(lines), schema_hash
 
 
-def check_or_sync_settings_schema(sync: bool) -> tuple[list[str], dict[str, Any]]:
-    props, errors = parse_app_settings_store()
-    cmd_src = _read_text(BRIDGE_CMD_PATH)
+def check_or_sync_settings_schema(
+    sync: bool,
+    cache: dict[Path, bytes] | None = None,
+) -> tuple[list[str], dict[str, Any]]:
+    props, errors = parse_app_settings_store(cache)
+    cmd_src = _get_text(BRIDGE_CMD_PATH, cache)
     if "Activator.CreateInstance" in cmd_src:
         errors.append("settings_schema: LiveDiagnosticBridgeService.Commands.cs still uses Activator.CreateInstance")
     if "store.TryResetSetting(" not in cmd_src:
@@ -748,15 +847,18 @@ def check_or_sync_settings_schema(sync: bool) -> tuple[list[str], dict[str, Any]
     generated_cs, schema_hash = render_settings_schema_cs(props)
     synced = False
     if sync:
-        current = _read_text(SETTINGS_SCHEMA_PATH) if SETTINGS_SCHEMA_PATH.is_file() else None
+        current = _get_text(SETTINGS_SCHEMA_PATH, cache) if SETTINGS_SCHEMA_PATH.is_file() else None
         if current != generated_cs:
-            SETTINGS_SCHEMA_PATH.write_bytes(generated_cs.encode("utf-8"))
+            encoded = generated_cs.encode("utf-8")
+            SETTINGS_SCHEMA_PATH.write_bytes(encoded)
+            if cache is not None:
+                cache[SETTINGS_SCHEMA_PATH] = encoded
             synced = True
     else:
         if not SETTINGS_SCHEMA_PATH.is_file():
             errors.append("settings_schema: AppSettingsStore.Schema.cs missing (run `co_evolve.py --sync`)")
         else:
-            current = _read_text(SETTINGS_SCHEMA_PATH)
+            current = _get_text(SETTINGS_SCHEMA_PATH, cache)
             if current != generated_cs:
                 errors.append("settings_schema: AppSettingsStore.Schema.cs drifted from AppSettingsStore.cs (run `co_evolve.py --sync`)")
 
@@ -774,12 +876,24 @@ def check_or_sync_settings_schema(sync: bool) -> tuple[list[str], dict[str, Any]
 # ==================== 4. RPE <-> SBE DSP PARITY & MEMORY GOVERNOR ====================
 
 
-def check_rpe_sbe_and_memory_governor() -> tuple[list[str], dict[str, Any]]:
+def check_rpe_sbe_and_memory_governor(cache: dict[Path, bytes] | None = None) -> tuple[list[str], dict[str, Any]]:
     errors: list[str] = []
 
-    rpe_files = sorted(RPE_DIR.glob("RealtimePlayerEngine*.cs"))
-    rpe_src = "\n".join(_read_text(p) for p in rpe_files)
-    sbe_src = "\n".join(_read_text(f) for f in sorted(RPE_DIR.glob("StudioBatchExporter*.cs")))
+    rpe_paths: list[Path] = []
+    sbe_paths: list[Path] = []
+    with os.scandir(RPE_DIR) as it:
+        for entry in it:
+            name = entry.name
+            if not name.endswith(".cs"):
+                continue
+            if name.startswith("RealtimePlayerEngine"):
+                rpe_paths.append(Path(entry.path))
+            elif name.startswith("StudioBatchExporter"):
+                sbe_paths.append(Path(entry.path))
+    rpe_paths.sort()
+    sbe_paths.sort()
+    rpe_src = "\n".join(_get_text(p, cache) for p in rpe_paths)
+    sbe_src = "\n".join(_get_text(p, cache) for p in sbe_paths)
 
     for stage in DSP_PARITY_LEDGER["shared_stages"]:
         sid = stage["id"]
@@ -803,8 +917,8 @@ def check_rpe_sbe_and_memory_governor() -> tuple[list[str], dict[str, Any]]:
                 errors.append(f"rpe_sbe_dsp_parity: Export-only exception '{sid}' missing SBE token '{tok}'")
 
     # MemoryBudgetGovernor invariants (W56.4.2)
-    nm_src = _read_text(NEURAL_MODELS_PATH)
-    ort_src = _read_text(ONNX_BRIDGE_PATH)
+    nm_src = _get_text(NEURAL_MODELS_PATH, cache)
+    ort_src = _get_text(ONNX_BRIDGE_PATH, cache)
     if "class MemoryBudgetGovernor" not in nm_src or "struct DeviceMemorySnapshot" not in nm_src:
         errors.append("memory_governor: MemoryBudgetGovernor / DeviceMemorySnapshot missing in NeuralAudioModels.cs")
     if "HardSingleProcessPssCeilingBytes = 2600L * 1024L * 1024L" not in nm_src:
@@ -813,21 +927,34 @@ def check_rpe_sbe_and_memory_governor() -> tuple[list[str], dict[str, Any]]:
         errors.append("memory_governor: HysteresisBandBytes must remain 150 MB in NeuralAudioModels.cs")
 
     # Verify zero filename heuristics inside IsMemoryHeavyModel methods
-    m_nm_heavy = re.search(r"public\s+static\s+bool\s+IsMemoryHeavyModel\([^)]*\)\s*(?:=>[^;]+;|\{[^}]*\})", nm_src, re.S)
+    m_nm_heavy = _RE_NM_HEAVY.search(nm_src)
     if not m_nm_heavy or "roformer" in m_nm_heavy.group(0).lower() or "demucs" in m_nm_heavy.group(0).lower():
         errors.append("memory_governor: NeuralModelCatalog.IsMemoryHeavyModel must delegate to MemoryBudgetGovernor without filename string heuristics")
-    m_ort_heavy = re.search(r"internal\s+static\s+bool\s+IsMemoryHeavyModel\([^)]*\)\s*(?:=>[^;]+;|\{[^}]*\})", ort_src, re.S)
+    m_ort_heavy = _RE_ORT_HEAVY.search(ort_src)
     if not m_ort_heavy or "roformer" in m_ort_heavy.group(0).lower() or "demucs" in m_ort_heavy.group(0).lower():
         errors.append("memory_governor: NativeOnnxRuntimeBridge.IsMemoryHeavyModel must delegate to MemoryBudgetGovernor without filename string heuristics")
 
     # Verify ZERO /proc/pressure reads across CavernizeAndroid (SELinux API 35 EACCES)
-    for cs_path in sorted(ANDROID_ROOT.rglob("*.cs")):
-        if "obj" in cs_path.parts or "bin" in cs_path.parts:
-            continue
-        txt = _read_text(cs_path)
-        if "/proc/pressure" in txt:
-            rel = cs_path.relative_to(REPO_ROOT).as_posix()
-            errors.append(f"memory_governor: forbidden '/proc/pressure' read found in {rel}")
+    needle = b"/proc/pressure"
+    cached_by_str = {str(p): data for p, data in cache.items()} if cache else {}
+    pressure_hits: list[str] = []
+    stack = [str(ANDROID_ROOT)]
+    while stack:
+        cur = stack.pop()
+        with os.scandir(cur) as it:
+            for entry in it:
+                name = entry.name
+                if name.endswith(".cs"):
+                    if entry.is_file(follow_symlinks=False):
+                        data = cached_by_str.get(entry.path)
+                        if data is None:
+                            data = _read_bytes_fast(entry.path)
+                        if needle in data:
+                            pressure_hits.append(Path(entry.path).relative_to(REPO_ROOT).as_posix())
+                elif name not in ("obj", "bin") and entry.is_dir(follow_symlinks=False):
+                    stack.append(entry.path)
+    for rel in sorted(pressure_hits):
+        errors.append(f"memory_governor: forbidden '/proc/pressure' read found in {rel}")
 
     return errors, {
         "sharedStages": len(DSP_PARITY_LEDGER["shared_stages"]),
@@ -839,12 +966,13 @@ def check_rpe_sbe_and_memory_governor() -> tuple[list[str], dict[str, Any]]:
 def run_all(sync: bool) -> dict[str, Any]:
     os.environ["LC_ALL"] = "C"
     t0 = time.perf_counter()
-    owner_repo, packaging = _load_federation_packaging()
+    cache: dict[Path, bytes] = {}
+    owner_repo, packaging, fed_data = _load_federation_packaging(cache)
 
-    e_bridge, m_bridge = check_bridge_cmd(packaging)
-    e_pkg, m_pkg = check_packaging(owner_repo, packaging)
-    e_set, m_set = check_or_sync_settings_schema(sync=sync)
-    e_dsp, m_dsp = check_rpe_sbe_and_memory_governor()
+    e_bridge, m_bridge = check_bridge_cmd(packaging, cache=cache)
+    e_pkg, m_pkg = check_packaging(owner_repo, packaging, cache=cache, fed_data=fed_data)
+    e_set, m_set = check_or_sync_settings_schema(sync=sync, cache=cache)
+    e_dsp, m_dsp = check_rpe_sbe_and_memory_governor(cache=cache)
 
     all_errors = e_bridge + e_pkg + e_set + e_dsp
     elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)

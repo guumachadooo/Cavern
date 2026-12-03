@@ -351,8 +351,12 @@ public sealed partial class RealtimePlayerEngine : IDisposable {
             return;
         }
         lock (renderLock) {
+            bool wasProcessing = transauralXtcPostStage.IsActivelyProcessing;
             transauralXtcPostStage.Configure(OutputSampleRate, 2);
             transauralXtcPostStage.ApplyConfig(safe);
+            if (wasProcessing != transauralXtcPostStage.IsActivelyProcessing && IsPlaying && hasRenderedAudio) {
+                ArmCrossfadeLocked();
+            }
             SyncExternalizationLocked();
         }
     }
@@ -363,8 +367,12 @@ public sealed partial class RealtimePlayerEngine : IDisposable {
     /// </summary>
     public void UpdateOutputRouteForTransaural(bool isHeadphoneRoute, AudioDeviceTransport transport = AudioDeviceTransport.Unknown) {
         lock (renderLock) {
+            bool wasProcessing = transauralXtcPostStage.IsActivelyProcessing;
             transauralXtcPostStage.Configure(OutputSampleRate, 2);
             transauralXtcPostStage.UpdateOutputRoute(isHeadphoneRoute, transport);
+            if (wasProcessing != transauralXtcPostStage.IsActivelyProcessing && IsPlaying && hasRenderedAudio) {
+                ArmCrossfadeLocked();
+            }
             SyncExternalizationLocked();
         }
     }
@@ -914,9 +922,9 @@ public sealed partial class RealtimePlayerEngine : IDisposable {
             bool nowActive = lgsrStage.IsActivelyRestoring && !lgsrBypassed;
             if (!wasActive && nowActive) {
                 // W62.6: When promoting from COLA-primed standby delay, LgsrStageProcessor already executed
-                // TransitionFromStandbyToActive() with <1e-5 continuity error; only Reset on cold bind.
-                if (!wasStandby) {
-                    lgsrStage.Reset();
+                // TransitionFromStandbyToActive() with <1e-5 continuity error; only crossfade cold 0->512-smp bind.
+                if (!wasStandby && IsPlaying && hasRenderedAudio) {
+                    ArmCrossfadeLocked();
                 }
             } else if ((wasActive || wasStandby) && !nowActive && IsPlaying && hasRenderedAudio) {
                 ArmCrossfadeLocked();
@@ -973,12 +981,14 @@ public sealed partial class RealtimePlayerEngine : IDisposable {
         set {
             lock (renderLock) {
                 if (lgsrBypassed != value) {
-                    bool wasActive = lgsrStage.IsActivelyRestoring && !lgsrBypassed;
+                    bool wasEngaged = (lgsrStage.IsActivelyRestoring || lgsrStage.IsStandbyDelayActive) && !lgsrBypassed;
                     lgsrBypassed = value;
                     sceneHub.LgsrBypassed = value;
+                    bool nowEngaged = (lgsrStage.IsActivelyRestoring || lgsrStage.IsStandbyDelayActive) && !lgsrBypassed;
                     if (!value) {
-                        lgsrStage.Reset();
-                    } else if (wasActive && IsPlaying && hasRenderedAudio) {
+                        lgsrStage.ResetTransientForSeek();
+                    }
+                    if (wasEngaged != nowEngaged && IsPlaying && hasRenderedAudio) {
                         ArmCrossfadeLocked();
                     }
                 }
@@ -1176,12 +1186,13 @@ public sealed partial class RealtimePlayerEngine : IDisposable {
     /// </summary>
     public void ApplyLgsrConfig(LgsrConfig config) {
         lock (renderLock) {
-            bool wasActive = lgsrStage.IsActivelyRestoring && !lgsrBypassed;
+            bool wasEngaged = (lgsrStage.IsActivelyRestoring || lgsrStage.IsStandbyDelayActive) && !lgsrBypassed;
             lgsrStage.ApplyConfig(config);
-            bool nowActive = lgsrStage.IsActivelyRestoring && !lgsrBypassed;
-            if (!wasActive && nowActive) {
-                lgsrStage.Reset();
-            } else if (wasActive && !nowActive && IsPlaying && hasRenderedAudio) {
+            bool nowEngaged = (lgsrStage.IsActivelyRestoring || lgsrStage.IsStandbyDelayActive) && !lgsrBypassed;
+            if (!wasEngaged && nowEngaged) {
+                lgsrStage.ResetTransientForSeek();
+            }
+            if (wasEngaged != nowEngaged && IsPlaying && hasRenderedAudio) {
                 ArmCrossfadeLocked();
             }
             sceneHub.LgsrDiagnostics = lgsrStage.BuildDiagnosticsSnapshot();
@@ -1304,7 +1315,15 @@ public sealed partial class RealtimePlayerEngine : IDisposable {
             if (loudnessConfig != null && loudnessConfig.Equals(safe)) {
                 return;
             }
+            PsychoacousticLoudnessConfig prev = loudnessConfig;
             loudnessConfig = safe;
+            if (prev != null &&
+                (prev.Iso226Enabled != safe.Iso226Enabled ||
+                 prev.NormalizationMode != safe.NormalizationMode ||
+                 prev.DialogEnhancementEnabled != safe.DialogEnhancementEnabled) &&
+                IsPlaying && hasRenderedAudio) {
+                ArmCrossfadeLocked();
+            }
             iso226PostStage.ApplyParameters(
                 safe.Iso226Enabled,
                 safe.Iso226ReferenceSplPhon,
@@ -1349,12 +1368,16 @@ public sealed partial class RealtimePlayerEngine : IDisposable {
     /// </summary>
     public void ApplyPersonalizationConfig(HrtfPersonalizationConfig config) {
         lock (renderLock) {
+            bool prevHptf = hptfNotchPostStage.IsEnabled;
             personalizationConfig = config;
             hptfNotchPostStage.ApplyParameters(
                 config.HptfNotchEnabled,
                 config.HptfNotchFreqHz,
                 config.HptfNotchGainDb,
                 config.HptfNotchQ);
+            if (prevHptf != hptfNotchPostStage.IsEnabled && IsPlaying && hasRenderedAudio) {
+                ArmCrossfadeLocked();
+            }
 
             HrtfPersonalizationDiagnostics prev = sceneHub.PersonalizationDiagnostics;
             sceneHub.PersonalizationDiagnostics = new HrtfPersonalizationDiagnostics {

@@ -188,7 +188,7 @@ public static partial class AudioQualityAnalyzer {
                 }
                 return null;
             } catch (System.OperationCanceledException) {
-                return null;
+                throw;
             } catch {
                 return null;
             } finally {
@@ -201,7 +201,9 @@ public static partial class AudioQualityAnalyzer {
         MediaExtractor extractor = null;
         MediaCodec codec = null;
         bool codecStarted = false;
+        bool codecFaulted = false;
         try {
+            ct.ThrowIfCancellationRequested();
             extractor = new MediaExtractor();
             extractor.SetDataSource(filePath);
             int audioIdx = -1;
@@ -229,18 +231,21 @@ public static partial class AudioQualityAnalyzer {
                 durationMs = format.GetLong(MediaFormat.KeyDuration) / 1000L;
             }
 
+            ct.ThrowIfCancellationRequested();
             codec = MediaCodec.CreateDecoderByType(trackMime);
             codec.Configure(format, null, null, MediaCodecConfigFlags.None);
             codec.Start();
             codecStarted = true;
 
             Cavern.Filters.LoudnessMeter meter = new(sr, 2);
-            double[] windowFractions = durationMs > 25000 ? [0.15, 0.45, 0.72] : [0.0];
-            int framesPerWindow = (int)Math.Min(sr * 1.6, 120_000);
+            double[] windowFractions = durationMs > 20000 ? [0.18, 0.48, 0.74] : [0.0];
+            int framesPerWindow = (int)Math.Min(sr * 2.5, 160_000);
             float[] stereoBuf = new float[8192];
             byte[] rawBuf = Array.Empty<byte>();
             using MediaCodec.BufferInfo info = new();
             int pcmEncoding = (int)Android.Media.Encoding.Pcm16bit;
+            const float InvSqrt2 = 0.70710678f;
+            LosslessTwinDiscoveryService.BuildBs775DownmixWeights(outChannels, InvSqrt2, out float[] wL, out float[] wR);
 
             for (int w = 0; w < windowFractions.Length; w++) {
                 ct.ThrowIfCancellationRequested();
@@ -248,14 +253,15 @@ public static partial class AudioQualityAnalyzer {
                     long seekUs = (long)(durationMs * 1000.0 * windowFractions[w]);
                     extractor.SeekTo(seekUs, MediaExtractorSeekTo.ClosestSync);
                     codec.Flush();
-                } else if (durationMs > 25000) {
+                } else if (durationMs > 20000) {
                     extractor.SeekTo((long)(durationMs * 1000.0 * windowFractions[0]), MediaExtractorSeekTo.ClosestSync);
                 }
 
                 int collectedFrames = 0;
                 bool inputDone = false;
                 int safety = 0;
-                while (collectedFrames < framesPerWindow && safety++ < 260) {
+                int drainRetries = 0;
+                while (collectedFrames < framesPerWindow && safety++ < 400) {
                     ct.ThrowIfCancellationRequested();
                     if (!inputDone) {
                         int inIdx = codec.DequeueInputBuffer(4000);
@@ -274,14 +280,20 @@ public static partial class AudioQualityAnalyzer {
 
                     int outIdx = codec.DequeueOutputBuffer(info, 4000);
                     if (outIdx == (int)MediaCodecInfoState.OutputFormatChanged) {
+                        drainRetries = 0;
                         MediaFormat outFmt = codec.OutputFormat;
                         if (outFmt.ContainsKey(MediaFormat.KeyChannelCount)) {
-                            outChannels = Math.Max(1, outFmt.GetInteger(MediaFormat.KeyChannelCount));
+                            int nextChannels = Math.Max(1, outFmt.GetInteger(MediaFormat.KeyChannelCount));
+                            if (nextChannels != outChannels) {
+                                outChannels = nextChannels;
+                                LosslessTwinDiscoveryService.BuildBs775DownmixWeights(outChannels, InvSqrt2, out wL, out wR);
+                            }
                         }
                         if (outFmt.ContainsKey(MediaFormat.KeySampleRate)) {
                             int nextSr = Math.Max(8000, outFmt.GetInteger(MediaFormat.KeySampleRate));
                             if (nextSr != sr) {
                                 sr = nextSr;
+                                framesPerWindow = (int)Math.Min(sr * 2.5, 160_000);
                                 meter.Configure(sr, 2);
                             }
                         }
@@ -289,6 +301,7 @@ public static partial class AudioQualityAnalyzer {
                             pcmEncoding = outFmt.GetInteger(MediaFormat.KeyPcmEncoding);
                         }
                     } else if (outIdx >= 0) {
+                        drainRetries = 0;
                         Java.Nio.ByteBuffer outBuf = codec.GetOutputBuffer(outIdx);
                         if (outBuf != null && info.Size > 0) {
                             if (rawBuf.Length < info.Size) {
@@ -302,64 +315,49 @@ public static partial class AudioQualityAnalyzer {
                             int frameBytes = Math.Max(1, outChannels * bytesPerSample);
                             int frames = info.Size / frameBytes;
                             if (frames > 0) {
-                                if (stereoBuf.Length < frames * 2) {
-                                    stereoBuf = new float[frames * 2];
+                                int take = Math.Min(frames, framesPerWindow - collectedFrames);
+                                if (stereoBuf.Length < take * 2) {
+                                    stereoBuf = new float[take * 2];
                                 }
-                                const float InvSqrt2 = 0.70710678f;
-                                for (int f = 0; f < frames; f++) {
+                                for (int f = 0; f < take; f++) {
                                     int fOff = f * frameBytes;
                                     float l, r;
                                     if (outChannels == 1) {
                                         float m = ReadPcmSampleNormalized(rawBuf, fOff, pcmEncoding) * InvSqrt2;
                                         l = m;
                                         r = m;
-                                    } else {
+                                    } else if (outChannels == 2) {
                                         l = ReadPcmSampleNormalized(rawBuf, fOff, pcmEncoding);
                                         r = ReadPcmSampleNormalized(rawBuf, fOff + bytesPerSample, pcmEncoding);
-                                        // W63.2: Full ITU-R BS.1770 5.1/7.1 downmix (exclude ch 3 LFE on >=6ch) so Atmos/surround
-                                        // center & surround energy is never dropped when measuring integrated loudness.
-                                        if (outChannels == 4) {
-                                            // Quad / 4.0: FL, FR, RL, RR
-                                            l += ReadPcmSampleNormalized(rawBuf, fOff + 2 * bytesPerSample, pcmEncoding) * InvSqrt2;
-                                            r += ReadPcmSampleNormalized(rawBuf, fOff + 3 * bytesPerSample, pcmEncoding) * InvSqrt2;
-                                        } else {
-                                            if (outChannels >= 3) {
-                                                float fc = ReadPcmSampleNormalized(rawBuf, fOff + 2 * bytesPerSample, pcmEncoding) * InvSqrt2;
-                                                l += fc;
-                                                r += fc;
-                                            }
-                                            if (outChannels == 5) {
-                                                // 5.0: FL, FR, FC, SL, SR
-                                                l += ReadPcmSampleNormalized(rawBuf, fOff + 3 * bytesPerSample, pcmEncoding) * InvSqrt2;
-                                                r += ReadPcmSampleNormalized(rawBuf, fOff + 4 * bytesPerSample, pcmEncoding) * InvSqrt2;
-                                            } else if (outChannels >= 6) {
-                                                // 5.1 / 7.1+: ch 0=FL, 1=FR, 2=FC, 3=LFE (excluded per BS.1770), 4=SL/BL, 5=SR/BR, 6+=extra L/R pairs
-                                                l += ReadPcmSampleNormalized(rawBuf, fOff + 4 * bytesPerSample, pcmEncoding) * InvSqrt2;
-                                                r += ReadPcmSampleNormalized(rawBuf, fOff + 5 * bytesPerSample, pcmEncoding) * InvSqrt2;
-                                                for (int ch = 6; ch < outChannels; ch++) {
-                                                    float s = ReadPcmSampleNormalized(rawBuf, fOff + ch * bytesPerSample, pcmEncoding) * InvSqrt2;
-                                                    if ((ch & 1) == 0) {
-                                                        l += s;
-                                                    } else {
-                                                        r += s;
-                                                    }
-                                                }
+                                    } else {
+                                        l = 0f;
+                                        r = 0f;
+                                        for (int ch = 0; ch < outChannels; ch++) {
+                                            float wl = wL[ch];
+                                            float wr = wR[ch];
+                                            if (wl == 0f && wr == 0f) continue;
+                                            float s = ReadPcmSampleNormalized(rawBuf, fOff + ch * bytesPerSample, pcmEncoding);
+                                            if (float.IsFinite(s)) {
+                                                l += s * wl;
+                                                r += s * wr;
                                             }
                                         }
                                     }
-                                    stereoBuf[f * 2] = l;
-                                    stereoBuf[f * 2 + 1] = r;
+                                    stereoBuf[f * 2] = float.IsFinite(l) ? l : 0f;
+                                    stereoBuf[f * 2 + 1] = float.IsFinite(r) ? r : 0f;
                                 }
-                                meter.AnalyzeInterleaved(stereoBuf, 0, frames, 2);
-                                collectedFrames += frames;
+                                meter.AnalyzeInterleaved(stereoBuf, 0, take, 2);
+                                collectedFrames += take;
                             }
                         }
                         codec.ReleaseOutputBuffer(outIdx, false);
                         if ((info.Flags & MediaCodecBufferFlags.EndOfStream) != 0) {
                             break;
                         }
-                    } else if (outIdx == (int)MediaCodecInfoState.TryAgainLater && inputDone) {
-                        break;
+                    } else if (inputDone && outIdx == (int)MediaCodecInfoState.TryAgainLater) {
+                        if (++drainRetries >= 40) {
+                            break;
+                        }
                     }
                 }
             }
@@ -369,10 +367,13 @@ public static partial class AudioQualityAnalyzer {
             if (!float.IsNaN(snap.ShortTermLufs)) return snap.ShortTermLufs;
             if (!float.IsNaN(snap.MomentaryLufs)) return snap.MomentaryLufs;
             return null;
+        } catch (OperationCanceledException) {
+            throw;
         } catch {
+            codecFaulted = true;
             return null;
         } finally {
-            try { if (codecStarted) codec?.Stop(); } catch { }
+            try { if (codecStarted && !codecFaulted) codec?.Stop(); } catch { }
             try { codec?.Release(); } catch { }
             try { codec?.Dispose(); } catch { }
             try { extractor?.Release(); } catch { }
@@ -399,7 +400,7 @@ public static partial class AudioQualityAnalyzer {
 
     static bool SupportsFfmpegDolbyDrcScale(string filePath) {
         string ext = IOPath.GetExtension(filePath ?? "").ToLowerInvariant();
-        return ext is ".ec3" or ".eac3" or ".ac3" or ".mp4" or ".m4a" or ".mkv" or ".mka" or ".ts" or ".m2ts";
+        return ext is ".ec3" or ".eac3" or ".ac3" or ".mp4" or ".m4a" or ".m4v" or ".mov" or ".mkv" or ".mka" or ".ts" or ".m2ts";
     }
 
     static float? MeasureTrackLufsWithFfmpeg(string filePath, string ffmpegPath, long durationMs, CancellationToken ct) {
@@ -409,6 +410,7 @@ public static partial class AudioQualityAnalyzer {
             const int maxFramesPerWindow = (int)(sr * 2.5) + 2048;
             double[] windowFractions = durationMs > 20000 ? [0.18, 0.48, 0.74] : [0.0];
             bool tryDrcScale = SupportsFfmpegDolbyDrcScale(filePath);
+            bool useBs775Pan = true;
 
             Cavern.Filters.LoudnessMeter meter = new(sr, 2);
             byte[] rawBuf = new byte[16384];
@@ -418,11 +420,15 @@ public static partial class AudioQualityAnalyzer {
             for (int w = 0; w < windowFractions.Length; w++) {
                 ct.ThrowIfCancellationRequested();
                 double seekSec = durationMs > 20000 ? (durationMs / 1000.0) * windowFractions[w] : 0.0;
-                int windowFrames = RunFfmpegLoudnessWindow(filePath, ffmpegPath, seekSec, tryDrcScale, maxFramesPerWindow, rawBuf, stereoBuf, meter, ct);
+                int windowFrames = RunFfmpegLoudnessWindow(filePath, ffmpegPath, seekSec, tryDrcScale, useBs775Pan, maxFramesPerWindow, rawBuf, stereoBuf, meter, ct);
                 if (windowFrames == 0 && tryDrcScale && w == 0) {
                     // Fallback when container holds non-AC3 audio (e.g. AAC/ALAC/FLAC inside .mp4/.m4a/.mkv)
                     tryDrcScale = false;
-                    windowFrames = RunFfmpegLoudnessWindow(filePath, ffmpegPath, seekSec, false, maxFramesPerWindow, rawBuf, stereoBuf, meter, ct);
+                    windowFrames = RunFfmpegLoudnessWindow(filePath, ffmpegPath, seekSec, false, useBs775Pan, maxFramesPerWindow, rawBuf, stereoBuf, meter, ct);
+                }
+                if (windowFrames == 0 && useBs775Pan && w == 0) {
+                    useBs775Pan = false;
+                    windowFrames = RunFfmpegLoudnessWindow(filePath, ffmpegPath, seekSec, false, false, maxFramesPerWindow, rawBuf, stereoBuf, meter, ct);
                 }
                 totalFramesAll += windowFrames;
             }
@@ -432,13 +438,15 @@ public static partial class AudioQualityAnalyzer {
             return !float.IsNaN(snap.IntegratedLufs) ? snap.IntegratedLufs
                 : (!float.IsNaN(snap.ShortTermLufs) ? snap.ShortTermLufs
                 : (!float.IsNaN(snap.MomentaryLufs) ? snap.MomentaryLufs : null));
+        } catch (OperationCanceledException) {
+            throw;
         } catch {
             return null;
         }
     }
 
     static int RunFfmpegLoudnessWindow(
-        string filePath, string ffmpegPath, double seekSec, bool useDrcScaleZero,
+        string filePath, string ffmpegPath, double seekSec, bool useDrcScaleZero, bool useBs775Pan,
         int maxFrames, byte[] rawBuf, float[] stereoBuf, Cavern.Filters.LoudnessMeter meter, CancellationToken ct) {
         ProcessStartInfo psi = new() {
             FileName = ffmpegPath,
@@ -458,7 +466,16 @@ public static partial class AudioQualityAnalyzer {
             psi.ArgumentList.Add("-drc_scale");
             psi.ArgumentList.Add("0");
         }
-        foreach (string a in new[] { "-t", "2.5", "-i", filePath, "-vn", "-ac", "2", "-ar", "48000", "-f", "s16le", "-" }) {
+        psi.ArgumentList.Add("-t");
+        psi.ArgumentList.Add("2.5");
+        psi.ArgumentList.Add("-i");
+        psi.ArgumentList.Add(filePath);
+        psi.ArgumentList.Add("-vn");
+        if (useBs775Pan) {
+            psi.ArgumentList.Add("-af");
+            psi.ArgumentList.Add(LosslessTwinDiscoveryService.FfmpegBs775StereoPanFilter);
+        }
+        foreach (string a in new[] { "-ac", "2", "-ar", "48000", "-f", "f32le", "-" }) {
             psi.ArgumentList.Add(a);
         }
         FFmpegInstallerService.ConfigureProcessStartInfo(psi, ffmpegPath);
@@ -471,30 +488,39 @@ public static partial class AudioQualityAnalyzer {
         int totalFrames = 0, leftover = 0;
         System.IO.Stream stdout = proc.StandardOutput.BaseStream;
 
-        while (totalFrames < maxFrames) {
-            ct.ThrowIfCancellationRequested();
-            int read = stdout.Read(rawBuf, leftover, rawBuf.Length - leftover);
-            if (read <= 0) break;
-            int avail = leftover + read, frames = avail / 4;
-            if (frames > 0) {
-                int maxTake = Math.Min(frames, stereoBuf.Length / 2), byteOff = 0;
-                for (int f = 0; f < maxTake; f++, byteOff += 4) {
-                    stereoBuf[f * 2] = BinaryPrimitives.ReadInt16LittleEndian(rawBuf.AsSpan(byteOff, 2)) * (1f / 32768f);
-                    stereoBuf[f * 2 + 1] = BinaryPrimitives.ReadInt16LittleEndian(rawBuf.AsSpan(byteOff + 2, 2)) * (1f / 32768f);
+        try {
+            while (totalFrames < maxFrames) {
+                ct.ThrowIfCancellationRequested();
+                int read = stdout.Read(rawBuf, leftover, rawBuf.Length - leftover);
+                if (read <= 0) break;
+                int avail = leftover + read, frames = avail / 8;
+                if (frames > 0) {
+                    int maxTake = Math.Min(frames, Math.Min(stereoBuf.Length / 2, maxFrames - totalFrames)), byteOff = 0;
+                    for (int f = 0; f < maxTake; f++, byteOff += 8) {
+                        float l = BinaryPrimitives.ReadSingleLittleEndian(rawBuf.AsSpan(byteOff, 4));
+                        float r = BinaryPrimitives.ReadSingleLittleEndian(rawBuf.AsSpan(byteOff + 4, 4));
+                        stereoBuf[f * 2] = float.IsFinite(l) ? l : 0f;
+                        stereoBuf[f * 2 + 1] = float.IsFinite(r) ? r : 0f;
+                    }
+                    meter.AnalyzeInterleaved(stereoBuf, 0, maxTake, 2);
+                    totalFrames += maxTake;
+                    int consumed = maxTake * 8;
+                    leftover = avail - consumed;
+                    if (leftover > 0) Buffer.BlockCopy(rawBuf, consumed, rawBuf, 0, leftover);
+                } else {
+                    leftover = avail;
                 }
-                meter.AnalyzeInterleaved(stereoBuf, 0, maxTake, 2);
-                totalFrames += maxTake;
-                int consumed = maxTake * 4;
-                leftover = avail - consumed;
-                if (leftover > 0) Buffer.BlockCopy(rawBuf, consumed, rawBuf, 0, leftover);
-            } else {
-                leftover = avail;
             }
+            ct.ThrowIfCancellationRequested();
+        } catch (OperationCanceledException) {
+            throw;
+        } catch when (ct.IsCancellationRequested) {
+            ct.ThrowIfCancellationRequested();
+        } finally {
+            try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); } catch { }
+            try { proc.WaitForExit(1000); } catch { }
+            try { stderrTask.Wait(300); } catch { }
         }
-
-        try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); } catch { }
-        try { proc.WaitForExit(1000); } catch { }
-        try { stderrTask.Wait(300); } catch { }
         return totalFrames;
     }
 }

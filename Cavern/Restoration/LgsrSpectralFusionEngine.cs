@@ -130,6 +130,7 @@ namespace Cavern.Restoration {
         int engageHops;
         int standbyHops;
         int startupBlendPos;
+        int standbyFadeInPos = StartupBlendSamples;
 
         int configuredChannels;
         int inFill;
@@ -231,13 +232,28 @@ namespace Cavern.Restoration {
             }
         }
 
-        /// <summary>Clears all WOLA buffers, cross-spectral covariance states, and clipping guard state.</summary>
+        /// <summary>Clears all WOLA buffers, cross-spectral covariance states, dynamic envelope lock, and clipping guard state.</summary>
         public void Reset() {
+            ClearWolaAndTransientBuffers();
+            ResetSpectralAndRefState(false);
+        }
+
+        /// <summary>
+        /// Flushes transient WOLA ring buffers, overlap-add tails, and cross-spectral covariance states for a seek
+        /// while preserving the converged broadband Atmos-to-FLAC dynamic envelope lock.
+        /// </summary>
+        public void ResetTransientForSeek() {
+            ClearWolaAndTransientBuffers();
+            ResetSpectralAndRefState(true);
+        }
+
+        void ClearWolaAndTransientBuffers() {
             inFill = 0;
             hopsSinceReset = 0;
             engageHops = 0;
             standbyHops = 0;
             startupBlendPos = 0;
+            standbyFadeInPos = StartupBlendSamples;
             for (int c = 0; c < MaxBusChannels; c++) {
                 Array.Clear(prevIn[c], 0, HopSize);
                 Array.Clear(currIn[c], 0, HopSize);
@@ -245,13 +261,13 @@ namespace Cavern.Restoration {
                 Array.Clear(readyOut[c], 0, HopSize);
                 chHasTailEnergy[c] = false;
             }
-            ResetSpectralAndRefState();
         }
 
         /// <summary>
         /// Zero-FFT bit-exact 512-sample standby delay matching <see cref="LatencySamples"/> while background
         /// FLAC twin discovery runs, so attaching the twin via <see cref="TransitionFromStandbyToActive"/>
         /// produces zero latency jump, zero comb-filter slapback, and &lt;1e-5 sample continuity error.
+        /// Applies clickless raised-cosine cold entry/exit fades and seamless active-WOLA-to-standby COLA tail draining.
         /// </summary>
         public void ProcessStandbyDelayInPlace(
             float[][] busChannels,
@@ -266,27 +282,85 @@ namespace Cavern.Restoration {
 
             for (int s = 0; s < sampleCount; s++) {
                 int pos = inFill;
+                bool wasActiveWola = hopsSinceReset >= 2;
+                bool coldFadeOut = standbyHops == 0 && !wasActiveWola;
+                bool coldFadeIn = !coldFadeOut && standbyHops >= 2 && standbyFadeInPos < StartupBlendSamples;
+                float coldOutGain = coldFadeOut
+                    ? 0.5f * (1f + MathF.Cos(MathF.PI * (pos + 1) / (float)HopSize))
+                    : 1f;
+                float coldInGain = 1f;
+                if (coldFadeIn) {
+                    standbyFadeInPos++;
+                    coldInGain = 0.5f * (1f - MathF.Cos(MathF.PI * standbyFadeInPos / (float)StartupBlendSamples));
+                }
+
                 for (int c = 0; c < chCount; c++) {
                     if (isLfe != null && c < isLfe.Length && isLfe[c]) {
                         continue;
                     }
                     float x = busChannels[c][s];
                     currIn[c][pos] = x;
-                    busChannels[c][s] = readyOut[c][pos];
+                    if (coldFadeOut) {
+                        busChannels[c][s] = x * coldOutGain;
+                    } else if (coldFadeIn) {
+                        busChannels[c][s] = readyOut[c][pos] * coldInGain;
+                    } else {
+                        busChannels[c][s] = readyOut[c][pos];
+                    }
                 }
                 inFill++;
                 if (inFill == HopSize) {
-                    for (int c = 0; c < chCount; c++) {
-                        if (isLfe != null && c < isLfe.Length && isLfe[c]) {
-                            continue;
+                    if (wasActiveWola) {
+                        for (int c = 0; c < chCount; c++) {
+                            if (isLfe != null && c < isLfe.Length && isLfe[c]) {
+                                continue;
+                            }
+                            float[] prev = prevIn[c];
+                            float[] tail = olaTail[c];
+                            float[] ready = readyOut[c];
+                            for (int i = 0; i < HopSize; i++) {
+                                float w0 = window[i];
+                                ready[i] = tail[i] + prev[i] * (w0 * w0);
+                            }
+                            Array.Clear(tail, 0, HopSize);
+                            chHasTailEnergy[c] = false;
+                            Array.Copy(currIn[c], prevIn[c], HopSize);
                         }
-                        Array.Copy(prevIn[c], readyOut[c], HopSize);
-                        Array.Copy(currIn[c], prevIn[c], HopSize);
+                        for (int c = chCount; c < MaxBusChannels; c++) {
+                            Array.Clear(olaTail[c], 0, HopSize);
+                            chHasTailEnergy[c] = false;
+                        }
+                        hopsSinceReset = 0;
+                        engageHops = 0;
+                        standbyHops = 2;
+                        standbyFadeInPos = StartupBlendSamples;
+                    } else {
+                        bool needColdFadeIn = false;
+                        for (int c = 0; c < chCount; c++) {
+                            if (isLfe != null && c < isLfe.Length && isLfe[c]) {
+                                continue;
+                            }
+                            Array.Copy(prevIn[c], readyOut[c], HopSize);
+                            Array.Copy(currIn[c], prevIn[c], HopSize);
+                            if (standbyHops == 0 && hopsSinceReset > 0) {
+                                Array.Clear(olaTail[c], 0, HopSize);
+                                chHasTailEnergy[c] = false;
+                            }
+                            if (standbyHops == 1 && MathF.Abs(readyOut[c][0]) > 1e-4f) {
+                                needColdFadeIn = true;
+                            }
+                        }
+                        if (standbyHops == 0 && hopsSinceReset > 0) {
+                            hopsSinceReset = 0;
+                        }
+                        if (standbyHops < 2) {
+                            standbyHops++;
+                            if (standbyHops == 2) {
+                                standbyFadeInPos = needColdFadeIn ? 0 : StartupBlendSamples;
+                            }
+                        }
                     }
                     inFill = 0;
-                    if (standbyHops < 2) {
-                        standbyHops++;
-                    }
                 }
             }
         }
@@ -298,7 +372,12 @@ namespace Cavern.Restoration {
         /// </summary>
         public void TransitionFromStandbyToActive() {
             if (standbyHops < 2) {
-                Reset();
+                if (hopsSinceReset >= 2) {
+                    standbyHops = 0;
+                    standbyFadeInPos = StartupBlendSamples;
+                    return;
+                }
+                ResetTransientForSeek();
                 return;
             }
             for (int c = 0; c < MaxBusChannels; c++) {
@@ -316,14 +395,15 @@ namespace Cavern.Restoration {
                 }
                 chHasTailEnergy[c] = tailPeak > 1e-7f;
             }
-            ResetSpectralAndRefState();
+            ResetSpectralAndRefState(true);
             hopsSinceReset = 2;
             startupBlendPos = StartupBlendSamples;
             engageHops = -2; // Hold exact unity gain for 2 hops while prevRef/currRef fill, then bloom smoothly over 85 ms
             standbyHops = 0;
+            standbyFadeInPos = StartupBlendSamples;
         }
 
-        void ResetSpectralAndRefState() {
+        void ResetSpectralAndRefState(bool preserveEnvelope = false) {
             Array.Clear(prevRefL, 0, HopSize);
             Array.Clear(currRefL, 0, HopSize);
             Array.Clear(prevRefR, 0, HopSize);
@@ -345,8 +425,10 @@ namespace Cavern.Restoration {
                 smoothGainR[k] = 1f;
             }
             flacTruePeak.Reset();
-            smoothAtmosEnergy = 1e-6f;
-            smoothFlacEnergy = 1e-6f;
+            if (!preserveEnvelope) {
+                smoothAtmosEnergy = 1e-6f;
+                smoothFlacEnergy = 1e-6f;
+            }
             smoothClipGuardGain = 1f;
             consecutiveFlacClipL = 0;
             consecutiveFlacClipR = 0;
@@ -356,14 +438,16 @@ namespace Cavern.Restoration {
         /// <summary>
         /// Processes a multichannel Pre-HRTF Virtual Speaker Bus in place against sample-aligned lossless stereo
         /// reference buffers (<paramref name="refLeft"/>, <paramref name="refRight"/>) with zero heap allocations.
+        /// Continues running dry unity-gain WOLA passthrough when the reference is absent or low-confidence so
+        /// the 512-sample pipeline remains continuous with zero latency jump.
         /// </summary>
         /// <param name="busChannels">De-interleaved virtual speaker buffers <c>[channelCount][&gt;=sampleCount]</c>.</param>
         /// <param name="isLfe">Per-channel LFE mask (LFE channels always pass bit-untouched).</param>
         /// <param name="panRightWeight">Per-channel normalized horizontal right-ear projection weight in <c>[-1 (Left) .. +1 (Right)]</c>.</param>
         /// <param name="channelCount">Number of active channels in <paramref name="busChannels"/>.</param>
         /// <param name="sampleCount">Number of samples per channel in this audio block.</param>
-        /// <param name="refLeft">Aligned lossless twin Left channel for this exact block.</param>
-        /// <param name="refRight">Aligned lossless twin Right channel for this exact block.</param>
+        /// <param name="refLeft">Aligned lossless twin Left channel for this exact block (may be null for dry WOLA passthrough).</param>
+        /// <param name="refRight">Aligned lossless twin Right channel for this exact block (may be null for dry WOLA passthrough).</param>
         /// <param name="syncConfidence">Alignment confidence in <c>[0; 1]</c> from Slot 1 <c>ILosslessReferenceProvider</c>.</param>
         public void ProcessPreHrtfBusInPlace(
             float[][] busChannels,
@@ -374,17 +458,19 @@ namespace Cavern.Restoration {
             float[] refLeft,
             float[] refRight,
             float syncConfidence) {
-            if (!isEnabled || fusionStrength <= 0.0005f || syncConfidence <= 0.05f ||
-                busChannels == null || refLeft == null || refRight == null ||
-                channelCount <= 0 || sampleCount <= 0) {
+            if (!isEnabled || busChannels == null || channelCount <= 0 || sampleCount <= 0) {
                 return;
             }
+            if (standbyHops >= 2) {
+                TransitionFromStandbyToActive();
+            }
 
+            bool hasRef = refLeft != null && refRight != null && syncConfidence > 0.05f && fusionStrength > 0.0005f;
             int chCount = Math.Min(channelCount, MaxBusChannels);
             configuredChannels = chCount;
 
             // Evaluate FLAC Brickwall / Clipping Guard across this incoming block (4x BS.1770-5 True Peak + consecutive full-scale)
-            float blockClipFactor = EvaluateFlacClippingGuard(refLeft, refRight, sampleCount);
+            float blockClipFactor = hasRef ? EvaluateFlacClippingGuard(refLeft, refRight, sampleCount) : 1f;
 
             for (int s = 0; s < sampleCount; s++) {
                 int pos = inFill;
@@ -411,12 +497,12 @@ namespace Cavern.Restoration {
                             : (x * (1f - wet) + readyOut[c][pos] * wet);
                     }
                 }
-                currRefL[pos] = refLeft[s];
-                currRefR[pos] = refRight[s];
+                currRefL[pos] = refLeft != null ? refLeft[s] : 0f;
+                currRefR[pos] = refRight != null ? refRight[s] : 0f;
 
                 inFill++;
                 if (inFill == HopSize) {
-                    ExecuteHop(chCount, isLfe, panRightWeight, syncConfidence, blockClipFactor);
+                    ExecuteHop(chCount, isLfe, panRightWeight, hasRef ? syncConfidence : 0f, blockClipFactor, hasRef);
                     inFill = 0;
                 }
             }
@@ -476,7 +562,7 @@ namespace Cavern.Restoration {
             return smoothClipGuardGain;
         }
 
-        void ExecuteHop(int chCount, bool[] isLfe, float[] panRightWeight, float syncConfidence, float clipGuardFactor) {
+        void ExecuteHop(int chCount, bool[] isLfe, float[] panRightWeight, float syncConfidence, float clipGuardFactor, bool hasRef) {
             // 0. W63.1: Precompute per-channel stereo projection weights ONCE per hop (0 trig in k*c) & skip silent channels
             int activeCount = 0;
             for (int c = 0; c < chCount; c++) {
@@ -529,48 +615,7 @@ namespace Cavern.Restoration {
                 spec.InPlaceFFT(fftCache);
             }
 
-            // 1B. Real-pair packed Forward WOLA FFT for aligned FLAC L+R reference (1 FFT instead of 2)
-            ForwardRealPairFft(prevRefL, currRefL, prevRefR, currRefR, refSpecL, refSpecR);
-
-            // 2. Compute Atmos Dynamic Envelope Lock over core discrete mid-band (150 Hz .. 3500 Hz)
-            //    This band is clean in E-AC-3 before coupling/SPX, giving an unbiased loudness-ratio anchor.
-            float atmosBandEnergy = 0f;
-            float flacBandEnergy = 0f;
-            int envLowBin = Math.Max(1, (int)(150f * FftSize / sampleRate));
-            int envHighBin = Math.Min(SpectrumBins - 1, (int)(3500f * FftSize / sampleRate));
-
-            for (int k = envLowBin; k <= envHighBin; k++) {
-                float atmReL = 0f;
-                float atmImL = 0f;
-                float atmReR = 0f;
-                float atmImR = 0f;
-                for (int a = 0; a < activeCount; a++) {
-                    int c = activeChannels[a];
-                    float wL = chWeightL[c];
-                    float wR = chWeightR[c];
-                    Complex x = chSpec[c][k];
-                    atmReL += x.Real * wL;
-                    atmImL += x.Imaginary * wL;
-                    atmReR += x.Real * wR;
-                    atmImR += x.Imaginary * wR;
-                }
-                atmosBandEnergy += atmReL * atmReL + atmImL * atmImL + atmReR * atmReR + atmImR * atmImR;
-                Complex rl = refSpecL[k];
-                Complex rr = refSpecR[k];
-                flacBandEnergy += rl.Real * rl.Real + rl.Imaginary * rl.Imaginary + rr.Real * rr.Real + rr.Imaginary * rr.Imaginary;
-            }
-
-            const float envAlpha = 0.12f;
-            smoothAtmosEnergy += envAlpha * (atmosBandEnergy - smoothAtmosEnergy);
-            smoothFlacEnergy += envAlpha * (flacBandEnergy - smoothFlacEnergy);
-            float envelopeGain = 1f;
-            if (dynamicEnvelopeLock && smoothFlacEnergy > Epsilon && smoothAtmosEnergy > Epsilon) {
-                envelopeGain = MathF.Sqrt(smoothAtmosEnergy / smoothFlacEnergy);
-                // Safe physiological clamp (±24 dB covers even -24 LKFS cinema Atmos vs -4 LUFS pop FLAC)
-                envelopeGain = Math.Clamp(envelopeGain, 0.063f, 16f);
-            }
-
-            // 3. Determine active bitstream-guided Coupling & SPX transition frequencies (cache band weights across hops)
+            // Determine active bitstream-guided Coupling & SPX transition frequencies (cache band weights across hops)
             float cplHz = (useBitstreamGuide && bitstreamCouplingHz >= 1500f) ? bitstreamCouplingHz : DefaultCouplingHz;
             float spxHz = (useBitstreamGuide && bitstreamSpxHz >= Math.Max(cplHz + 500f, 6000f)) ? bitstreamSpxHz : DefaultSpxHz;
             if (cplHz != lastBandCplHz || spxHz != lastBandSpxHz) {
@@ -582,129 +627,185 @@ namespace Cavern.Restoration {
                 }
             }
 
-            float hopSec = HopSize / (float)sampleRate;
-            float covAlpha = 1f - MathF.Exp(-hopSec / 0.040f); // 40 ms cross-spectral coherence time constant
+            // Advance WOLA priming count regardless of reference presence so the 512-sample COLA delay line stays warm
+            if (hopsSinceReset < EngageRampHops) {
+                hopsSinceReset++;
+            }
 
             float cohAccum = 0f;
             float fusionAccum = 0f;
             int activeBinCount = 0;
             float hfPreEnergy = 0f;
             float hfPostEnergy = 0f;
-
-            // Smooth post-Reset / post-Standby engage ramp (prevents spectral step pops on mid-stream bind/re-enable)
-            if (hopsSinceReset < EngageRampHops) {
-                hopsSinceReset++;
+            float envelopeGain = 1f;
+            if (dynamicEnvelopeLock && smoothFlacEnergy > Epsilon && smoothAtmosEnergy > Epsilon) {
+                envelopeGain = Math.Clamp(MathF.Sqrt(smoothAtmosEnergy / smoothFlacEnergy), 0.063f, 16f);
             }
-            float engageRamp;
-            if (engageHops < 0) {
-                engageRamp = 0f;
-                engageHops++;
-            } else {
-                if (engageHops < EngageRampHops) {
-                    engageHops++;
-                }
-                engageRamp = engageHops >= EngageRampHops
-                    ? 1f
-                    : 0.5f * (1f - MathF.Cos(MathF.PI * (engageHops / (float)EngageRampHops)));
-            }
-
-            // Scale-adaptive regularization floor prevents silent HF bins from amplifying quantization noise into crackles
-            int envBinCount = Math.Max(1, envHighBin - envLowBin + 1);
-            float binNoiseFloor = MathF.Max(1e-7f, (smoothAtmosEnergy / envBinCount) * 2e-4f);
 
             rawGainL[0] = 1f;
             rawGainR[0] = 1f;
 
-            // 4A. Compute temporally smoothed per-bin coherence and target Soft-Ratio ISS gains
-            float fusionScale = fusionStrength * engageRamp * syncConfidence * clipGuardFactor;
-            for (int k = 1; k < SpectrumBins; k++) {
-                float freq = binHz[k];
+            if (hasRef) {
+                // 1B. Real-pair packed Forward WOLA FFT for aligned FLAC L+R reference (1 FFT instead of 2)
+                ForwardRealPairFft(prevRefL, currRefL, prevRefR, currRefR, refSpecL, refSpecR);
 
-                // Compute Atmos stereo projection and total multichannel magnitude at bin k (zero trig)
-                float atmReL = 0f;
-                float atmImL = 0f;
-                float atmReR = 0f;
-                float atmImR = 0f;
-                float atmPowSumL = 0f;
-                float atmPowSumR = 0f;
-                for (int a = 0; a < activeCount; a++) {
-                    int c = activeChannels[a];
-                    float wL = chWeightL[c];
-                    float wR = chWeightR[c];
-                    Complex x = chSpec[c][k];
-                    float magSq = x.Real * x.Real + x.Imaginary * x.Imaginary;
-                    atmReL += x.Real * wL;
-                    atmImL += x.Imaginary * wL;
-                    atmReR += x.Real * wR;
-                    atmImR += x.Imaginary * wR;
-                    atmPowSumL += magSq * chWeightLSq[c];
-                    atmPowSumR += magSq * chWeightRSq[c];
+                // 2. Compute Atmos Dynamic Envelope Lock over core discrete mid-band (150 Hz .. 3500 Hz)
+                //    This band is clean in E-AC-3 before coupling/SPX, giving an unbiased loudness-ratio anchor.
+                float atmosBandEnergy = 0f;
+                float flacBandEnergy = 0f;
+                int envLowBin = Math.Max(1, (int)(150f * FftSize / sampleRate));
+                int envHighBin = Math.Min(SpectrumBins - 1, (int)(3500f * FftSize / sampleRate));
+
+                for (int k = envLowBin; k <= envHighBin; k++) {
+                    float atmReL = 0f;
+                    float atmImL = 0f;
+                    float atmReR = 0f;
+                    float atmImR = 0f;
+                    for (int a = 0; a < activeCount; a++) {
+                        int c = activeChannels[a];
+                        float wL = chWeightL[c];
+                        float wR = chWeightR[c];
+                        Complex x = chSpec[c][k];
+                        atmReL += x.Real * wL;
+                        atmImL += x.Imaginary * wL;
+                        atmReR += x.Real * wR;
+                        atmImR += x.Imaginary * wR;
+                    }
+                    atmosBandEnergy += atmReL * atmReL + atmImL * atmImL + atmReR * atmReR + atmImR * atmImR;
+                    Complex rl = refSpecL[k];
+                    Complex rr = refSpecR[k];
+                    flacBandEnergy += rl.Real * rl.Real + rl.Imaginary * rl.Imaginary + rr.Real * rr.Real + rr.Imaginary * rr.Imaginary;
                 }
 
-                // Envelope-locked lossless reference spectrum at bin k
-                float refReL = refSpecL[k].Real * envelopeGain;
-                float refImL = refSpecL[k].Imaginary * envelopeGain;
-                float refReR = refSpecR[k].Real * envelopeGain;
-                float refImR = refSpecR[k].Imaginary * envelopeGain;
+                const float envAlpha = 0.12f;
+                smoothAtmosEnergy += envAlpha * (atmosBandEnergy - smoothAtmosEnergy);
+                smoothFlacEnergy += envAlpha * (flacBandEnergy - smoothFlacEnergy);
+                if (dynamicEnvelopeLock && smoothFlacEnergy > Epsilon && smoothAtmosEnergy > Epsilon) {
+                    envelopeGain = Math.Clamp(MathF.Sqrt(smoothAtmosEnergy / smoothFlacEnergy), 0.063f, 16f);
+                } else {
+                    envelopeGain = 1f;
+                }
 
-                float xxL = atmReL * atmReL + atmImL * atmImL;
-                float yyL = refReL * refReL + refImL * refImL;
-                float xyReL = atmReL * refReL + atmImL * refImL;
-                float xyImL = atmImL * refReL - atmReL * refImL;
+                float hopSec = HopSize / (float)sampleRate;
+                float covAlpha = 1f - MathF.Exp(-hopSec / 0.040f); // 40 ms cross-spectral coherence time constant
 
-                sxxL[k] += covAlpha * (xxL - sxxL[k]);
-                syyL[k] += covAlpha * (yyL - syyL[k]);
-                sxyReL[k] += covAlpha * (xyReL - sxyReL[k]);
-                sxyImL[k] += covAlpha * (xyImL - sxyImL[k]);
-                sAtmPowL[k] += covAlpha * (atmPowSumL - sAtmPowL[k]);
+                // Smooth post-Reset / post-Standby engage ramp (prevents spectral step pops on mid-stream bind/re-enable)
+                float engageRamp;
+                if (engageHops < 0) {
+                    engageRamp = 0f;
+                    engageHops++;
+                } else {
+                    if (engageHops < EngageRampHops) {
+                        engageHops++;
+                    }
+                    engageRamp = engageHops >= EngageRampHops
+                        ? 1f
+                        : 0.5f * (1f - MathF.Cos(MathF.PI * (engageHops / (float)EngageRampHops)));
+                }
 
-                float xxR = atmReR * atmReR + atmImR * atmImR;
-                float yyR = refReR * refReR + refImR * refImR;
-                float xyReR = atmReR * refReR + atmImR * refImR;
-                float xyImR = atmImR * refReR - atmReR * refImR;
+                // Scale-adaptive regularization floor prevents silent HF bins from amplifying quantization noise into crackles
+                int envBinCount = Math.Max(1, envHighBin - envLowBin + 1);
+                float binNoiseFloor = MathF.Max(1e-7f, (smoothAtmosEnergy / envBinCount) * 2e-4f);
 
-                sxxR[k] += covAlpha * (xxR - sxxR[k]);
-                syyR[k] += covAlpha * (yyR - syyR[k]);
-                sxyReR[k] += covAlpha * (xyReR - sxyReR[k]);
-                sxyImR[k] += covAlpha * (xyImR - sxyImR[k]);
-                sAtmPowR[k] += covAlpha * (atmPowSumR - sAtmPowR[k]);
+                // 4A. Compute temporally smoothed per-bin coherence and target Soft-Ratio ISS gains
+                float fusionScale = fusionStrength * engageRamp * syncConfidence * clipGuardFactor;
+                for (int k = 1; k < SpectrumBins; k++) {
+                    float freq = binHz[k];
 
-                // Magnitude-Squared Coherence C_xy(t, f) in [0; 1]
-                float cohL = Math.Clamp((sxyReL[k] * sxyReL[k] + sxyImL[k] * sxyImL[k]) / (sxxL[k] * syyL[k] + Epsilon), 0f, 1f);
-                float cohR = Math.Clamp((sxyReR[k] * sxyReR[k] + sxyImR[k] * sxyImR[k]) / (sxxR[k] * syyR[k] + Epsilon), 0f, 1f);
+                    // Compute Atmos stereo projection and total multichannel magnitude at bin k (zero trig)
+                    float atmReL = 0f;
+                    float atmImL = 0f;
+                    float atmReR = 0f;
+                    float atmImR = 0f;
+                    float atmPowSumL = 0f;
+                    float atmPowSumR = 0f;
+                    for (int a = 0; a < activeCount; a++) {
+                        int c = activeChannels[a];
+                        float wL = chWeightL[c];
+                        float wR = chWeightR[c];
+                        Complex x = chSpec[c][k];
+                        float magSq = x.Real * x.Real + x.Imaginary * x.Imaginary;
+                        atmReL += x.Real * wL;
+                        atmImL += x.Imaginary * wL;
+                        atmReR += x.Real * wR;
+                        atmImR += x.Imaginary * wR;
+                        atmPowSumL += magSq * chWeightLSq[c];
+                        atmPowSumR += magSq * chWeightRSq[c];
+                    }
 
-                // Bitstream-guided frequency fusion weight
-                float bandWeight = cachedBandWeight[k];
-                if (bandWeight <= 0.001f) {
+                    // Envelope-locked lossless reference spectrum at bin k
+                    float refReL = refSpecL[k].Real * envelopeGain;
+                    float refImL = refSpecL[k].Imaginary * envelopeGain;
+                    float refReR = refSpecR[k].Real * envelopeGain;
+                    float refImR = refSpecR[k].Imaginary * envelopeGain;
+
+                    float xxL = atmReL * atmReL + atmImL * atmImL;
+                    float yyL = refReL * refReL + refImL * refImL;
+                    float xyReL = atmReL * refReL + atmImL * refImL;
+                    float xyImL = atmImL * refReL - atmReL * refImL;
+
+                    sxxL[k] += covAlpha * (xxL - sxxL[k]);
+                    syyL[k] += covAlpha * (yyL - syyL[k]);
+                    sxyReL[k] += covAlpha * (xyReL - sxyReL[k]);
+                    sxyImL[k] += covAlpha * (xyImL - sxyImL[k]);
+                    sAtmPowL[k] += covAlpha * (atmPowSumL - sAtmPowL[k]);
+
+                    float xxR = atmReR * atmReR + atmImR * atmImR;
+                    float yyR = refReR * refReR + refImR * refImR;
+                    float xyReR = atmReR * refReR + atmImR * refImR;
+                    float xyImR = atmImR * refReR - atmReR * refImR;
+
+                    sxxR[k] += covAlpha * (xxR - sxxR[k]);
+                    syyR[k] += covAlpha * (yyR - syyR[k]);
+                    sxyReR[k] += covAlpha * (xyReR - sxyReR[k]);
+                    sxyImR[k] += covAlpha * (xyImR - sxyImR[k]);
+                    sAtmPowR[k] += covAlpha * (atmPowSumR - sAtmPowR[k]);
+
+                    // Magnitude-Squared Coherence C_xy(t, f) in [0; 1]
+                    float cohL = Math.Clamp((sxyReL[k] * sxyReL[k] + sxyImL[k] * sxyImL[k]) / (sxxL[k] * syyL[k] + Epsilon), 0f, 1f);
+                    float cohR = Math.Clamp((sxyReR[k] * sxyReR[k] + sxyImR[k] * sxyImR[k]) / (sxxR[k] * syyR[k] + Epsilon), 0f, 1f);
+
+                    // Bitstream-guided frequency fusion weight
+                    float bandWeight = cachedBandWeight[k];
+                    if (bandWeight <= 0.001f) {
+                        rawGainL[k] = 1f;
+                        rawGainR[k] = 1f;
+                        continue;
+                    }
+
+                    // Above SPX cutoff, E-AC-3 synthesizes random-phase HF noise so raw cross-phase coherence drops;
+                    // use envelope/Wiener coherence proxy anchored to coupling band coherence while staying conservative.
+                    float effCohL = freq >= spxHz ? MathF.Max(cohL, MathF.Sqrt(cohL) * 0.85f) : cohL;
+                    float effCohR = freq >= spxHz ? MathF.Max(cohR, MathF.Sqrt(cohR) * 0.85f) : cohR;
+
+                    float bwScale = fusionScale * bandWeight;
+                    float alphaL = Math.Clamp(bwScale * effCohL, 0f, 0.92f);
+                    float alphaR = Math.Clamp(bwScale * effCohR, 0f, 0.92f);
+
+                    // Temporally smoothed & noise-floor regularized Soft-Ratio ISS gain (eliminates 187.5 Hz Rayleigh warble/crackle)
+                    float atmMagL = MathF.Sqrt(sAtmPowL[k] + binNoiseFloor);
+                    float atmMagR = MathF.Sqrt(sAtmPowR[k] + binNoiseFloor);
+                    float refMagL = MathF.Sqrt(syyL[k] + binNoiseFloor);
+                    float refMagR = MathF.Sqrt(syyR[k] + binNoiseFloor);
+
+                    float targetRatioL = Math.Clamp(refMagL / atmMagL, 0.45f, 3.2f);
+                    float targetRatioR = Math.Clamp(refMagR / atmMagR, 0.45f, 3.2f);
+
+                    rawGainL[k] = 1f + alphaL * (targetRatioL - 1f);
+                    rawGainR[k] = 1f + alphaR * (targetRatioR - 1f);
+
+                    cohAccum += 0.5f * (effCohL + effCohR);
+                    fusionAccum += 0.5f * (alphaL + alphaR);
+                    activeBinCount++;
+                }
+            } else {
+                // Dry WOLA passthrough when reference is absent or below confidence gate:
+                // reset engage ramp for next attach and taper spectral gains smoothly back to unity 1.0f.
+                engageHops = 0;
+                for (int k = 1; k < SpectrumBins; k++) {
                     rawGainL[k] = 1f;
                     rawGainR[k] = 1f;
-                    continue;
                 }
-
-                // Above SPX cutoff, E-AC-3 synthesizes random-phase HF noise so raw cross-phase coherence drops;
-                // use envelope/Wiener coherence proxy anchored to coupling band coherence while staying conservative.
-                float effCohL = freq >= spxHz ? MathF.Max(cohL, MathF.Sqrt(cohL) * 0.85f) : cohL;
-                float effCohR = freq >= spxHz ? MathF.Max(cohR, MathF.Sqrt(cohR) * 0.85f) : cohR;
-
-                float bwScale = fusionScale * bandWeight;
-                float alphaL = Math.Clamp(bwScale * effCohL, 0f, 0.92f);
-                float alphaR = Math.Clamp(bwScale * effCohR, 0f, 0.92f);
-
-                // Temporally smoothed & noise-floor regularized Soft-Ratio ISS gain (eliminates 187.5 Hz Rayleigh warble/crackle)
-                float atmMagL = MathF.Sqrt(sAtmPowL[k] + binNoiseFloor);
-                float atmMagR = MathF.Sqrt(sAtmPowR[k] + binNoiseFloor);
-                float refMagL = MathF.Sqrt(syyL[k] + binNoiseFloor);
-                float refMagR = MathF.Sqrt(syyR[k] + binNoiseFloor);
-
-                float targetRatioL = Math.Clamp(refMagL / atmMagL, 0.45f, 3.2f);
-                float targetRatioR = Math.Clamp(refMagR / atmMagR, 0.45f, 3.2f);
-
-                rawGainL[k] = 1f + alphaL * (targetRatioL - 1f);
-                rawGainR[k] = 1f + alphaR * (targetRatioR - 1f);
-
-                cohAccum += 0.5f * (effCohL + effCohR);
-                fusionAccum += 0.5f * (alphaL + alphaR);
-                activeBinCount++;
             }
 
             // 4B. 3-bin zero-phase frequency-axis smoothing [0.2, 0.6, 0.2] + asymmetric temporal smoothing
@@ -740,7 +841,7 @@ namespace Cavern.Restoration {
                     Complex x = chSpec[c][k];
                     Complex fused = new Complex(x.Real * chGain, x.Imaginary * chGain);
                     chSpec[c][k] = fused;
-                    if (isSpxBin) {
+                    if (hasRef && isSpxBin) {
                         float preE = x.Real * x.Real + x.Imaginary * x.Imaginary;
                         hfPreEnergy += preE;
                         hfPostEnergy += preE * chGain * chGain;
@@ -791,13 +892,13 @@ namespace Cavern.Restoration {
                 : 0f;
 
             latestTelemetry = new LgsrRuntimeTelemetry {
-                AverageCoherence = avgCoh,
-                ActiveFusionRatio = avgFusion,
+                AverageCoherence = hasRef ? avgCoh : 0f,
+                ActiveFusionRatio = hasRef ? avgFusion : 0f,
                 DynamicEnvelopeLockDb = envLockDb,
-                ClippingGuardActive = clipGuardFactor < 0.92f,
+                ClippingGuardActive = hasRef && clipGuardFactor < 0.92f,
                 EffectiveCouplingHz = cplHz,
                 EffectiveSpxHz = spxHz,
-                RestoredHfEnergyDb = hfDeltaDb
+                RestoredHfEnergyDb = hasRef ? hfDeltaDb : 0f
             };
         }
 

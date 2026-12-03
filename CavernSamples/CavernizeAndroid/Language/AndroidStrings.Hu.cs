@@ -429,5 +429,9 @@ public sealed partial class AndroidStrings {
         d["FlightRecZipFailToast"] = "A zip csomagolása sikertelen: {0}";
         d["FlightRecUploadStartedToast"] = "Felvétel összefoglalójának feltöltése a felhőbe...";
         d["FlightRecAudioNone"] = "Nincs hang";
+        d["FlightRecIncludeVoiceSwitch"] = "Hibamagyarázat rögzítése telefonmikrofonnal (tömörített hang)";
+        d["FlightRecVoicePermDeniedToast"] = "Mikrofonengedély megtagadva — a rögzítő továbbra is menti a naplókat és a kimeneti hangot hangkommentár nélkül.";
+        d["FlightRecVoicePillDesc"] = "Telefonmikrofonos hangkommentár ki/be";
+        d["FlightRecVoiceActiveBadge"] = "MIK";
     }
 }

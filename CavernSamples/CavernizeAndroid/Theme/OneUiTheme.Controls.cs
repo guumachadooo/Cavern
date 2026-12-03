@@ -80,17 +80,28 @@ public static partial class OneUiTheme {
     /// Applies Samsung SeslRecoil tactile press scale physics (100ms down, 350ms spring release).
     /// </summary>
     public static void AttachRecoil(View v, float pressedScale = 0.96f) {
+        if (v == null) {
+            return;
+        }
         v.Touch += (_, e) => {
             e.Handled = false;
+            if (!v.IsAttachedToWindow || e.Event == null) {
+                return;
+            }
             switch (e.Event.ActionMasked) {
                 case MotionEventActions.Down:
-                    v.Animate().ScaleX(pressedScale).ScaleY(pressedScale).SetDuration(100).Start();
+                    v.Animate()?.ScaleX(pressedScale).ScaleY(pressedScale).SetDuration(100).Start();
                     break;
                 case MotionEventActions.Up:
                 case MotionEventActions.Cancel:
-                    v.Animate().ScaleX(1f).ScaleY(1f).SetDuration(350).Start();
+                    v.Animate()?.ScaleX(1f).ScaleY(1f).SetDuration(350).Start();
                     break;
             }
+        };
+        v.ViewDetachedFromWindow += (_, _) => {
+            v.Animate()?.Cancel();
+            v.ScaleX = 1f;
+            v.ScaleY = 1f;
         };
     }
 

@@ -1056,17 +1056,39 @@ public sealed class SpatialSceneHub {
     }
 
     /// <summary>
-    /// Resets stateful stages across Slots 2, 5, and 6 (called on seek, track swap, or stop).
+    /// Clears transient filter, WOLA, and overlap-add tail state across Slots 2, 5, and 6 for an intra-track seek
+    /// while preserving track-level calibration anchors via <see cref="ITransientSeekResettable"/>.
     /// </summary>
-    public void ResetStatefulStages() {
+    public void TransientSeekReset() => ResetStagesInternal(transientSeekOnly: true);
+
+    /// <summary>
+    /// Performs a full track-load / stop reset across Slots 2, 5, and 6, clearing transient buffers and
+    /// track-level calibration anchors.
+    /// </summary>
+    public void FullLoadReset() => ResetStagesInternal(transientSeekOnly: false);
+
+    /// <summary>
+    /// Resets stateful stages across Slots 2, 5, and 6 (delegates to <see cref="FullLoadReset"/>).
+    /// </summary>
+    public void ResetStatefulStages() => FullLoadReset();
+
+    void ResetStagesInternal(bool transientSeekOnly) {
         ISpatialStageProcessor[] stages = stageSnapshot;
         for (int i = 0; i < stages.Length; i++) {
-            stages[i].Reset();
+            if (transientSeekOnly && stages[i] is ITransientSeekResettable seekResettable) {
+                seekResettable.ResetTransientForSeek();
+            } else {
+                stages[i].Reset();
+            }
         }
         ActiveRenderer?.Reset();
         IPostProcessingStage[] post = postSnapshot;
         for (int i = 0; i < post.Length; i++) {
-            post[i].Reset();
+            if (transientSeekOnly && post[i] is ITransientSeekResettable seekResettable) {
+                seekResettable.ResetTransientForSeek();
+            } else {
+                post[i].Reset();
+            }
         }
         ResetV42RealtimeTelemetry();
     }

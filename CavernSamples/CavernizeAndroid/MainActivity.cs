@@ -199,6 +199,7 @@ public partial class MainActivity : Activity, ICavernizeApp {
     int activeTab;
     Handler uiHandler;
     bool uiDestroyed;
+    readonly CancellationTokenSource uiTeardownCts = new();
     volatile bool isActivityResumed;
     volatile bool isRunningUiSelfAudit;
     SystemVolumeBroadcastReceiver systemVolumeReceiver;
@@ -694,6 +695,7 @@ public partial class MainActivity : Activity, ICavernizeApp {
 
     protected override void OnDestroy() {
         uiDestroyed = true;
+        try { uiTeardownCts.Cancel(); } catch { }
         PauseTelemetryTimer();
         floatingRecorderOverlay?.Dispose();
         floatingRecorderOverlay = null;
@@ -750,25 +752,57 @@ public partial class MainActivity : Activity, ICavernizeApp {
         base.OnDestroy();
     }
 
-    void RunOnUiThreadSync(Action action) {
+    void RunOnUiThreadSync(Action action) => RunOnUiThreadSync(action, 15000, default);
+
+    void RunOnUiThreadSync(Action action, int timeoutMs = 15000, CancellationToken ct = default) {
+        if (action == null) {
+            return;
+        }
+        if (ct.IsCancellationRequested || uiDestroyed || IsFinishing || IsDestroyed || uiTeardownCts.IsCancellationRequested) {
+            throw new System.OperationCanceledException(ct.IsCancellationRequested ? ct : uiTeardownCts.Token);
+        }
         if (Looper.MainLooper == Looper.MyLooper()) {
             action();
             return;
         }
+        int effectiveTimeoutMs = timeoutMs == Timeout.Infinite ? Timeout.Infinite : Math.Max(1, timeoutMs);
+        using CancellationTokenSource linked = CancellationTokenSource.CreateLinkedTokenSource(ct, uiTeardownCts.Token);
         using ManualResetEventSlim done = new(false);
+        int doneDisposed = 0;
+        bool skipped = false;
         Exception caught = null;
+        void SignalDone() {
+            if (Volatile.Read(ref doneDisposed) != 0) {
+                return;
+            }
+            try { done.Set(); } catch (ObjectDisposedException) { }
+        }
         RunOnUiThread(() => {
+            if (Volatile.Read(ref doneDisposed) != 0 || uiDestroyed || IsFinishing || IsDestroyed || uiTeardownCts.IsCancellationRequested || ct.IsCancellationRequested) {
+                skipped = true;
+                SignalDone();
+                return;
+            }
             try {
                 action();
             } catch (Exception ex) {
                 caught = ex;
             } finally {
-                done.Set();
+                SignalDone();
             }
         });
-        done.Wait();
+        try {
+            if (!done.Wait(effectiveTimeoutMs, linked.Token)) {
+                throw new TimeoutException($"RunOnUiThreadSync timed out after {effectiveTimeoutMs}ms.");
+            }
+        } finally {
+            Volatile.Write(ref doneDisposed, 1);
+        }
         if (caught != null) {
             throw caught;
+        }
+        if (skipped) {
+            throw new System.OperationCanceledException(ct.IsCancellationRequested ? ct : uiTeardownCts.Token);
         }
     }
 
@@ -960,6 +994,7 @@ public partial class MainActivity : Activity, ICavernizeApp {
             uiHandler,
             () => new FlightRecorderStartOptions {
                 IncludeDuplexInput = store?.FloatingRecorderIncludeDuplexInput == true,
+                IncludeVoiceNarration = store?.FloatingRecorderIncludeVoiceNarration == true,
                 CompressAudioToFlac = true,
                 SettingsStore = store,
                 AudioOutput = audioOutput,
@@ -970,7 +1005,8 @@ public partial class MainActivity : Activity, ICavernizeApp {
                 if (!uiDestroyed) {
                     RunOnUiThread(RefreshFlightRecorderUi);
                 }
-            });
+            },
+            EnsureVoiceNarrationMicPermissionFromOverlay);
         floatingRecorderOverlay.UpdateInsets(insetLeftPx, insetTopPx, insetRightPx, insetBarsBottomPx);
         floatingRecorderOverlay.SetEnabled(store.FloatingRecorderEnabled);
     }

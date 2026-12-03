@@ -113,10 +113,12 @@ using Cavern.Neural;
 using Cavern.ProAudio;
 using Cavern.Remapping;
 using Cavern.Rendering;
+using Cavern.Restoration;
 using Cavern.Spatial;
 using Cavern.Utilities;
 using Cavern.Virtualizer;
 using Cavern.VocalChain;
+using Cavern.Waveforms;
 using Complex = Cavern.Utilities.Complex;
 using Cavernize.Logic.CavernSettings;
 using Cavernize.Logic.Models;
@@ -6778,6 +6780,150 @@ RunTest("T79_W2_DiagnosticAudioTapWriterEnospcCallback", () => {
     }
 });
 
+RunTest("T80_W3_TransientSeekReset_PreservesPrimedLufs_And_MicroLag", () => {
+    const int sr = 48000;
+    Bs1770LoudnessPostProcessingStage stage = new() { IsEnabled = true };
+    stage.ApplyParameters(LoudnessNormalizationMode.AtmosMusicMinus18, respectDialnorm: true);
+    stage.Configure(sr, 2);
+    stage.PrimeInitialTrackLoudnessLufs(-14.2f);
+    Assert(stage is ITransientSeekResettable, "W3 T80: Bs1770LoudnessPostProcessingStage must implement ITransientSeekResettable");
+
+    float[] buf = new float[256 * 2];
+    for (int i = 0; i < 256; i++) {
+        float s = 0.25f * MathF.Sin(2f * MathF.PI * 1000f * i / sr);
+        buf[i * 2] = s;
+        buf[i * 2 + 1] = s;
+    }
+    stage.ProcessInterleaved(buf, 0, 256, 2, null);
+
+    stage.ResetTransientForSeek();
+    Assert(stage.HasPrimedTrackLoudness && MathF.Abs(stage.PrimedTrackLufs - (-14.2f)) < 0.01f,
+        $"W3 T80: ResetTransientForSeek must preserve primed LUFS (-14.2), got has={stage.HasPrimedTrackLoudness}, lufs={stage.PrimedTrackLufs}");
+
+    stage.Reset();
+    Assert(!stage.HasPrimedTrackLoudness, "W3 T80: full Reset() must clear primed LUFS");
+
+    // Verify SpatialSceneHub.TransientSeekReset() vs FullLoadReset() routing
+    SpatialSceneHub hub = new();
+    Bs1770LoudnessPostProcessingStage hubStage = new() { IsEnabled = true };
+    hubStage.ApplyParameters(LoudnessNormalizationMode.AtmosMusicMinus18, respectDialnorm: true);
+    hubStage.Configure(sr, 2);
+    hubStage.PrimeInitialTrackLoudnessLufs(-14.2f);
+    hub.RegisterPostProcessingStage(hubStage);
+    hubStage.ProcessInterleaved(buf, 0, 256, 2, null);
+
+    hub.TransientSeekReset();
+    Assert(hubStage.HasPrimedTrackLoudness && MathF.Abs(hubStage.PrimedTrackLufs - (-14.2f)) < 0.01f,
+        $"W3 T80: SpatialSceneHub.TransientSeekReset() must preserve primed LUFS, got has={hubStage.HasPrimedTrackLoudness}");
+
+    hub.FullLoadReset();
+    Assert(!hubStage.HasPrimedTrackLoudness, "W3 T80: SpatialSceneHub.FullLoadReset() must clear primed LUFS");
+});
+
+RunTest("T81_W3_LgsrClicklessResetTransient_And_StandbySmoothStart", () => {
+    const int sr = 48000;
+    const int block = 256;
+    using LgsrSpectralFusionEngine lgsr = new(sr, 2) {
+        IsEnabled = true,
+        FusionStrength = 0.8f
+    };
+
+    float[][] bus = new float[2][];
+    bus[0] = new float[block];
+    bus[1] = new float[block];
+    bool[] isLfe = new bool[2];
+
+    float prevOutL = 0f;
+    float maxStepDiff = 0f;
+    long sampleIdx = 0;
+    for (int b = 0; b < 3; b++) {
+        for (int i = 0; i < block; i++) {
+            float s = 0.5f * MathF.Sin(2f * MathF.PI * 440f * sampleIdx / sr);
+            bus[0][i] = s;
+            bus[1][i] = s;
+            sampleIdx++;
+        }
+        lgsr.ProcessStandbyDelayInPlace(bus, isLfe, 2, block);
+        for (int i = 0; i < block; i++) {
+            float cur = bus[0][i];
+            Assert(float.IsFinite(cur), "W3 T81: LGSR standby output must be finite");
+            float diff = MathF.Abs(cur - prevOutL);
+            if (diff > maxStepDiff) {
+                maxStepDiff = diff;
+            }
+            prevOutL = cur;
+        }
+    }
+
+    Assert(lgsr.IsStandbyPrimed, "W3 T81: 3x256 blocks must prime LGSR standby delay line");
+    Assert(maxStepDiff < 0.08f, $"W3 T81: startup ramp step jump too large (maxDiff={maxStepDiff:F5})");
+
+    lgsr.ResetTransientForSeek();
+    Assert(lgsr.CurrentHopFill == 0 && !lgsr.IsStandbyPrimed,
+        $"W3 T81: ResetTransientForSeek must reset hop/standby state (hop={lgsr.CurrentHopFill}, primed={lgsr.IsStandbyPrimed})");
+});
+
+RunTest("T82_W3_HrirKaiserSinc_RateScaledTaps_And_ItdDelay", () => {
+    int taps48 = MinimumPhaseHrir.GetMaxAnechoicTaps(48000);
+    int taps96 = MinimumPhaseHrir.GetMaxAnechoicTaps(96000);
+    Assert(taps48 == 1024, $"W3 T82: expected 1024 anechoic taps at 48 kHz, got {taps48}");
+    Assert(taps96 >= 2048, $"W3 T82: expected >=2048 anechoic taps at 96 kHz, got {taps96}");
+
+    // 2-ch concatenated 96 kHz stereo HRIR (FL at 0, FR at 512) with 16-sample ITD -> resampled to 48 kHz
+    float[] chL = new float[1024];
+    float[] chR = new float[1024];
+    chL[0] = 1.0f;
+    chR[16] = 0.7f;
+    chL[512 + 16] = 0.7f;
+    chR[512] = 1.0f;
+    MultichannelWaveform wf = new(chL, chR);
+    ParsedWavHrirSet parsed = ImpulciferHrirParser.Parse(wf, 96000, 48000);
+    Assert(parsed.SampleRate == 48000 && parsed.Speakers.Length == 2 && !parsed.IsBrir,
+        $"W3 T82: unexpected parsed HRIR metadata sr={parsed.SampleRate}, speakers={parsed.Speakers.Length}, brir={parsed.IsBrir}");
+
+    double totalEnergy = 0.0;
+    float maxAbs = 0f;
+    foreach (MeasuredHrirSpeaker sp in parsed.Speakers) {
+        foreach (float v in sp.LeftIr) {
+            Assert(float.IsFinite(v), "W3 T82: non-finite resampled left IR sample");
+            maxAbs = MathF.Max(maxAbs, MathF.Abs(v));
+            totalEnergy += v * v;
+        }
+        foreach (float v in sp.RightIr) {
+            Assert(float.IsFinite(v), "W3 T82: non-finite resampled right IR sample");
+            maxAbs = MathF.Max(maxAbs, MathF.Abs(v));
+            totalEnergy += v * v;
+        }
+    }
+    Assert(totalEnergy > 0.5 && maxAbs <= 2.0f,
+        $"W3 T82: resampled HRIR energy/clipping out of range (energy={totalEnergy:F3}, maxAbs={maxAbs:F3})");
+
+    // Verify 96 kHz 1536-tap (>1024, <=2048) anechoic HRIR still receives minimum-phase + ITD delay
+    float[] ir96L = new float[1536];
+    float[] ir96R = new float[1536];
+    ir96L[10] = 1.0f;
+    ir96R[34] = 0.8f; // 24 samples = 0.25 ms ITD at 96 kHz
+    MinimumPhaseHrir.ConvertPair(ir96L, ir96R, out float[] minL, out float[] minR, 96000);
+    int peakL = 0, peakR = 0;
+    for (int i = 1; i < minL.Length; i++) if (MathF.Abs(minL[i]) > MathF.Abs(minL[peakL])) peakL = i;
+    for (int i = 1; i < minR.Length; i++) if (MathF.Abs(minR[i]) > MathF.Abs(minR[peakR])) peakR = i;
+    Assert(peakR > peakL, $"W3 T82: 96 kHz ITD delay must keep right peak after left peak (peakL={peakL}, peakR={peakR})");
+});
+
+RunTest("T83_W3_VirtualizerFilterResetOrder_And_PipelineTails", () => {
+    using (VirtualizerFilter.BeginStaticStateScope()) {
+        VirtualizerFilter.Override(new[] { VirtualChannel.CreateLFE() }, 96000);
+        Assert(VirtualizerFilter.FilterSampleRate == 96000,
+            $"W3 T83: Override should set FilterSampleRate=96000, got {VirtualizerFilter.FilterSampleRate}");
+        VirtualizerFilter.Reset(false);
+        Assert(VirtualizerFilter.FilterSampleRate == 48000,
+            $"W3 T83: Reset(false) must restore FilterSampleRate=48000 before GetDefaultHRIRSet, got {VirtualizerFilter.FilterSampleRate}");
+        VirtualizerFilter vf = new();
+        vf.SetLayout();
+        vf.ResetPipelineTails();
+    }
+});
+
 if (!string.IsNullOrEmpty(testFilter) && passed == 0) {
     Console.WriteLine($"NO_CS_TESTS_MATCHED filter='{testFilter}'");
     return 0;
@@ -7601,7 +7747,7 @@ def _py_stage2_runtime_stability_contracts() -> None:
 
 
 def _py_stage3_audio_ai_mvsep_cntc_contracts() -> None:
-    settings_neural = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.Settings.Neural.cs").read_text(encoding="utf-8")
+    settings_neural = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.Settings.Neural.cs").read_text(encoding="utf-8") + "\n" + (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.Settings.NeuralModals.cs").read_text(encoding="utf-8")
     for tok in ("ShowMvsepCloudConfigModal", "ShowNeuralTrackCacheBrowserModal", "neuralExecBackendSelector", "neuralStudioBundleSelector", "neuralTrackCacheEnabledSwitch"):
         assert tok in settings_neural, f"Missing {tok} in MainActivity.Settings.Neural.cs"
 
@@ -7929,7 +8075,7 @@ def _py_stage7_ui_ai_org_motion_stability_contracts() -> None:
     store_src = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Services" / "AppSettingsStore.cs").read_text(encoding="utf-8")
     for tok in ("AiComputeBudgetTier", "SyncPrimarySlotFromTaskSlots", "AndroidRuntimeTelemetry.SetComputeBudgetTier"):
         assert tok in store_src, f"Q4/Q5 failed: missing {tok} in AppSettingsStore.cs"
-    neural_ui = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.Settings.Neural.cs").read_text(encoding="utf-8")
+    neural_ui = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.Settings.Neural.cs").read_text(encoding="utf-8") + "\n" + (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.Settings.NeuralModals.cs").read_text(encoding="utf-8")
     for tok in ("neuralComputeBudgetSelector", "NeuralOrchestrationAutoLockedHint", "NeuralGroupMultiStem", "NeuralModelAutoLockedTag", "if (toggleEnsemble)"):
         assert tok in neural_ui, f"Q4/Q5 failed: missing {tok} in MainActivity.Settings.Neural.cs"
     player_tab = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.PlayerTab.cs").read_text(encoding="utf-8")
@@ -8320,7 +8466,7 @@ def _py_stage14_v4_1_reform_p0_contracts() -> None:
     # P0-6: 2-step destructive confirmation helper wired across all destructive actions + 4-lang parity
     ui_helpers = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.UiHelpers.cs").read_text(encoding="utf-8")
     assert "void ConfirmDestructiveAction(" in ui_helpers, "V4.1 ConfirmDestructiveAction helper missing in MainActivity.UiHelpers.cs"
-    neural_ui = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.Settings.Neural.cs").read_text(encoding="utf-8")
+    neural_ui = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.Settings.Neural.cs").read_text(encoding="utf-8") + "\n" + (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.Settings.NeuralModals.cs").read_text(encoding="utf-8")
     assert neural_ui.count("ConfirmDestructiveAction(") >= 7, "V4.1 MainActivity.Settings.Neural.cs must guard all 7 destructive actions with ConfirmDestructiveAction"
     wf_src = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.NeuralWorkflows.cs").read_text(encoding="utf-8") + "\n" + (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.NeuralWorkflows.Cache.cs").read_text(encoding="utf-8")
     assert wf_src.count("ConfirmDestructiveAction(") >= 2, "V4.1 MainActivity.NeuralWorkflows.cs must guard variant/track cache deletions with ConfirmDestructiveAction"
@@ -8628,7 +8774,7 @@ def _py_stage21_qa_v3_chaos_headroom_scarlett_contracts() -> None:
     assert "class QaFailClosedHttpHandler : DelegatingHandler" in mvsep_cs and "EvaluateBootLeaseGuard(" in mvsep_cs
     store_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Services" / "AppSettingsStore.cs").read_text(encoding="utf-8")
     assert "QaMvsepBlockUntilUtcMs" in store_cs and "EnforceQaMvsepBootLeaseGuard(" in store_cs
-    neural_ui = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.Settings.Neural.cs").read_text(encoding="utf-8")
+    neural_ui = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.Settings.Neural.cs").read_text(encoding="utf-8") + "\n" + (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.Settings.NeuralModals.cs").read_text(encoding="utf-8")
     assert "IsQaMvsepBlockActive" in neural_ui and "IsQaCloudBlockActive" in neural_ui
     svc_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Services" / "LiveDiagnosticBridgeService.cs").read_text(encoding="utf-8")
     assert "MutexSnapshot = 55" in svc_cs
@@ -9194,6 +9340,177 @@ def _py_stage31_w2_mvsep_sm_parallel_download_contracts() -> None:
     )
 
 
+def _py_stage32_w3_android_audio_output_spsc_and_locks() -> None:
+    """Verify Wave 3 AndroidAudioOutput SPSC Peek/CommitRead, hw/dsp rate split, sinkIoLock/diagLock, and PathB/mic ownership."""
+    audio_dir = REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Audio"
+    out_cs = (audio_dir / "AndroidAudioOutput.cs").read_text(encoding="utf-8")
+    tpt_cs = (audio_dir / "AndroidAudioOutput.TransportAndTelemetry.cs").read_text(encoding="utf-8")
+    combined = out_cs + "\n" + tpt_cs
+    for tok in (
+        "Peek(",
+        "CommitRead(",
+        "ConsumeFadeInOnCommit(",
+        "flushReqEpoch",
+        "hwSampleRate",
+        "dspSampleRate",
+        "PolyphaseSincResampler",
+        "sinkIoLock",
+        "diagLock",
+        "NotifyPathBFileDescriptorState(ownedByPathB: false)",
+        "fallbackMicOwnsStreamingFlag",
+    ):
+        assert tok in combined, f"W3 AndroidAudioOutput missing {tok}"
+    assert "ConsumeFadeInOnCommit(" in tpt_cs, "W3 TransportAndTelemetry must define/call ConsumeFadeInOnCommit("
+
+
+def _py_stage33_w3_twin_bs775_and_analyzer_cancel() -> None:
+    """Verify Wave 3 LosslessTwinDiscoveryService BS.775 downmix & AudioQualityAnalyzer cancellation/cleanup."""
+    svc_dir = REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Services"
+    twin_cs = (svc_dir / "LosslessTwinDiscoveryService.cs").read_text(encoding="utf-8")
+    for tok in ("ChannelPrototype.GetStandardMatrix", "drc_scale", "pan=", "OutputFormatChanged"):
+        assert tok in twin_cs, f"W3 LosslessTwinDiscoveryService missing {tok}"
+
+    qa_cs = (svc_dir / "AudioQualityAnalyzer.cs").read_text(encoding="utf-8")
+    qa_loud_cs = (svc_dir / "AudioQualityAnalyzer.Loudness.cs").read_text(encoding="utf-8")
+    for name, src in (("AudioQualityAnalyzer.cs", qa_cs), ("AudioQualityAnalyzer.Loudness.cs", qa_loud_cs)):
+        assert re.search(r"CancellationToken\s+ct\b", src), f"W3 {name} missing CancellationToken ct parameter"
+        assert "OperationCanceledException" in src, f"W3 {name} must rethrow OperationCanceledException"
+    assert "!codecFaulted" in qa_loud_cs and "codec?.Stop()" in qa_loud_cs, (
+        "W3 AudioQualityAnalyzer.Loudness.cs must gate codec.Stop() on !codecFaulted"
+    )
+    assert "drainRetries" in qa_loud_cs, "W3 AudioQualityAnalyzer.Loudness.cs missing drainRetries bound"
+
+
+def _py_stage34_w4_neural_modals_offui_and_selfaudit() -> None:
+    """Verify Wave 4 NeuralModals split, off-UI Task.Run scans, and memory-only SelfAudit Pro restore."""
+    android_root = REPO_ROOT / "CavernSamples" / "CavernizeAndroid"
+    modals_path = android_root / "MainActivity.Settings.NeuralModals.cs"
+    neural_path = android_root / "MainActivity.Settings.Neural.cs"
+    assert modals_path.is_file(), "W4 MainActivity.Settings.NeuralModals.cs missing"
+    modals_lines = len(modals_path.read_text(encoding="utf-8").splitlines())
+    neural_txt = neural_path.read_text(encoding="utf-8")
+    neural_lines = len(neural_txt.splitlines())
+    assert modals_lines < 1200, f"W4 MainActivity.Settings.NeuralModals.cs too large ({modals_lines}L >= 1200L)"
+    assert neural_lines < 1400, f"W4 MainActivity.Settings.Neural.cs too large ({neural_lines}L >= 1400L)"
+    assert "Task.Run(" in neural_txt, "W4 MainActivity.Settings.Neural.cs must offload ONNX/CNTC dir scans via Task.Run"
+
+    core_cs = (android_root / "MainActivity.Settings.Core.cs").read_text(encoding="utf-8")
+    audit_cs = (android_root / "MainActivity.SelfAudit.cs").read_text(encoding="utf-8")
+    for tok in ("SetSettingsProModeForAudit", "suppressSettingsSearchTextChanged"):
+        assert tok in core_cs and tok in audit_cs, f"W4 missing {tok} across Core/SelfAudit"
+    for tok in ("isAdvancedExpanded", "isNeuralProExpanded"):
+        assert tok in audit_cs, f"W4 SelfAudit missing {tok} restore"
+
+
+def _py_stage35_w4_mediastore_oneui_detach_and_boundedsync() -> None:
+    """Verify Wave 4 versioned MediaStore APK publish, OneUI detach/activity guards, and bounded UI/Wait sync."""
+    android_root = REPO_ROOT / "CavernSamples" / "CavernizeAndroid"
+    helper_cs = (android_root / "Services" / "AndroidFileHelper.cs").read_text(encoding="utf-8")
+    assert "PublishApkToDownloads" in helper_cs and "bool deleteStaging = true" in helper_cs, (
+        "W4 AndroidFileHelper.cs must expose PublishApkToDownloads & deleteStaging = true"
+    )
+    upd_cs = (android_root / "Services" / "AppUpdateService.cs").read_text(encoding="utf-8")
+    assert "PublishApkToDownloads" in upd_cs and "0x50" in upd_cs, (
+        "W4 AppUpdateService.cs must call PublishApkToDownloads and check ZIP magic 0x50"
+    )
+
+    comp_cs = (android_root / "Views" / "OneUiComponents.cs").read_text(encoding="utf-8")
+    for tok in ("IsFinishing", "IsDestroyed", "OnDetachedFromWindow"):
+        assert tok in comp_cs, f"W4 OneUiComponents.cs missing {tok}"
+    ctrl_cs = (android_root / "Theme" / "OneUiTheme.Controls.cs").read_text(encoding="utf-8")
+    assert "ViewDetachedFromWindow" in ctrl_cs and "Dispose(bool disposing)" in ctrl_cs, (
+        "W4 OneUiTheme.Controls.cs must detach listeners and release cached bitmaps in Dispose"
+    )
+
+    main_cs = (android_root / "MainActivity.cs").read_text(encoding="utf-8")
+    assert "uiTeardownCts" in main_cs and re.search(r"void\s+RunOnUiThreadSync\([^)]*int\s+timeoutMs", main_cs), (
+        "W4 MainActivity.cs must define uiTeardownCts & bounded RunOnUiThreadSync"
+    )
+    conv_cs = (android_root / "MainActivity.ConverterTab.cs").read_text(encoding="utf-8")
+    assert re.search(r"mre\.Wait\(TimeSpan\.FromSeconds\(", conv_cs), (
+        "W4 MainActivity.ConverterTab.cs must bound TrueHD license Wait with TimeSpan"
+    )
+
+
+def _py_stage36_w64_8_flight_recorder_compact_voice_narration() -> None:
+    """Verify W64.8 Flight Recorder compact Opus voice narration across settings, recorder, overlay, bridge, CLI, and L10n."""
+    android_root = REPO_ROOT / "CavernSamples" / "CavernizeAndroid"
+    for fname in ("AppSettingsStore.cs", "AppSettingsStore.Schema.cs"):
+        src = (android_root / "Services" / fname).read_text(encoding="utf-8")
+        assert "FloatingRecorderIncludeVoiceNarration" in src, (
+            f"W64.8 {fname} missing FloatingRecorderIncludeVoiceNarration"
+        )
+
+    rec_cs = (android_root / "Services" / "DiagnosticFlightRecorderService.cs").read_text(encoding="utf-8")
+    for tok in ("PhoneMicNarrationCapture", "TryCompressVoiceNarration", "libopus", "BuiltinMic", "VoiceNarrationFile"):
+        assert tok in rec_cs, f"W64.8 DiagnosticFlightRecorderService.cs missing {tok}"
+
+    ov_cs = (android_root / "Views" / "FloatingRecorderOverlayController.cs").read_text(encoding="utf-8")
+    for tok in ("micToggleBtn", "TapTarget.MicToggle", "RefreshVoiceToggleVisuals"):
+        assert tok in ov_cs, f"W64.8 FloatingRecorderOverlayController.cs missing {tok}"
+
+    cmds_cs = (android_root / "Services" / "LiveDiagnosticBridgeService.Commands.cs").read_text(encoding="utf-8")
+    assert "narrationAudioBlob" in cmds_cs and "narrationAudio" in cmds_cs, (
+        "W64.8 LiveDiagnosticBridgeService.Commands.cs missing narrationAudioBlob/narrationAudio"
+    )
+    client_py = (REPO_ROOT / ".agents" / "agent" / "omni_agent_client.py").read_text(encoding="utf-8")
+    assert "narrationAudioBlob" in client_py and "narrationAudio" in client_py, (
+        "W64.8 omni_agent_client.py missing narrationAudioBlob/narrationAudio"
+    )
+
+    voice_keys = (
+        "FlightRecIncludeVoiceSwitch",
+        "FlightRecVoiceActiveBadge",
+        "FlightRecVoicePermDeniedToast",
+        "FlightRecVoicePillDesc",
+    )
+    for lang_file in ("AndroidStrings.cs", "AndroidStrings.PtBr.cs", "AndroidStrings.Hu.cs", "AndroidStrings.Zh.cs"):
+        lsrc = (android_root / "Language" / lang_file).read_text(encoding="utf-8")
+        for k in voice_keys:
+            assert f'"{k}"' in lsrc, f"W64.8 missing key {k} in {lang_file}"
+
+
+def _py_stage37_qa1_audiotrack_deadlock_resampler_tail_and_voice_join_race() -> None:
+    """Verify QA1 fixes: non-blocking AudioTrack writes + Stop()-before-lock, resampler tail preservation, and VoiceCapture finalizeLock."""
+    android_root = REPO_ROOT / "CavernSamples" / "CavernizeAndroid"
+    out_cs = (android_root / "Audio" / "AndroidAudioOutput.cs").read_text(encoding="utf-8")
+    tpt_cs = (android_root / "Audio" / "AndroidAudioOutput.TransportAndTelemetry.cs").read_text(encoding="utf-8")
+    rec_cs = (android_root / "Services" / "DiagnosticFlightRecorderService.cs").read_text(encoding="utf-8")
+
+    # 1. Deadlock fix: zero WriteMode.Blocking, post-render playback check, PlayState gate, and ReleaseTrack Stop() before sinkIoLock
+    assert "WriteMode.Blocking" not in out_cs, "QA1: AndroidAudioOutput.cs must not use WriteMode.Blocking"
+    assert "WriteMode.NonBlocking" in out_cs, "QA1: AndroidAudioOutput.cs must use WriteMode.NonBlocking"
+    assert "volatile AudioTrack audioTrack;" in out_cs, "QA1: audioTrack must be volatile for Interlocked.Exchange"
+    assert re.search(r"RenderBlockInstrumented\(framesToRequest,\s*siteIndex:\s*1\);[\s\S]{0,180}IsLiveMonitoringOrCalibrating", out_cs), (
+        "QA1: AudioLoop steady-state must recheck engine.IsPlaying || engine.IsLiveMonitoringOrCalibrating after RenderBlockInstrumented"
+    )
+    assert re.search(r"RenderBlockInstrumented\(framesToRequest,\s*siteIndex:\s*0\);[\s\S]{0,200}IsLiveMonitoringOrCalibrating", out_cs), (
+        "QA1: AudioLoop pre-fill must recheck engine.IsPlaying || engine.IsLiveMonitoringOrCalibrating after RenderBlockInstrumented"
+    )
+    assert re.search(r"allowStoppedPrefill[\s\S]{0,600}track\.PlayState\s*!=\s*PlayState\.Playing", out_cs), (
+        "QA1: WriteBlockZeroGc must skip writes on non-Playing track unless allowStoppedPrefill"
+    )
+    assert re.search(
+        r"Interlocked\.Exchange\(ref\s+audioTrack,\s*null\)[\s\S]{0,220}toDispose\??\.Stop\(\)[\s\S]{0,220}lock\s*\(sinkIoLock\)",
+        tpt_cs,
+    ), "QA1: ReleaseTrack() must exchange audioTrack and call toDispose.Stop() before acquiring sinkIoLock"
+
+    # 2. Resampler tail drop fix
+    assert "outputResamplePendingIn" in out_cs, "QA1: ConvertDspToHardwareRate must buffer pending input via outputResamplePendingIn"
+    assert not re.search(r"outputResampleInputBalance\s*-\s*safeIn", out_cs), (
+        "QA1: ConvertDspToHardwareRate must not subtract safeIn when outFrames == 0"
+    )
+    assert "fallbackMicPendingIn" in tpt_cs, "QA1: FallbackMicCaptureLoop must preserve pending samples via fallbackMicPendingIn"
+
+    # 3. PhoneMicNarrationCapture Join timeout manifest race fix
+    assert re.search(r"finalizeLock[\s\S]{0,300}loopFinished[\s\S]{0,300}captureAbandoned", rec_cs), (
+        "QA1: PhoneMicNarrationCapture must synchronize StopAndFinalize and CaptureLoop via finalizeLock"
+    )
+    assert re.search(r"captureAbandoned[\s\S]{0,200}File\.Delete\(tempWavPath\)", rec_cs), (
+        "QA1: CaptureLoop finally must delete tempWavPath if StopAndFinalize abandoned capture after Join timeout"
+    )
+
+
 PYTHON_CHECKS = [
     ("PY_StudioExportLifecycle_StreamingExportSink_FlacVsLgsr", _py_studio_export_lifecycle_check),
     ("PY_SpatialChoreo_SpatialGovernor_CntcAndMoodDigest", _py_spatial_choreo_cntc_and_mood_check),
@@ -9228,6 +9545,12 @@ PYTHON_CHECKS = [
     ("PY_T29_W64_2_To_W64_5_Overlay_Hooks_Ui_L10n_Bridge_Contracts", _py_stage29_w64_2_to_w64_5_overlay_hooks_ui_bridge_contracts),
     ("PY_T30_W2_TwoPhaseHotSwap_FgsLifecycle_Enospc_And_OverlayContracts", _py_stage30_w2_hotswap_fgs_enospc_overlay_contracts),
     ("PY_T31_W2_MvsepTerminalSm_ParallelDownload_And_TempSweepContracts", _py_stage31_w2_mvsep_sm_parallel_download_contracts),
+    ("PY_T32_W3_AndroidAudioOutput_SpscPeekCommit_HwDspSplit_And_Locks", _py_stage32_w3_android_audio_output_spsc_and_locks),
+    ("PY_T33_W3_TwinDiscoveryBs775Downmix_And_AnalyzerCancelLeak", _py_stage33_w3_twin_bs775_and_analyzer_cancel),
+    ("PY_T34_W4_NeuralModalsSplit_OffUiIo_And_SelfAuditRestore", _py_stage34_w4_neural_modals_offui_and_selfaudit),
+    ("PY_T35_W4_MediaStoreApkVersioning_OneUiDetach_And_BoundedSync", _py_stage35_w4_mediastore_oneui_detach_and_boundedsync),
+    ("PY_T36_W64_8_FlightRecorderCompactVoiceNarration", _py_stage36_w64_8_flight_recorder_compact_voice_narration),
+    ("PY_T37_QA1_AudioTrackDeadlock_ResamplerTail_And_VoiceJoinRace", _py_stage37_qa1_audiotrack_deadlock_resampler_tail_and_voice_join_race),
 ]
 
 

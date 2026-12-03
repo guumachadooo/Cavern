@@ -793,6 +793,12 @@ public partial class MainActivity {
         return false;
     }
 
+    internal bool EnsureVoiceNarrationMicPermissionFromOverlay() {
+        bool granted = RequestRecordAudioPermissionIfNeeded();
+        RefreshFlightRecorderUi();
+        return granted;
+    }
+
     bool HasAnyMediaReadPermission() {
         if (OperatingSystem.IsAndroidVersionAtLeast(33)) {
             return CheckSelfPermission(Manifest.Permission.ReadMediaAudio) == Permission.Granted ||
@@ -819,7 +825,15 @@ public partial class MainActivity {
         } else if (requestCode == ReqRecordAudioPermission) {
             bool granted = grantResults != null && grantResults.Length > 0 && grantResults[0] == Permission.Granted;
             if (!granted) {
-                ShowToast(S["ProAudioMicPermNeededToast"]);
+                if (store?.FloatingRecorderIncludeVoiceNarration == true) {
+                    ShowToast(S["FlightRecVoicePermDeniedToast"]);
+                } else {
+                    ShowToast(S["ProAudioMicPermNeededToast"]);
+                }
+            }
+            if (store?.FloatingRecorderIncludeVoiceNarration == true) {
+                RefreshFlightRecorderUi();
+                floatingRecorderOverlay?.RefreshVoiceToggleVisuals();
             }
             audioOutput?.ApplyProAudioConfig(store.BuildProAudioConfig());
             RefreshProAudioUi();

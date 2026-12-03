@@ -304,45 +304,72 @@ public static class AppUpdateService {
         string downloadUrl,
         long expectedBytes,
         Action<double, string> onProgress,
+        string remoteVersion = null,
         CancellationToken token = default) {
         if (string.IsNullOrWhiteSpace(downloadUrl)) {
             throw new InvalidOperationException("Download URL not found in GitHub release.");
         }
 
         string updatesDir = ApkFileProvider.GetUpdatesDirectory(context);
+        // Prune stale update artifacts before staging a fresh APK download
+        try {
+            foreach (string staleFile in Directory.EnumerateFiles(updatesDir)) {
+                try { File.Delete(staleFile); } catch { }
+            }
+        } catch {
+            // Best-effort stale cache prune
+        }
+
         string finalApk = Path.Combine(updatesDir, TargetAssetName);
         string tempApk = finalApk + ".part";
-        if (File.Exists(tempApk)) {
-            File.Delete(tempApk);
-        }
 
         using HttpClient dlClient = new() { Timeout = TimeSpan.FromMinutes(10) };
         dlClient.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue(UserAgentProductName, UserAgentProductVersion));
 
-        using HttpResponseMessage resp = await dlClient.GetAsync(downloadUrl, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
-        resp.EnsureSuccessStatusCode();
+        try {
+            using HttpResponseMessage resp = await dlClient.GetAsync(downloadUrl, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
+            resp.EnsureSuccessStatusCode();
 
-        long totalBytes = resp.Content.Headers.ContentLength ?? expectedBytes;
-        await using (Stream src = await resp.Content.ReadAsStreamAsync(token).ConfigureAwait(false))
-        await using (FileStream dst = File.Create(tempApk)) {
-            byte[] buffer = new byte[65536];
-            long received = 0;
-            long nextUiBytes = 0;
-            int read;
-            while ((read = await src.ReadAsync(buffer, token).ConfigureAwait(false)) > 0) {
-                await dst.WriteAsync(buffer.AsMemory(0, read), token).ConfigureAwait(false);
-                received += read;
-                if (received >= nextUiBytes || (totalBytes > 0 && received >= totalBytes)) {
-                    double frac = totalBytes > 0 ? Math.Clamp(received / (double)totalBytes, 0, 1) : 0;
-                    double rxMb = received / (1024.0 * 1024.0);
-                    double totMb = totalBytes / (1024.0 * 1024.0);
-                    string text = totalBytes > 0
-                        ? $"{rxMb:0.0} MB / {totMb:0.0} MB ({frac:0%})"
-                        : $"{rxMb:0.0} MB";
-                    onProgress?.Invoke(frac, text);
-                    nextUiBytes = received + 200_000;
+            long totalBytes = resp.Content.Headers.ContentLength ?? expectedBytes;
+            await using (Stream src = await resp.Content.ReadAsStreamAsync(token).ConfigureAwait(false))
+            await using (FileStream dst = File.Create(tempApk)) {
+                byte[] buffer = new byte[65536];
+                long received = 0;
+                long nextUiBytes = 0;
+                int read;
+                while ((read = await src.ReadAsync(buffer, token).ConfigureAwait(false)) > 0) {
+                    await dst.WriteAsync(buffer.AsMemory(0, read), token).ConfigureAwait(false);
+                    received += read;
+                    if (received >= nextUiBytes || (totalBytes > 0 && received >= totalBytes)) {
+                        double frac = totalBytes > 0 ? Math.Clamp(received / (double)totalBytes, 0, 1) : 0;
+                        double rxMb = received / (1024.0 * 1024.0);
+                        double totMb = totalBytes / (1024.0 * 1024.0);
+                        string text = totalBytes > 0
+                            ? $"{rxMb:0.0} MB / {totMb:0.0} MB ({frac:0%})"
+                            : $"{rxMb:0.0} MB";
+                        onProgress?.Invoke(frac, text);
+                        nextUiBytes = received + 200_000;
+                    }
                 }
             }
+
+            long downloadedLen = new FileInfo(tempApk).Length;
+            if (downloadedLen <= 65536) {
+                throw new InvalidDataException($"Downloaded update APK is invalid or truncated ({downloadedLen} bytes).");
+            }
+            byte[] magic = new byte[4];
+            int magicRead;
+            using (FileStream magicFs = File.OpenRead(tempApk)) {
+                magicRead = magicFs.Read(magic, 0, 4);
+            }
+            if (magicRead < 4 || magic[0] != 0x50 || magic[1] != 0x4B || magic[2] != 0x03 || magic[3] != 0x04) {
+                throw new InvalidDataException("Downloaded update file is not a valid APK archive.");
+            }
+        } catch {
+            if (File.Exists(tempApk)) {
+                try { File.Delete(tempApk); } catch { }
+            }
+            throw;
         }
 
         if (File.Exists(finalApk)) {
@@ -350,11 +377,13 @@ public static class AppUpdateService {
         }
         File.Move(tempApk, finalApk);
 
-        // Best-effort mirror to public Downloads so user also keeps an accessible APK copy
+        // Best-effort versioned mirror to public Downloads while keeping CacheDir/updates APK intact for installer
+        string versionTag = ExtractVersionString(remoteVersion) ?? ExtractVersionString(downloadUrl) ?? "";
         try {
-            AndroidFileHelper.PublishToDownloads(context, finalApk);
-        } catch {
+            AndroidFileHelper.PublishApkToDownloads(context, finalApk, versionTag);
+        } catch (Exception ex) {
             // Internal CacheDir/updates copy is enough for ApkFileProvider installation
+            AppLogger.Warn($"PublishApkToDownloads skipped: {ex.Message}");
         }
 
         return finalApk;

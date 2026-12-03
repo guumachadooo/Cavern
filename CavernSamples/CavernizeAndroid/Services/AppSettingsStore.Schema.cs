@@ -46,8 +46,8 @@ public sealed class SettingDescriptor {
 }
 
 public sealed partial class AppSettingsStore {
-    /// <summary>Deterministic SHA-256 hash over all 231 canonical setting descriptors.</summary>
-    public const string SettingsSchemaHash = "59cf1914117d41e3bcf48801171a0baffdc5ac892958c3565d3e137fcfece0a0";
+    /// <summary>Deterministic SHA-256 hash over all 232 canonical setting descriptors.</summary>
+    public const string SettingsSchemaHash = "988eb92b9a4bcd453be473d4f5e450e00afc6599d30d5e5d0bf10d0636f7704a";
 
     /// <summary>Canonical typed descriptors for all public <see cref="AppSettingsStore"/> properties.</summary>
     public static readonly SettingDescriptor[] SchemaDescriptors = [
@@ -100,6 +100,7 @@ public sealed partial class AppSettingsStore {
         new("FilterStudioNyquistMatched", "filterStudioNyquistMatched", SettingValueKind.Bool, "true", false, true, static s => s.FilterStudioNyquistMatched = true),
         new("FloatingRecorderEnabled", "floatingRecorderEnabled", SettingValueKind.Bool, "false", false, true, static s => s.FloatingRecorderEnabled = false),
         new("FloatingRecorderIncludeDuplexInput", "floatingRecorderIncludeDuplexIn", SettingValueKind.Bool, "false", false, true, static s => s.FloatingRecorderIncludeDuplexInput = false),
+        new("FloatingRecorderIncludeVoiceNarration", "floatingRecorderIncludeVoiceNarration", SettingValueKind.Bool, "false", false, true, static s => s.FloatingRecorderIncludeVoiceNarration = false),
         new("FloatingRecorderPosXFrac", "floatingRecorderPosXFrac", SettingValueKind.Float, "1.0f", false, true, static s => s.FloatingRecorderPosXFrac = 1.0f),
         new("FloatingRecorderPosYFrac", "floatingRecorderPosYFrac", SettingValueKind.Float, "0.24f", false, true, static s => s.FloatingRecorderPosYFrac = 0.24f),
         new("Force24Bit", "force24Bit", SettingValueKind.Bool, "false", false, true, static s => s.Force24Bit = false),
