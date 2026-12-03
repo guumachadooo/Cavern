@@ -206,6 +206,9 @@ public static class DiagnosticFlightRecorderService {
             if (!DiagnosticRecorderSecurity.TryResolveSafeBundlePath(recordingsRootDir, recId, "", out string bundleDir)) {
                 return (false, "", "Failed to resolve safe recording directory.");
             }
+            if (!AndroidFileHelper.HasSufficientFreeSpace(bundleDir, 128L * 1024L * 1024L, out _, out string spaceErr)) {
+                return (false, "", string.IsNullOrWhiteSpace(spaceErr) ? "Insufficient free storage to start diagnostic recording." : spaceErr);
+            }
 
             try {
                 Directory.CreateDirectory(bundleDir);
@@ -235,6 +238,10 @@ public static class DiagnosticFlightRecorderService {
                 ApplyBackgroundThreadQoS = AndroidRuntimeTelemetry.ApplyBackgroundThreadQoS,
                 ExternalBundleBytesProvider = () => session.EstimatedTextBytes,
                 OnCapReached = reason => OnSessionCapReached(session, reason)
+            },
+            onWriteError: msg => {
+                AppLogger.Warn("RECORDER", $"DiagnosticAudioTapWriter I/O error: {msg}");
+                OnSessionCapReached(session, "enospc");
             });
 
             session.AudioTap = tap;
@@ -351,75 +358,77 @@ public static class DiagnosticFlightRecorderService {
 
             NotifyStateChanged(FlightRecorderState.Finalizing, session.Id);
 
-            if (!string.IsNullOrEmpty(autoStopReason)) {
-                session.MarkAutoStopped(autoStopReason);
-                session.EnqueueEventUnchecked("cap_reached", "RECORDER", $"Auto-stopped by safety ceiling: {autoStopReason}", null);
-            }
-            session.EnqueueEventUnchecked(
-                "session_stop",
-                "RECORDER",
-                $"Recording stopping after {session.ElapsedSeconds:0.00}s",
-                null);
-
-            // 1. Drain and finalize audio tap + text/timeline writers off UI thread
-            DiagnosticAudioTapSummary audioSummary = null;
-            if (tap != null) {
-                audioSummary = await Task.Run(() => {
-                    try {
-                        return tap.StopAndFinalize();
-                    } finally {
-                        tap.Dispose();
-                    }
-                }, CancellationToken.None).ConfigureAwait(false);
-            }
-
-            await Task.Run(() => session.StopAndDrainTextWriters(), CancellationToken.None).ConfigureAwait(false);
-
-            // 2. Capture post-stop telemetry snapshot and own-UID logcat (bounded & redacted)
-            await Task.Run(() => WriteStopTelemetrySnapshot(session), CancellationToken.None).ConfigureAwait(false);
-            await CaptureOwnLogcatSliceAsync(session, ct).ConfigureAwait(false);
-
-            // 3. Optional lossless FLAC compression (degraded floor: keep WAV intact if FFmpeg unavailable or fails)
-            bool flacCompressed = false;
-            string finalAudioOutputFile = audioSummary != null && audioSummary.OutputCaptured
-                ? Path.GetFileName(audioSummary.OutputWavPath)
-                : "";
-            string finalAudioInputFile = audioSummary != null && audioSummary.InputCaptured
-                ? Path.GetFileName(audioSummary.InputWavPath)
-                : "";
-
-            if (session.Options.CompressAudioToFlac &&
-                audioSummary != null &&
-                audioSummary.OutputCaptured &&
-                File.Exists(audioSummary.OutputWavPath)) {
-                (bool okFlac, string flacFileName) = await Task.Run(
-                    () => TryCompressWavToFlac(session.AppContext, audioSummary.OutputWavPath),
-                    CancellationToken.None).ConfigureAwait(false);
-                if (okFlac && !string.IsNullOrEmpty(flacFileName)) {
-                    flacCompressed = true;
-                    finalAudioOutputFile = flacFileName;
+            try {
+                if (!string.IsNullOrEmpty(autoStopReason)) {
+                    session.MarkAutoStopped(autoStopReason);
+                    session.EnqueueEventUnchecked("cap_reached", "RECORDER", $"Auto-stopped by safety ceiling: {autoStopReason}", null);
                 }
+                session.EnqueueEventUnchecked(
+                    "session_stop",
+                    "RECORDER",
+                    $"Recording stopping after {session.ElapsedSeconds:0.00}s",
+                    null);
+
+                // 1. Drain and finalize audio tap + text/timeline writers off UI thread
+                DiagnosticAudioTapSummary audioSummary = null;
+                if (tap != null) {
+                    audioSummary = await Task.Run(() => {
+                        try {
+                            return tap.StopAndFinalize();
+                        } finally {
+                            tap.Dispose();
+                        }
+                    }, CancellationToken.None).ConfigureAwait(false);
+                }
+
+                await Task.Run(() => session.StopAndDrainTextWriters(), CancellationToken.None).ConfigureAwait(false);
+
+                // 2. Capture post-stop telemetry snapshot and own-UID logcat (bounded & redacted)
+                await Task.Run(() => WriteStopTelemetrySnapshot(session), CancellationToken.None).ConfigureAwait(false);
+                await CaptureOwnLogcatSliceAsync(session, ct).ConfigureAwait(false);
+
+                // 3. Optional lossless FLAC compression (degraded floor: keep WAV intact if FFmpeg unavailable or fails)
+                bool flacCompressed = false;
+                string finalAudioOutputFile = audioSummary != null && audioSummary.OutputCaptured
+                    ? Path.GetFileName(audioSummary.OutputWavPath)
+                    : "";
+                string finalAudioInputFile = audioSummary != null && audioSummary.InputCaptured
+                    ? Path.GetFileName(audioSummary.InputWavPath)
+                    : "";
+
+                if (session.Options.CompressAudioToFlac &&
+                    audioSummary != null &&
+                    audioSummary.OutputCaptured &&
+                    File.Exists(audioSummary.OutputWavPath)) {
+                    (bool okFlac, string flacFileName) = await Task.Run(
+                        () => TryCompressWavToFlac(session.AppContext, audioSummary.OutputWavPath),
+                        CancellationToken.None).ConfigureAwait(false);
+                    if (okFlac && !string.IsNullOrEmpty(flacFileName)) {
+                        flacCompressed = true;
+                        finalAudioOutputFile = flacFileName;
+                    }
+                }
+
+                // 4. Build & persist manifest.json
+                FlightRecordingManifest manifest = BuildAndWriteManifest(
+                    session,
+                    audioSummary,
+                    flacCompressed,
+                    finalAudioOutputFile,
+                    finalAudioInputFile);
+
+                AppLogger.Info(
+                    "RECORDER",
+                    $"DiagnosticFlightRecorder sealed id={manifest.Id} dur={manifest.DurationSeconds:0.0}s " +
+                    $"bytes={manifest.TotalBytes / 1024}KB events={manifest.EventCount} jank={manifest.JankCount} glitches={manifest.GlitchWindows}");
+                return manifest;
+            } finally {
+                lock (lifecycleLock) {
+                    currentSession = null;
+                    Volatile.Write(ref stateInt, (int)FlightRecorderState.Idle);
+                }
+                NotifyStateChanged(FlightRecorderState.Idle, session.Id);
             }
-
-            // 4. Build & persist manifest.json
-            FlightRecordingManifest manifest = BuildAndWriteManifest(
-                session,
-                audioSummary,
-                flacCompressed,
-                finalAudioOutputFile,
-                finalAudioInputFile);
-
-            lock (lifecycleLock) {
-                currentSession = null;
-                Volatile.Write(ref stateInt, (int)FlightRecorderState.Idle);
-            }
-
-            AppLogger.Info(
-                "RECORDER",
-                $"DiagnosticFlightRecorder sealed id={manifest.Id} dur={manifest.DurationSeconds:0.0}s " +
-                $"bytes={manifest.TotalBytes / 1024}KB events={manifest.EventCount} jank={manifest.JankCount} glitches={manifest.GlitchWindows}");
-            NotifyStateChanged(FlightRecorderState.Idle, manifest.Id);
-            return manifest;
         } finally {
             stopGate.Release();
         }
@@ -577,16 +586,27 @@ public static class DiagnosticFlightRecorderService {
             if (File.Exists(zipPath)) {
                 File.Delete(zipPath);
             }
-            using ZipArchive archive = ZipFile.Open(zipPath, ZipArchiveMode.Create);
-            foreach (string file in Directory.EnumerateFiles(bundleDir)) {
-                ct.ThrowIfCancellationRequested();
-                string name = Path.GetFileName(file);
-                CompressionLevel level = name.EndsWith(".flac", StringComparison.OrdinalIgnoreCase)
-                    ? CompressionLevel.NoCompression
-                    : CompressionLevel.Fastest;
-                archive.CreateEntryFromFile(file, name, level);
+            try {
+                using ZipArchive archive = ZipFile.Open(zipPath, ZipArchiveMode.Create);
+                foreach (string file in Directory.EnumerateFiles(bundleDir)) {
+                    ct.ThrowIfCancellationRequested();
+                    string name = Path.GetFileName(file);
+                    CompressionLevel level = name.EndsWith(".flac", StringComparison.OrdinalIgnoreCase)
+                        ? CompressionLevel.NoCompression
+                        : CompressionLevel.Fastest;
+                    archive.CreateEntryFromFile(file, name, level);
+                }
+                return zipPath;
+            } catch {
+                try {
+                    if (File.Exists(zipPath)) {
+                        File.Delete(zipPath);
+                    }
+                } catch {
+                    // Ignore partial zip cleanup error
+                }
+                throw;
             }
-            return zipPath;
         }, ct);
     }
 
@@ -858,8 +878,19 @@ public static class DiagnosticFlightRecorderService {
     static void WriteManifestAtomic(string manifestPath, FlightRecordingManifest manifest) {
         string json = JsonSerializer.Serialize(manifest, JsonPretty);
         string tmp = manifestPath + ".tmp";
-        File.WriteAllText(tmp, json, Encoding.UTF8);
-        File.Move(tmp, manifestPath, overwrite: true);
+        try {
+            File.WriteAllText(tmp, json, Encoding.UTF8);
+            File.Move(tmp, manifestPath, overwrite: true);
+        } catch {
+            try {
+                if (File.Exists(tmp)) {
+                    File.Delete(tmp);
+                }
+            } catch {
+                // Ignore partial manifest temp cleanup error
+            }
+            throw;
+        }
     }
 
     static string ReadBoundedUtf8(string path, int maxChars) {
@@ -1113,6 +1144,10 @@ public static class DiagnosticFlightRecorderService {
                     wakeEvent.Reset();
                 }
                 DrainQueues();
+            } catch (IOException ex) {
+                Volatile.Write(ref stopFlag, 1);
+                AppLogger.Warn("RECORDER", $"FlightRecorder text writer I/O error: {ex.Message}");
+                OnSessionCapReached(this, "enospc");
             } catch {
                 // Keep partial logs intact
             } finally {

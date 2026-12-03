@@ -36,6 +36,33 @@ namespace CavernizeAndroid;
 
 
 public partial class MainActivity {
+    readonly SemaphoreSlim variantSwapLock = new(1, 1);
+    readonly object trackResourceLock = new();
+    AudioFile engineOwnedFile;
+    ExternalDecodedTrack engineOwnedDecodedTrueHD;
+    string engineOwnedFallbackDir;
+    string engineOwnedTrueHDSession;
+    int queueResolveGeneration;
+
+    (AudioFile oldFile, ExternalDecodedTrack oldDecoded, string oldFallbackDir, string oldTrueHdSession)
+        SwapEngineOwnedResources(
+            AudioFile newFile,
+            ExternalDecodedTrack newDecoded,
+            string newFallbackDir,
+            string newTrueHdSession) {
+        lock (trackResourceLock) {
+            var prev = (engineOwnedFile, engineOwnedDecodedTrueHD, engineOwnedFallbackDir, engineOwnedTrueHDSession);
+            engineOwnedFile = newFile;
+            engineOwnedDecodedTrueHD = newDecoded;
+            engineOwnedFallbackDir = newFallbackDir;
+            engineOwnedTrueHDSession = newTrueHdSession;
+            return prev;
+        }
+    }
+
+    (AudioFile oldFile, ExternalDecodedTrack oldDecoded, string oldFallbackDir, string oldTrueHdSession)
+        TakeEngineOwnedResources() => SwapEngineOwnedResources(null, null, null, null);
+
     void LoadUriAsync(Android.Net.Uri uri) {
         if (isOperationRunning || isPreparingTrueHD) {
             ShowError(S["OpRunning"]);
@@ -44,25 +71,42 @@ public partial class MainActivity {
         AppLogger.Info($"Loading URI: {uri}");
         // Stop active RT playback BEFORE background decode/metadata allocations so STW GC never hits live RT audio
         StopPlayback();
+        int myGen = Interlocked.Increment(ref variantSwitchGeneration);
         currentMediaUri = uri;
         SetConvertStatus(S["CopyingMedia"], -1);
         SetWorkspaceHeaderText(S["CopyingMedia"]);
         Task.Run(() => {
+            AudioFile file = null;
+            string newFallbackSessionDir = null;
+            MediaArtworkMetadata extractedMeta = null;
             try {
                 string resolved = AndroidFileHelper.ResolveReadablePath(this, uri,
                     (p, name) => RunOnUiThread(() => {
+                        if (uiDestroyed || myGen != Volatile.Read(ref variantSwitchGeneration)) return;
                         string msg = $"{S["CopyingMedia"]} ({name}: {p:0%})";
                         SetWorkspaceHeaderText(msg);
                         SetConvertStatus(msg, p);
                     }));
                 AppLogger.Info($"Resolved file path: '{resolved}'");
+                if (uiDestroyed || myGen != Volatile.Read(ref variantSwitchGeneration)) {
+                    return;
+                }
 
-                MediaArtworkMetadata extractedMeta = MediaMetadataHelper.Extract(
+                extractedMeta = MediaMetadataHelper.Extract(
                     this, uri, resolved, Path.GetFileName(resolved));
+                if (uiDestroyed || myGen != Volatile.Read(ref variantSwitchGeneration)) {
+                    DisposeBitmapSafe(extractedMeta);
+                    return;
+                }
 
-                AudioFile file = OpenAudioFileResilient(resolved, out string newFallbackSessionDir);
+                file = OpenAudioFileResilient(resolved, out newFallbackSessionDir);
 
                 RunOnUiThread(() => {
+                    if (uiDestroyed || myGen != Volatile.Read(ref variantSwitchGeneration)) {
+                        DisposeBitmapSafe(extractedMeta);
+                        OffloadBackgroundCleanup(oldFile: file, oldDir1: newFallbackSessionDir);
+                        return;
+                    }
                     string queueSeed = !string.IsNullOrEmpty(extractedMeta?.SourceMediaPath) && File.Exists(extractedMeta.SourceMediaPath)
                         ? extractedMeta.SourceMediaPath
                         : resolved;
@@ -78,14 +122,27 @@ public partial class MainActivity {
                     SetConvertStatus(S["Ready"], 0);
                 });
             } catch (Exception ex) {
+                DisposeBitmapSafe(extractedMeta);
+                OffloadBackgroundCleanup(oldFile: file, oldDir1: newFallbackSessionDir);
                 AppLogger.Error("LoadUriAsync", ex);
                 RunOnUiThread(() => {
+                    if (uiDestroyed || myGen != Volatile.Read(ref variantSwitchGeneration)) {
+                        return;
+                    }
                     SetWorkspaceHeaderText(LoadedFile != null ? Path.GetFileName(LoadedFile.Path) : S["SelectFilePill"]);
                     SetConvertStatus(ex.Message, 0);
                     ShowLoadFailureDialog(ex);
                 });
             }
         });
+    }
+
+    static void DisposeBitmapSafe(MediaArtworkMetadata meta) {
+        Bitmap bmp = meta?.ArtworkBitmap;
+        if (bmp != null && !bmp.IsRecycled) {
+            try { bmp.Dispose(); } catch { }
+            meta.ArtworkBitmap = null;
+        }
     }
 
     static bool HasVideoOnlyTrackViaMediaExtractor(string resolved) {
@@ -139,9 +196,97 @@ public partial class MainActivity {
         }
     }
 
+    static int EstimateDecodeChannelCount(string channelSummary) {
+        if (string.IsNullOrWhiteSpace(channelSummary)) return 8;
+        if (channelSummary.Contains("mono", StringComparison.OrdinalIgnoreCase)) return 1;
+        if (channelSummary.Contains("stereo", StringComparison.OrdinalIgnoreCase)) return 2;
+        if (channelSummary.Contains("5.1", StringComparison.OrdinalIgnoreCase)) return 6;
+        return 8;
+    }
+
+    static long EstimateDecodeRequiredBytes(
+        long sourceFileBytes,
+        double durationSeconds,
+        int sampleRate,
+        string channelSummary,
+        bool isWavDecode) {
+        if (!isWavDecode) {
+            return Math.Max(0L, sourceFileBytes);
+        }
+        int sr = sampleRate >= 8000 ? sampleRate : 48000;
+        int ch = EstimateDecodeChannelCount(channelSummary);
+        long pcmEstimate = durationSeconds > 0
+            ? (long)Math.Ceiling(durationSeconds * sr * ch * 3.0)
+            : 0L;
+        long scaledSource = sourceFileBytes > long.MaxValue / 4 ? long.MaxValue : sourceFileBytes * 4L;
+        return Math.Max(pcmEstimate, scaledSource);
+    }
+
+    AudioFile TryDecodeViaFfmpegWavWithPreflight(
+        string resolved,
+        ContainerProbeResult probe,
+        ProbedAudioStream streamInfo,
+        Container guessedContainer,
+        long sourceFileBytes,
+        out string workDirOut) {
+        workDirOut = null;
+        string workRoot = TrueHDDecoderService.GetWorkRoot(this);
+        long reqBytes = EstimateDecodeRequiredBytes(
+            sourceFileBytes,
+            probe?.DurationSeconds ?? 0,
+            streamInfo?.SampleRate ?? 48000,
+            streamInfo?.ChannelSummary,
+            isWavDecode: true);
+        if (!AndroidFileHelper.HasSufficientFreeSpace(workRoot, reqBytes, out _, out string spaceErr)) {
+            throw new IOException(string.IsNullOrWhiteSpace(spaceErr) ? "Insufficient storage space to decode audio." : spaceErr);
+        }
+
+        int streamIdx = streamInfo?.StreamIndex ?? -1;
+        string workDir = Path.Combine(workRoot, $"ffwav_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(workDir);
+        string outWav = Path.Combine(workDir, "decoded.wav");
+        bool handedOff = false;
+        try {
+            RunOnUiThread(() => {
+                SetWorkspaceHeaderText(S["DecodingFallback"]);
+                SetConvertStatus(S["DecodingFallback"], -1);
+            });
+            bool ffOk = TrueHDDecoderService.ExtractAudioStreamWithFFmpeg(
+                ffmpeg.Location, resolved, streamIdx, outWav, "wav",
+                probe?.DurationSeconds ?? 0,
+                (p, msg) => RunOnUiThread(() => {
+                    SetWorkspaceHeaderText(msg);
+                    SetConvertStatus(msg, p);
+                }));
+            if (ffOk) {
+                AudioReader wavReader = AudioReader.Open(outWav);
+                Codec pcmCodec = wavReader.Bits == BitDepth.Float32 ? Codec.PCM_Float : Codec.PCM_LE;
+                (Codec srcCodec, bool isLossy) = InferFallbackCodecAndLossy(resolved, streamInfo?.CodecName);
+                ExternalDecodedTrack wavTrack = new(
+                    wavReader, pcmCodec, srcCodec, null, guessedContainer, null, null, streamInfo?.Language,
+                    isLossySource: isLossy, originalSourcePath: resolved);
+                AudioFile result = AudioFile.FromCustomTracks(resolved, [wavTrack]);
+                workDirOut = workDir;
+                handedOff = true;
+                return result;
+            }
+            return null;
+        } catch (Exception ex) when (AndroidFileHelper.IsDiskFullException(ex)) {
+            throw new IOException("Insufficient storage space while decoding audio (ENOSPC).", ex);
+        } finally {
+            if (!handedOff) {
+                TrueHDDecoderService.CleanupWorkDirectory(workDir);
+            }
+        }
+    }
+
     AudioFile TryOpenWithSmartFallbacks(string resolved, out string fallbackSessionDir) {
         fallbackSessionDir = null;
-        if (string.IsNullOrEmpty(resolved) || !File.Exists(resolved) || new FileInfo(resolved).Length < 16) {
+        if (string.IsNullOrEmpty(resolved) || !File.Exists(resolved)) {
+            throw new InvalidOperationException(S["MediaDecodeFailedCorrupt"]);
+        }
+        long sourceFileBytes = new FileInfo(resolved).Length;
+        if (sourceFileBytes < 16) {
             throw new InvalidOperationException(S["MediaDecodeFailedCorrupt"]);
         }
         string containerExt = Path.GetExtension(resolved).ToLowerInvariant();
@@ -164,47 +309,67 @@ public partial class MainActivity {
                 ?? probe.AudioStreams.FirstOrDefault(s => s.IsAC3);
 
             if (spatialStream != null) {
-                string workDir = Path.Combine(TrueHDDecoderService.GetWorkRoot(this), $"probe_{Guid.NewGuid():N}");
-                Directory.CreateDirectory(workDir);
-                fallbackSessionDir = workDir;
+                string workRoot = TrueHDDecoderService.GetWorkRoot(this);
+                long reqBytes = EstimateDecodeRequiredBytes(
+                    sourceFileBytes, probe.DurationSeconds, spatialStream.SampleRate, spatialStream.ChannelSummary, isWavDecode: false);
+                if (!AndroidFileHelper.HasSufficientFreeSpace(workRoot, reqBytes, out _, out string spaceErr)) {
+                    throw new IOException(string.IsNullOrWhiteSpace(spaceErr) ? "Insufficient storage space to extract audio stream." : spaceErr);
+                }
 
-                if (spatialStream.IsTrueHD) {
-                    RunOnUiThread(() => {
-                        SetWorkspaceHeaderText(S["ExtractingTrueHD"]);
-                        SetConvertStatus(S["ExtractingTrueHD"], -1);
-                    });
-                    string rawThd = Path.Combine(workDir, "extracted.thd");
-                    bool ok = TrueHDDecoderService.ExtractAudioStreamWithFFmpeg(
-                        ffmpeg.Location, resolved, spatialStream.StreamIndex, rawThd, "truehd",
-                        probe.DurationSeconds,
-                        (p, msg) => RunOnUiThread(() => {
-                            SetWorkspaceHeaderText(msg);
-                            SetConvertStatus(msg, p);
-                        }));
-                    if (ok) {
-                        ExternalPendingTrack pending = new(
-                            resolved, rawThd, Codec.TrueHD, guessedContainer,
-                            spatialStream.AudioOrdinal, spatialStream.Language,
-                            spatialStream.SampleRate, probe.DurationSeconds, spatialStream.ChannelSummary);
-                        return AudioFile.FromCustomTracks(resolved, [pending]);
+                string workDir = Path.Combine(workRoot, $"probe_{Guid.NewGuid():N}");
+                Directory.CreateDirectory(workDir);
+                bool handedOff = false;
+                try {
+                    if (spatialStream.IsTrueHD) {
+                        RunOnUiThread(() => {
+                            SetWorkspaceHeaderText(S["ExtractingTrueHD"]);
+                            SetConvertStatus(S["ExtractingTrueHD"], -1);
+                        });
+                        string rawThd = Path.Combine(workDir, "extracted.thd");
+                        bool ok = TrueHDDecoderService.ExtractAudioStreamWithFFmpeg(
+                            ffmpeg.Location, resolved, spatialStream.StreamIndex, rawThd, "truehd",
+                            probe.DurationSeconds,
+                            (p, msg) => RunOnUiThread(() => {
+                                SetWorkspaceHeaderText(msg);
+                                SetConvertStatus(msg, p);
+                            }));
+                        if (ok) {
+                            ExternalPendingTrack pending = new(
+                                resolved, rawThd, Codec.TrueHD, guessedContainer,
+                                spatialStream.AudioOrdinal, spatialStream.Language,
+                                spatialStream.SampleRate, probe.DurationSeconds, spatialStream.ChannelSummary);
+                            AudioFile thdFile = AudioFile.FromCustomTracks(resolved, [pending]);
+                            fallbackSessionDir = workDir;
+                            handedOff = true;
+                            return thdFile;
+                        }
+                    } else {
+                        string fmt = spatialStream.IsEnhancedAC3 ? "eac3" : "ac3";
+                        string ext = "." + fmt;
+                        string rawPath = Path.Combine(workDir, "extracted" + ext);
+                        bool ok = TrueHDDecoderService.ExtractAudioStreamWithFFmpeg(
+                            ffmpeg.Location, resolved, spatialStream.StreamIndex, rawPath, fmt,
+                            probe.DurationSeconds,
+                            (p, msg) => RunOnUiThread(() => {
+                                SetWorkspaceHeaderText(msg);
+                                SetConvertStatus(msg, p);
+                            }));
+                        if (ok) {
+                            AudioReader extractedReader = AudioReader.Open(rawPath);
+                            Codec c = spatialStream.IsEnhancedAC3 ? Codec.EnhancedAC3 : Codec.AC3;
+                            ExternalDecodedTrack decoded = new(
+                                extractedReader, c, c, null, guessedContainer, null, rawPath, spatialStream.Language);
+                            AudioFile ac3File = AudioFile.FromCustomTracks(resolved, [decoded]);
+                            fallbackSessionDir = workDir;
+                            handedOff = true;
+                            return ac3File;
+                        }
                     }
-                } else {
-                    string fmt = spatialStream.IsEnhancedAC3 ? "eac3" : "ac3";
-                    string ext = "." + fmt;
-                    string rawPath = Path.Combine(workDir, "extracted" + ext);
-                    bool ok = TrueHDDecoderService.ExtractAudioStreamWithFFmpeg(
-                        ffmpeg.Location, resolved, spatialStream.StreamIndex, rawPath, fmt,
-                        probe.DurationSeconds,
-                        (p, msg) => RunOnUiThread(() => {
-                            SetWorkspaceHeaderText(msg);
-                            SetConvertStatus(msg, p);
-                        }));
-                    if (ok) {
-                        AudioReader extractedReader = AudioReader.Open(rawPath);
-                        Codec c = spatialStream.IsEnhancedAC3 ? Codec.EnhancedAC3 : Codec.AC3;
-                        ExternalDecodedTrack decoded = new(
-                            extractedReader, c, c, null, guessedContainer, null, rawPath, spatialStream.Language);
-                        return AudioFile.FromCustomTracks(resolved, [decoded]);
+                } catch (Exception ex) when (AndroidFileHelper.IsDiskFullException(ex)) {
+                    throw new IOException("Insufficient storage space while extracting audio stream (ENOSPC).", ex);
+                } finally {
+                    if (!handedOff) {
+                        TrueHDDecoderService.CleanupWorkDirectory(workDir);
                     }
                 }
             }
@@ -241,33 +406,12 @@ public partial class MainActivity {
                                 fastCodec == "mlp" ||
                                 fastCodec.StartsWith("pcm_", StringComparison.Ordinal);
         if (preferFastFfmpeg && ffmpeg.Found) {
-            int streamIdx = fastStream?.StreamIndex ?? -1;
-            string workDir = Path.Combine(TrueHDDecoderService.GetWorkRoot(this), $"ffwav_{Guid.NewGuid():N}");
-            Directory.CreateDirectory(workDir);
-            fallbackSessionDir = workDir;
-            string outWav = Path.Combine(workDir, "decoded.wav");
-            RunOnUiThread(() => {
-                SetWorkspaceHeaderText(S["DecodingFallback"]);
-                SetConvertStatus(S["DecodingFallback"], -1);
-            });
-            bool ffOk = TrueHDDecoderService.ExtractAudioStreamWithFFmpeg(
-                ffmpeg.Location, resolved, streamIdx, outWav, "wav",
-                probe?.DurationSeconds ?? 0,
-                (p, msg) => RunOnUiThread(() => {
-                    SetWorkspaceHeaderText(msg);
-                    SetConvertStatus(msg, p);
-                }));
-            if (ffOk) {
-                AudioReader wavReader = AudioReader.Open(outWav);
-                Codec pcmCodec = wavReader.Bits == BitDepth.Float32 ? Codec.PCM_Float : Codec.PCM_LE;
-                (Codec srcCodec, bool isLossy) = InferFallbackCodecAndLossy(resolved, fastStream?.CodecName);
-                ExternalDecodedTrack wavTrack = new(
-                    wavReader, pcmCodec, srcCodec, null, guessedContainer, null, null, fastStream?.Language,
-                    isLossySource: isLossy, originalSourcePath: resolved);
-                return AudioFile.FromCustomTracks(resolved, [wavTrack]);
+            AudioFile fastWavFile = TryDecodeViaFfmpegWavWithPreflight(
+                resolved, probe, fastStream, guessedContainer, sourceFileBytes, out string fastWorkDir);
+            if (fastWavFile != null) {
+                fallbackSessionDir = fastWorkDir;
+                return fastWavFile;
             }
-            TrueHDDecoderService.CleanupWorkDirectory(workDir);
-            fallbackSessionDir = null;
         }
 
         // Standard Android MediaCodec fallback (AAC, MP3, OGG, Opus, etc., or FLAC if FFmpeg failed)
@@ -276,6 +420,16 @@ public partial class MainActivity {
             SetConvertStatus(S["DecodingFallback"], -1);
         });
         string wavCacheDir = Path.Combine(CacheDir.AbsolutePath, "decoded_fallback");
+        Directory.CreateDirectory(wavCacheDir);
+        long mediaCodecReqBytes = EstimateDecodeRequiredBytes(
+            sourceFileBytes,
+            probe?.DurationSeconds ?? 0,
+            fastStream?.SampleRate ?? 48000,
+            fastStream?.ChannelSummary,
+            isWavDecode: true);
+        if (!AndroidFileHelper.HasSufficientFreeSpace(wavCacheDir, mediaCodecReqBytes, out _, out string wavSpaceErr)) {
+            throw new IOException(string.IsNullOrWhiteSpace(wavSpaceErr) ? "Insufficient storage space to decode audio." : wavSpaceErr);
+        }
         try {
             string decodedWav = AndroidMediaFallbackDecoder.DecodeToWav(resolved, wavCacheDir,
                 p => RunOnUiThread(() => {
@@ -293,35 +447,19 @@ public partial class MainActivity {
                 isLossySource: isLossy, originalSourcePath: resolved);
             return AudioFile.FromCustomTracks(resolved, [fallbackTrack]);
         } catch (Exception mediaEx) {
+            if (AndroidFileHelper.IsDiskFullException(mediaEx)) {
+                throw new IOException("Insufficient storage space while decoding audio (ENOSPC).", mediaEx);
+            }
             AppLogger.Warn($"Android MediaCodec fallback failed ({mediaEx.GetType().Name}): {mediaEx.Message}");
 
             // Final universal fallback: decode audio stream via FFmpeg to WAV (even when container probe returned 0 explicit streams)
             if (ffmpeg.Found) {
                 ProbedAudioStream firstAudio = probe != null && probe.AudioStreams.Count > 0 ? probe.AudioStreams[0] : null;
-                int streamIdx = firstAudio?.StreamIndex ?? -1;
-                string workDir = Path.Combine(TrueHDDecoderService.GetWorkRoot(this), $"ffwav_{Guid.NewGuid():N}");
-                Directory.CreateDirectory(workDir);
-                fallbackSessionDir = workDir;
-                string outWav = Path.Combine(workDir, "decoded.wav");
-                RunOnUiThread(() => {
-                    SetWorkspaceHeaderText(S["DecodingFallback"]);
-                    SetConvertStatus(S["DecodingFallback"], -1);
-                });
-                bool wavOk = TrueHDDecoderService.ExtractAudioStreamWithFFmpeg(
-                    ffmpeg.Location, resolved, streamIdx, outWav, "wav",
-                    probe?.DurationSeconds ?? 0,
-                    (p, msg) => RunOnUiThread(() => {
-                        SetWorkspaceHeaderText(msg);
-                        SetConvertStatus(msg, p);
-                    }));
-                if (wavOk) {
-                    AudioReader wavReader = AudioReader.Open(outWav);
-                    Codec pcmCodec = wavReader.Bits == BitDepth.Float32 ? Codec.PCM_Float : Codec.PCM_LE;
-                    (Codec srcCodec, bool isLossy) = InferFallbackCodecAndLossy(resolved, firstAudio?.CodecName);
-                    ExternalDecodedTrack wavTrack = new(
-                        wavReader, pcmCodec, srcCodec, null, guessedContainer, null, null, firstAudio?.Language,
-                        isLossySource: isLossy, originalSourcePath: resolved);
-                    return AudioFile.FromCustomTracks(resolved, [wavTrack]);
+                AudioFile finalWavFile = TryDecodeViaFfmpegWavWithPreflight(
+                    resolved, probe, firstAudio, guessedContainer, sourceFileBytes, out string finalWorkDir);
+                if (finalWavFile != null) {
+                    fallbackSessionDir = finalWorkDir;
+                    return finalWavFile;
                 }
             }
 
@@ -380,17 +518,69 @@ public partial class MainActivity {
     // ICavernizeApp implementation
     public void OpenContent(string path) {
         Reset();
-        ffmpeg.CheckFFmpeg();
-        MediaArtworkMetadata meta = MediaMetadataHelper.Extract(this, null, path, Path.GetFileName(path));
-        AudioFile file = OpenAudioFileResilient(path, out string fallbackDir);
-        if (!string.IsNullOrEmpty(fallbackDir)) {
-            if (suppressAutoTrueHDPrepare) {
+        int myGen = Interlocked.Increment(ref variantSwitchGeneration);
+        if (suppressAutoTrueHDPrepare) {
+            ffmpeg.CheckFFmpeg();
+            MediaArtworkMetadata meta = MediaMetadataHelper.Extract(this, null, path, Path.GetFileName(path));
+            AudioFile file = OpenAudioFileResilient(path, out string fallbackDir);
+            if (!string.IsNullOrEmpty(fallbackDir)) {
                 protectedQueuePaths.Add(Path.GetFullPath(fallbackDir));
-            } else {
-                activeFallbackSessionDir = fallbackDir;
             }
+            OpenContent(file, meta);
+            return;
         }
-        OpenContent(file, meta);
+
+        SetConvertStatus(S["CopyingMedia"], -1);
+        SetWorkspaceHeaderText(Path.GetFileName(path));
+        _ = Task.Run(() => {
+            AudioFile file = null;
+            string fallbackDir = null;
+            MediaArtworkMetadata meta = null;
+            try {
+                if (uiDestroyed || myGen != Volatile.Read(ref variantSwitchGeneration)) {
+                    return;
+                }
+                ffmpeg.CheckFFmpeg();
+                meta = MediaMetadataHelper.Extract(this, null, path, Path.GetFileName(path));
+                if (uiDestroyed || myGen != Volatile.Read(ref variantSwitchGeneration)) {
+                    DisposeBitmapSafe(meta);
+                    return;
+                }
+                file = OpenAudioFileResilient(path, out fallbackDir);
+                RunOnUiThread(() => {
+                    if (uiDestroyed || myGen != Volatile.Read(ref variantSwitchGeneration)) {
+                        DisposeBitmapSafe(meta);
+                        OffloadBackgroundCleanup(oldFile: file, oldDir1: fallbackDir);
+                        return;
+                    }
+                    string queueSeed = !string.IsNullOrEmpty(meta?.SourceMediaPath) && File.Exists(meta.SourceMediaPath)
+                        ? meta.SourceMediaPath
+                        : path;
+                    EnsureActiveQueueForCurrentFile(queueSeed);
+                    string oldFallback = activeFallbackSessionDir;
+                    activeFallbackSessionDir = fallbackDir;
+                    OpenContent(file, meta);
+                    if (!string.IsNullOrEmpty(oldFallback) &&
+                        !string.Equals(oldFallback, fallbackDir, StringComparison.Ordinal) &&
+                        !IsSessionProtectedByQueue(oldFallback)) {
+                        OffloadBackgroundCleanup(oldDir1: oldFallback);
+                    }
+                    SetConvertStatus(S["Ready"], 0);
+                });
+            } catch (Exception ex) {
+                DisposeBitmapSafe(meta);
+                OffloadBackgroundCleanup(oldFile: file, oldDir1: fallbackDir);
+                AppLogger.Error("OpenContent(string)", ex);
+                RunOnUiThread(() => {
+                    if (uiDestroyed || myGen != Volatile.Read(ref variantSwitchGeneration)) {
+                        return;
+                    }
+                    SetWorkspaceHeaderText(LoadedFile != null ? Path.GetFileName(LoadedFile.Path) : S["SelectFilePill"]);
+                    SetConvertStatus(ex.Message, 0);
+                    ShowLoadFailureDialog(ex);
+                });
+            }
+        });
     }
 
     void OpenLocalPathWithFallbackAsync(string path, int? switchToTab = null, bool autoPlay = false, bool bypassBusyGuard = false) =>
@@ -408,18 +598,32 @@ public partial class MainActivity {
         TaskCompletionSource<(bool ok, string message)> tcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
         // Stop active RT playback BEFORE background decode/metadata allocations so STW GC never hits live RT audio
         StopPlayback();
+        int myGen = Interlocked.Increment(ref variantSwitchGeneration);
         currentMediaUri = null;
         SetConvertStatus(S["CopyingMedia"], -1);
         SetWorkspaceHeaderText(Path.GetFileName(path));
         _ = Task.Run(() => {
+            AudioFile file = null;
+            string newFallbackSessionDir = null;
+            MediaArtworkMetadata meta = null;
             try {
-                MediaArtworkMetadata meta = MediaMetadataHelper.Extract(this, null, path, Path.GetFileName(path));
-                AudioFile file = OpenAudioFileResilient(path, out string newFallbackSessionDir);
+                if (uiDestroyed || myGen != Volatile.Read(ref variantSwitchGeneration)) {
+                    tcs.TrySetResult((false, "Load superseded or MainActivity destroyed."));
+                    return;
+                }
+                meta = MediaMetadataHelper.Extract(this, null, path, Path.GetFileName(path));
+                if (uiDestroyed || myGen != Volatile.Read(ref variantSwitchGeneration)) {
+                    DisposeBitmapSafe(meta);
+                    tcs.TrySetResult((false, "Load superseded or MainActivity destroyed."));
+                    return;
+                }
+                file = OpenAudioFileResilient(path, out newFallbackSessionDir);
                 RunOnUiThread(() => {
                     try {
-                        if (uiDestroyed) {
+                        if (uiDestroyed || myGen != Volatile.Read(ref variantSwitchGeneration)) {
+                            DisposeBitmapSafe(meta);
                             OffloadBackgroundCleanup(oldFile: file, oldDir1: newFallbackSessionDir);
-                            tcs.TrySetResult((false, "MainActivity destroyed before file open completed."));
+                            tcs.TrySetResult((false, "Load superseded or MainActivity destroyed."));
                             return;
                         }
                         EnsureActiveQueueForCurrentFile(path);
@@ -443,7 +647,8 @@ public partial class MainActivity {
                     }
                 });
             } catch (Exception ex) {
-                pendingSeekAfterLoadSeconds = -1;
+                DisposeBitmapSafe(meta);
+                OffloadBackgroundCleanup(oldFile: file, oldDir1: newFallbackSessionDir);
                 bool isExpectedMediaReject = ex is InvalidOperationException &&
                     (string.Equals(ex.Message, S["VideoNoAudioTrack"], StringComparison.Ordinal) ||
                      string.Equals(ex.Message, S["MediaDecodeFailedCorrupt"], StringComparison.Ordinal));
@@ -453,6 +658,11 @@ public partial class MainActivity {
                     AppLogger.Error("OpenLocalPathWithFallbackAsync", ex);
                 }
                 RunOnUiThread(() => {
+                    if (uiDestroyed || myGen != Volatile.Read(ref variantSwitchGeneration)) {
+                        tcs.TrySetResult((false, "Load superseded or MainActivity destroyed."));
+                        return;
+                    }
+                    pendingSeekAfterLoadSeconds = -1;
                     pendingAutoPlayAfterLoad = false;
                     SetWorkspaceHeaderText(LoadedFile != null ? Path.GetFileName(LoadedFile.Path) : S["SelectFilePill"]);
                     SetConvertStatus(ex.Message, 0);
@@ -472,7 +682,7 @@ public partial class MainActivity {
             return;
         }
 
-        int myGen = ++variantSwitchGeneration;
+        int myGen = Interlocked.Increment(ref variantSwitchGeneration);
         bool wasPlaying = playerEngine?.IsPlaying ?? false;
         double baseSec = (playerEngine != null && playerEngine.TotalSeconds > 0) ? playerEngine.CurrentSeconds : 0;
         long startElapsedMs = SystemClock.ElapsedRealtime();
@@ -497,8 +707,17 @@ public partial class MainActivity {
             string newFallbackDir = null;
             ExternalDecodedTrack newDecodedTrueHD = null;
             string newTrueHDSession = null;
+            MediaArtworkMetadata meta = null;
+            bool swapped = false;
             try {
-                MediaArtworkMetadata meta = MediaMetadataHelper.Extract(this, null, targetPath, Path.GetFileName(targetPath));
+                if (uiDestroyed || myGen != Volatile.Read(ref variantSwitchGeneration)) {
+                    return;
+                }
+                meta = MediaMetadataHelper.Extract(this, null, targetPath, Path.GetFileName(targetPath));
+                if (uiDestroyed || myGen != Volatile.Read(ref variantSwitchGeneration)) {
+                    DisposeBitmapSafe(meta);
+                    return;
+                }
                 newFile = OpenAudioFileResilient(targetPath, out newFallbackDir);
                 if (newFile == null || newFile.Tracks.Count == 0) {
                     throw new InvalidOperationException("No playable audio tracks in selected variant.");
@@ -513,12 +732,13 @@ public partial class MainActivity {
                     string truehddPath = TruehddInstallerService.ResolveExistingTruehddPath(this, store);
                     if (string.IsNullOrEmpty(truehddPath) || !File.Exists(truehddPath) || !store.TruehddLicenceAccepted) {
                         // Needs interactive truehdd download/licence modal -> fall back cleanly with elapsed-time compensation
+                        DisposeBitmapSafe(meta);
                         newFile.Dispose();
                         if (!string.IsNullOrEmpty(newFallbackDir)) {
                             TrueHDDecoderService.CleanupWorkDirectory(newFallbackDir);
                         }
                         RunOnUiThread(() => {
-                            if (uiDestroyed || myGen != variantSwitchGeneration) return;
+                            if (uiDestroyed || myGen != Volatile.Read(ref variantSwitchGeneration)) return;
                             double liveSec = (wasPlaying && playerEngine.IsPlaying)
                                 ? playerEngine.CurrentSeconds
                                 : (wasPlaying ? baseSec + (SystemClock.ElapsedRealtime() - startElapsedMs) / 1000.0 : baseSec);
@@ -579,7 +799,7 @@ public partial class MainActivity {
                             timelineOffsetSr = cSr;
                             hasSync = true;
                         }
-                        if (!hasSync && !uiDestroyed && myGen == variantSwitchGeneration) {
+                        if (!hasSync && !uiDestroyed && myGen == Volatile.Read(ref variantSwitchGeneration)) {
                             CavernizeTrack atmosTr = prevIsAtmos ? prevTrackSnap : readyTrack;
                             string atmosP = prevIsAtmos ? prevPathSnap : targetResolvedPath;
                             CavernizeTrack lossTr = prevIsAtmos ? readyTrack : prevTrackSnap;
@@ -639,77 +859,133 @@ public partial class MainActivity {
                 double liveSec = (wasPlaying && playerEngine.IsPlaying)
                     ? playerEngine.CurrentSeconds
                     : (wasPlaying ? baseSec + (SystemClock.ElapsedRealtime() - startElapsedMs) / 1000.0 : baseSec);
-                bool swapped = false;
-                if (!uiDestroyed && myGen == variantSwitchGeneration && readyTrack.Supported && readyTrack.Codec != Codec.TrueHD) {
+                AudioFile swappedOldFile = null;
+                ExternalDecodedTrack swappedOldDecoded = null;
+                string swappedOldFallback = null;
+                string swappedOldTrueHDSession = null;
+
+                if (!uiDestroyed && myGen == Volatile.Read(ref variantSwitchGeneration) && readyTrack.Supported && readyTrack.Codec != Codec.TrueHD) {
+                    // Serialize HotSwapTrackSeamless + engine ownership transfer on background threads only (NEVER wait variantSwapLock on UI thread)
+                    variantSwapLock.Wait();
                     try {
-                        RecordActiveTrackMeasuredLoudnessIfValid();
-                        double crossOffset = ComputeCrossVariantNeuralOffsetSamples(readyTrack, targetResolvedPath, out double crossDriftPpm);
-                        playerEngine.HotSwapTrackSeamless(
-                            readyTrack,
-                            liveSec,
-                            upmixingSettings,
-                            renderingSettings,
-                            preserveNeuralStems: sameSong,
-                            neuralReferenceOffset: crossOffset,
-                            neuralReferenceDriftPpm: crossDriftPpm,
-                            useLiveCursor: sameSong && playerEngine.TotalSeconds > 0,
-                            timelineOffsetSamples: timelineOffsetSamples,
-                            timelineDriftPpm: timelineDriftPpm,
-                            timelineOffsetSampleRate: timelineOffsetSr,
-                            invertTimelineMapping: invertTimelineMapping,
-                            primedTrackLufs: targetPrimedLufs,
-                            preboundLosslessTwin: preboundTwin,
-                            updateLosslessReference: true,
-                            armLgsrStandbyDelay: armStandby);
-                        lastLoudnessMeasuredPath = targetResolvedPath ?? "";
-                        swapped = true;
-                        if (DiagnosticFlightRecorderService.IsRecording) {
-                            DiagnosticFlightRecorderService.RecordEvent(
-                                "variant_hotswap",
-                                "AUDIO",
-                                $"ok=true codec={readyTrack.Codec} sr={readyTrack.SampleRate} sameSong={sameSong} liveSec={liveSec:0.00} offsetSamples={timelineOffsetSamples:0.0} driftPpm={timelineDriftPpm:0.0} primedLufs={targetPrimedLufs:0.0} twin={(preboundTwin != null)} standby={armStandby}");
+                        if (!uiDestroyed && myGen == Volatile.Read(ref variantSwitchGeneration) && readyTrack.Supported && readyTrack.Codec != Codec.TrueHD) {
+                            liveSec = (wasPlaying && playerEngine.IsPlaying)
+                                ? playerEngine.CurrentSeconds
+                                : (wasPlaying ? baseSec + (SystemClock.ElapsedRealtime() - startElapsedMs) / 1000.0 : baseSec);
+                            try {
+                                RecordActiveTrackMeasuredLoudnessIfValid();
+                                double crossOffset = ComputeCrossVariantNeuralOffsetSamples(readyTrack, targetResolvedPath, out double crossDriftPpm);
+                                playerEngine.HotSwapTrackSeamless(
+                                    readyTrack,
+                                    liveSec,
+                                    upmixingSettings,
+                                    renderingSettings,
+                                    preserveNeuralStems: sameSong,
+                                    neuralReferenceOffset: crossOffset,
+                                    neuralReferenceDriftPpm: crossDriftPpm,
+                                    useLiveCursor: sameSong && playerEngine.TotalSeconds > 0,
+                                    timelineOffsetSamples: timelineOffsetSamples,
+                                    timelineDriftPpm: timelineDriftPpm,
+                                    timelineOffsetSampleRate: timelineOffsetSr,
+                                    invertTimelineMapping: invertTimelineMapping,
+                                    primedTrackLufs: targetPrimedLufs,
+                                    preboundLosslessTwin: preboundTwin,
+                                    updateLosslessReference: true,
+                                    armLgsrStandbyDelay: armStandby);
+                                lastLoudnessMeasuredPath = targetResolvedPath ?? "";
+                                if (uiDestroyed || myGen != Volatile.Read(ref variantSwitchGeneration)) {
+                                    try { if (playerEngine != null) playerEngine.IsPlaying = false; } catch { }
+                                    swapped = false;
+                                } else {
+                                    swapped = true;
+                                    (swappedOldFile, swappedOldDecoded, swappedOldFallback, swappedOldTrueHDSession) =
+                                        SwapEngineOwnedResources(newFile, newDecodedTrueHD, newFallbackDir, newTrueHDSession);
+                                    if (DiagnosticFlightRecorderService.IsRecording) {
+                                        DiagnosticFlightRecorderService.RecordEvent(
+                                            "variant_hotswap",
+                                            "AUDIO",
+                                            $"ok=true codec={readyTrack.Codec} sr={readyTrack.SampleRate} sameSong={sameSong} liveSec={liveSec:0.00} offsetSamples={timelineOffsetSamples:0.0} driftPpm={timelineDriftPpm:0.0} primedLufs={targetPrimedLufs:0.0} twin={(preboundTwin != null)} standby={armStandby}");
+                                    }
+                                }
+                            } catch (Exception swapEx) {
+                                AppLogger.Warn($"HotSwapTrackSeamless fallback: {swapEx.Message}");
+                                if (DiagnosticFlightRecorderService.IsRecording) {
+                                    DiagnosticFlightRecorderService.RecordEvent(
+                                        "variant_hotswap",
+                                        "AUDIO",
+                                        $"ok=false codec={readyTrack.Codec} sr={readyTrack.SampleRate} err={DiagnosticRecorderSecurity.SanitizeText(swapEx.Message)}");
+                                }
+                                swapped = false;
+                            }
                         }
-                    } catch (Exception swapEx) {
-                        AppLogger.Warn($"HotSwapTrackSeamless fallback: {swapEx.Message}");
-                        if (DiagnosticFlightRecorderService.IsRecording) {
-                            DiagnosticFlightRecorderService.RecordEvent(
-                                "variant_hotswap",
-                                "AUDIO",
-                                $"ok=false codec={readyTrack.Codec} sr={readyTrack.SampleRate} err={DiagnosticRecorderSecurity.SanitizeText(swapEx.Message)}");
-                        }
-                        swapped = false;
+                    } finally {
+                        variantSwapLock.Release();
                     }
                 }
 
                 RunOnUiThread(() => {
-                    if (uiDestroyed || myGen != variantSwitchGeneration || readyTrack == null) {
-                        newDecodedTrueHD?.Dispose();
-                        newFile?.Dispose();
-                        if (!string.IsNullOrEmpty(newTrueHDSession)) TrueHDDecoderService.CleanupWorkDirectory(newTrueHDSession);
-                        if (!string.IsNullOrEmpty(newFallbackDir)) TrueHDDecoderService.CleanupWorkDirectory(newFallbackDir);
+                    if (uiDestroyed || myGen != Volatile.Read(ref variantSwitchGeneration) || readyTrack == null) {
+                        DisposeBitmapSafe(meta);
+                        if (!swapped) {
+                            OffloadBackgroundCleanup(
+                                oldFile: newFile,
+                                oldDecoded: newDecodedTrueHD,
+                                oldDir1: newTrueHDSession,
+                                oldDir2: newFallbackDir);
+                        } else {
+                            // playerEngine already bound newFile/newDecodedTrueHD -> NEVER dispose them while alive; only clean detached old handles
+                            ExternalDecodedTrack staleDecoded = (swappedOldDecoded != null &&
+                                !ReferenceEquals(swappedOldDecoded, decodedTrueHDTrack) &&
+                                !ReferenceEquals(swappedOldDecoded, newDecodedTrueHD) &&
+                                !IsSessionProtectedByQueue(swappedOldTrueHDSession))
+                                ? swappedOldDecoded
+                                : null;
+                            AudioFile staleFile = (swappedOldFile != null &&
+                                !ReferenceEquals(swappedOldFile, LoadedFile) &&
+                                !ReferenceEquals(swappedOldFile, newFile) &&
+                                renderQueue.Jobs.FirstOrDefault(x => x.IsUsingFile(swappedOldFile)) == null)
+                                ? swappedOldFile
+                                : null;
+                            string staleTrueHd = (!string.IsNullOrEmpty(swappedOldTrueHDSession) &&
+                                !string.Equals(swappedOldTrueHDSession, activeTrueHDSessionDir, StringComparison.Ordinal) &&
+                                !string.Equals(swappedOldTrueHDSession, newTrueHDSession, StringComparison.Ordinal) &&
+                                !IsSessionProtectedByQueue(swappedOldTrueHDSession))
+                                ? swappedOldTrueHDSession
+                                : null;
+                            string staleFallback = (!string.IsNullOrEmpty(swappedOldFallback) &&
+                                !string.Equals(swappedOldFallback, activeFallbackSessionDir, StringComparison.Ordinal) &&
+                                !string.Equals(swappedOldFallback, newFallbackDir, StringComparison.Ordinal) &&
+                                !IsSessionProtectedByQueue(swappedOldFallback))
+                                ? swappedOldFallback
+                                : null;
+                            OffloadBackgroundCleanup(oldFile: staleFile, oldDecoded: staleDecoded, oldDir1: staleTrueHd, oldDir2: staleFallback);
+                            if (uiDestroyed) {
+                                var leaked = TakeEngineOwnedResources();
+                                OffloadBackgroundCleanup(
+                                    oldFile: leaked.oldFile,
+                                    oldDecoded: leaked.oldDecoded,
+                                    oldDir1: leaked.oldTrueHdSession,
+                                    oldDir2: leaked.oldFallbackDir);
+                            }
+                        }
                         return;
                     }
 
                     // Preserve high-res artwork & synced lyrics from current song to prevent visual flash
                     if (meta != null && sameSong) {
-                        if (!meta.HasEmbeddedArtwork && IsBitmapUsable(prevMetaSnap.ArtworkBitmap)) {
+                        if (!meta.HasEmbeddedArtwork && prevMetaSnap != null && IsBitmapUsable(prevMetaSnap.ArtworkBitmap)) {
                             meta.ArtworkBitmap = prevMetaSnap.ArtworkBitmap;
                             meta.HasEmbeddedArtwork = prevMetaSnap.HasEmbeddedArtwork;
                             meta.PrimaryAccent = prevMetaSnap.PrimaryAccent;
                             meta.SecondaryAccent = prevMetaSnap.SecondaryAccent;
                         }
-                        if ((meta.Lyrics == null || !meta.Lyrics.HasLyrics) && prevMetaSnap.Lyrics?.HasLyrics == true) {
+                        if ((meta.Lyrics == null || !meta.Lyrics.HasLyrics) && prevMetaSnap?.Lyrics?.HasLyrics == true) {
                             meta.Lyrics = prevMetaSnap.Lyrics;
                         }
-                        if (string.IsNullOrWhiteSpace(meta.Title)) meta.Title = prevMetaSnap.Title;
-                        if (string.IsNullOrWhiteSpace(meta.Artist)) meta.Artist = prevMetaSnap.Artist;
-                        if (string.IsNullOrWhiteSpace(meta.Album)) meta.Album = prevMetaSnap.Album;
+                        if (string.IsNullOrWhiteSpace(meta.Title)) meta.Title = prevMetaSnap?.Title;
+                        if (string.IsNullOrWhiteSpace(meta.Artist)) meta.Artist = prevMetaSnap?.Artist;
+                        if (string.IsNullOrWhiteSpace(meta.Album)) meta.Album = prevMetaSnap?.Album;
                     }
-
-                    AudioFile oldFile = LoadedFile;
-                    ExternalDecodedTrack oldDecoded = decodedTrueHDTrack;
-                    string oldTrueHDSession = activeTrueHDSessionDir;
-                    string oldFallback = activeFallbackSessionDir;
 
                     if (!swapped) {
                         // Safe fallback if seamless swap couldn't initialize
@@ -720,6 +996,12 @@ public partial class MainActivity {
                         pendingAutoPlayAfterLoad = false;
                         return;
                     }
+
+                    MediaArtworkMetadata oldMeta = currentMediaMeta;
+                    AudioFile oldFile = LoadedFile;
+                    ExternalDecodedTrack oldDecoded = decodedTrueHDTrack;
+                    string oldTrueHDSession = activeTrueHDSessionDir;
+                    string oldFallback = activeFallbackSessionDir;
 
                     // Update active references without stopping AudioTrack or tearing down playback
                     LoadedFile = newFile;
@@ -778,13 +1060,21 @@ public partial class MainActivity {
                     NotifyUiDomainChanged(
                         UiStateDomain.Room3D | UiStateDomain.StudioExport | UiStateDomain.Neural | UiStateDomain.Playback,
                         immediate: true);
+                    RefreshMusicPlayerUi();
                     ShowToast(string.Format(S["FormatSwitchedToast"], preferredFormatVariantKey));
 
+                    // Dispose superseded artwork ONLY AFTER committing currentMediaMeta & refreshing UI
+                    Bitmap oldBmp = oldMeta?.ArtworkBitmap;
+                    if (oldBmp != null && !ReferenceEquals(oldBmp, currentMediaMeta?.ArtworkBitmap) && !oldBmp.IsRecycled) {
+                        try { oldBmp.Dispose(); } catch { }
+                        oldMeta.ArtworkBitmap = null;
+                    }
+
                     // Clean up previous file/session resources off-UI AFTER engine has atomically switched
-                    ExternalDecodedTrack disposeDecoded = (oldDecoded != null && oldDecoded != newDecodedTrueHD && !IsSessionProtectedByQueue(oldTrueHDSession))
+                    ExternalDecodedTrack disposeDecoded = (oldDecoded != null && !ReferenceEquals(oldDecoded, newDecodedTrueHD) && !IsSessionProtectedByQueue(oldTrueHDSession))
                         ? oldDecoded
                         : null;
-                    AudioFile disposeFile = (oldFile != null && oldFile != newFile && renderQueue.Jobs.FirstOrDefault(x => x.IsUsingFile(oldFile)) == null)
+                    AudioFile disposeFile = (oldFile != null && !ReferenceEquals(oldFile, newFile) && renderQueue.Jobs.FirstOrDefault(x => x.IsUsingFile(oldFile)) == null)
                         ? oldFile
                         : null;
                     string cleanTrueHdDir = (!string.IsNullOrEmpty(oldTrueHDSession) && !string.Equals(oldTrueHDSession, newTrueHDSession, StringComparison.Ordinal) &&
@@ -792,15 +1082,33 @@ public partial class MainActivity {
                     string cleanFallbackDir = (!string.IsNullOrEmpty(oldFallback) && !string.Equals(oldFallback, newFallbackDir, StringComparison.Ordinal) &&
                         !IsSessionProtectedByQueue(oldFallback)) ? oldFallback : null;
                     OffloadBackgroundCleanup(oldFile: disposeFile, oldDecoded: disposeDecoded, oldDir1: cleanTrueHdDir, oldDir2: cleanFallbackDir);
+
+                    ExternalDecodedTrack extraDecoded = (swappedOldDecoded != null && !ReferenceEquals(swappedOldDecoded, oldDecoded) &&
+                        !ReferenceEquals(swappedOldDecoded, newDecodedTrueHD) && !IsSessionProtectedByQueue(swappedOldTrueHDSession))
+                        ? swappedOldDecoded
+                        : null;
+                    AudioFile extraFile = (swappedOldFile != null && !ReferenceEquals(swappedOldFile, oldFile) &&
+                        !ReferenceEquals(swappedOldFile, newFile) && renderQueue.Jobs.FirstOrDefault(x => x.IsUsingFile(swappedOldFile)) == null)
+                        ? swappedOldFile
+                        : null;
+                    string extraTrueHd = (!string.IsNullOrEmpty(swappedOldTrueHDSession) && !string.Equals(swappedOldTrueHDSession, oldTrueHDSession, StringComparison.Ordinal) &&
+                        !string.Equals(swappedOldTrueHDSession, newTrueHDSession, StringComparison.Ordinal) && !IsSessionProtectedByQueue(swappedOldTrueHDSession))
+                        ? swappedOldTrueHDSession
+                        : null;
+                    string extraFallback = (!string.IsNullOrEmpty(swappedOldFallback) && !string.Equals(swappedOldFallback, oldFallback, StringComparison.Ordinal) &&
+                        !string.Equals(swappedOldFallback, newFallbackDir, StringComparison.Ordinal) && !IsSessionProtectedByQueue(swappedOldFallback))
+                        ? swappedOldFallback
+                        : null;
+                    OffloadBackgroundCleanup(oldFile: extraFile, oldDecoded: extraDecoded, oldDir1: extraTrueHd, oldDir2: extraFallback);
                 });
             } catch (Exception ex) {
-                newDecodedTrueHD?.Dispose();
-                newFile?.Dispose();
-                if (!string.IsNullOrEmpty(newTrueHDSession)) TrueHDDecoderService.CleanupWorkDirectory(newTrueHDSession);
-                if (!string.IsNullOrEmpty(newFallbackDir)) TrueHDDecoderService.CleanupWorkDirectory(newFallbackDir);
+                DisposeBitmapSafe(meta);
+                if (!swapped) {
+                    OffloadBackgroundCleanup(oldFile: newFile, oldDecoded: newDecodedTrueHD, oldDir1: newTrueHDSession, oldDir2: newFallbackDir);
+                }
                 AppLogger.Error("SwitchActiveTrackVariant", ex);
                 RunOnUiThread(() => {
-                    if (!uiDestroyed && myGen == variantSwitchGeneration) {
+                    if (!uiDestroyed && myGen == Volatile.Read(ref variantSwitchGeneration)) {
                         ShowLoadFailureDialog(ex);
                     }
                 });
@@ -808,13 +1116,57 @@ public partial class MainActivity {
         });
     }
 
+    void DrainVariantSwapBeforeMutation(int timeoutMs = -1) {
+        Interlocked.Increment(ref variantSwitchGeneration);
+        bool acquired = false;
+        try {
+            if (timeoutMs >= 0) {
+                acquired = variantSwapLock.Wait(timeoutMs);
+            } else {
+                variantSwapLock.Wait();
+                acquired = true;
+            }
+        } catch {
+            // Best-effort drain during lifecycle teardown
+        } finally {
+            if (acquired) {
+                try { variantSwapLock.Release(); } catch { }
+            }
+        }
+    }
+
+    internal void DrainAndDisposeMediaOnDestroy() {
+        DrainVariantSwapBeforeMutation(500);
+        playerEngine?.CancelMicVoiceprintCalibration();
+        playerEngine?.Dispose();
+        var leftover = TakeEngineOwnedResources();
+        try { leftover.oldDecoded?.Dispose(); } catch { }
+        try { leftover.oldFile?.Dispose(); } catch { }
+        if (decodedTrueHDTrack != null && !ReferenceEquals(decodedTrueHDTrack, leftover.oldDecoded)) {
+            try { decodedTrueHDTrack.Dispose(); } catch { }
+        }
+        if (LoadedFile != null && !ReferenceEquals(LoadedFile, leftover.oldFile)) {
+            try { LoadedFile.Dispose(); } catch { }
+        }
+        if (!string.IsNullOrEmpty(leftover.oldTrueHdSession)) TrueHDDecoderService.CleanupWorkDirectory(leftover.oldTrueHdSession);
+        if (!string.IsNullOrEmpty(leftover.oldFallbackDir)) TrueHDDecoderService.CleanupWorkDirectory(leftover.oldFallbackDir);
+        if (!string.IsNullOrEmpty(activeTrueHDSessionDir) && !string.Equals(activeTrueHDSessionDir, leftover.oldTrueHdSession, StringComparison.Ordinal)) {
+            TrueHDDecoderService.CleanupWorkDirectory(activeTrueHDSessionDir);
+        }
+        if (!string.IsNullOrEmpty(activeFallbackSessionDir) && !string.Equals(activeFallbackSessionDir, leftover.oldFallbackDir, StringComparison.Ordinal)) {
+            TrueHDDecoderService.CleanupWorkDirectory(activeFallbackSessionDir);
+        }
+    }
+
     public void OpenContent(AudioFile file) => OpenContent(file, null);
 
     void OpenContent(AudioFile file, MediaArtworkMetadata meta) {
+        DrainVariantSwapBeforeMutation();
         AudioFile prevFile = LoadedFile;
         ExternalDecodedTrack prevDecoded = decodedTrueHDTrack;
         string prevTrueHDSession = activeTrueHDSessionDir;
         StopPlayback();
+        var prevOwned = TakeEngineOwnedResources();
         MediaArtworkMetadata prevMeta = currentMediaMeta;
         bool deferMetaExtract = meta == null && !string.IsNullOrEmpty(file?.Path);
         currentMediaMeta = meta ?? (deferMetaExtract
@@ -840,20 +1192,43 @@ public partial class MainActivity {
             SelectedTrack = null;
         }
 
-        // D7: deterministically dispose superseded container/file handles off-UI so repeated track switches never leak FDs or freeze UI
-        ExternalDecodedTrack supersededDecoded = (prevDecoded != null && prevDecoded != decodedTrueHDTrack && !IsSessionProtectedByQueue(prevTrueHDSession))
+        // Track current engine-owned handles AFTER StopPlayback & SelectedTrack binding
+        SwapEngineOwnedResources(file, decodedTrueHDTrack, activeFallbackSessionDir, activeTrueHDSessionDir);
+
+        // D7: deterministically dispose superseded container/file handles off-UI AFTER playerEngine stopped/detached
+        ExternalDecodedTrack supersededDecoded = (prevDecoded != null && !ReferenceEquals(prevDecoded, decodedTrueHDTrack) && !IsSessionProtectedByQueue(prevTrueHDSession))
             ? prevDecoded
             : null;
-        AudioFile supersededFile = (prevFile != null && prevFile != file && renderQueue.Jobs.FirstOrDefault(x => x.IsUsingFile(prevFile)) == null)
+        AudioFile supersededFile = (prevFile != null && !ReferenceEquals(prevFile, file) && renderQueue.Jobs.FirstOrDefault(x => x.IsUsingFile(prevFile)) == null)
             ? prevFile
             : null;
         OffloadBackgroundCleanup(oldFile: supersededFile, oldDecoded: supersededDecoded);
 
-        if (prevMeta != null && prevMeta != currentMediaMeta &&
-            prevMeta.ArtworkBitmap != null && prevMeta.ArtworkBitmap != currentMediaMeta?.ArtworkBitmap) {
-            prevMeta.ArtworkBitmap.Dispose();
-            prevMeta.ArtworkBitmap = null;
-        }
+        ExternalDecodedTrack ownedOldDecoded = (prevOwned.oldDecoded != null &&
+            !ReferenceEquals(prevOwned.oldDecoded, prevDecoded) &&
+            !ReferenceEquals(prevOwned.oldDecoded, decodedTrueHDTrack) &&
+            !IsSessionProtectedByQueue(prevOwned.oldTrueHdSession))
+            ? prevOwned.oldDecoded
+            : null;
+        AudioFile ownedOldFile = (prevOwned.oldFile != null &&
+            !ReferenceEquals(prevOwned.oldFile, prevFile) &&
+            !ReferenceEquals(prevOwned.oldFile, file) &&
+            renderQueue.Jobs.FirstOrDefault(x => x.IsUsingFile(prevOwned.oldFile)) == null)
+            ? prevOwned.oldFile
+            : null;
+        string ownedOldTrueHd = (!string.IsNullOrEmpty(prevOwned.oldTrueHdSession) &&
+            !string.Equals(prevOwned.oldTrueHdSession, prevTrueHDSession, StringComparison.Ordinal) &&
+            !string.Equals(prevOwned.oldTrueHdSession, activeTrueHDSessionDir, StringComparison.Ordinal) &&
+            !IsSessionProtectedByQueue(prevOwned.oldTrueHdSession))
+            ? prevOwned.oldTrueHdSession
+            : null;
+        string ownedOldFallback = (!string.IsNullOrEmpty(prevOwned.oldFallbackDir) &&
+            !string.Equals(prevOwned.oldFallbackDir, activeFallbackSessionDir, StringComparison.Ordinal) &&
+            !IsSessionProtectedByQueue(prevOwned.oldFallbackDir))
+            ? prevOwned.oldFallbackDir
+            : null;
+        OffloadBackgroundCleanup(oldFile: ownedOldFile, oldDecoded: ownedOldDecoded, oldDir1: ownedOldTrueHd, oldDir2: ownedOldFallback);
+
         discoveredSubtitles = [];
         activeSubtitleTrackId = null;
         activeSubtitleCues = [];
@@ -866,15 +1241,11 @@ public partial class MainActivity {
                 MediaArtworkMetadata extracted = MediaMetadataHelper.Extract(this, null, extractPath, extractName);
                 RunOnUiThread(() => {
                     if (uiDestroyed || LoadedFile != targetFile) {
-                        try { extracted?.ArtworkBitmap?.Dispose(); } catch { }
+                        DisposeBitmapSafe(extracted);
                         return;
                     }
                     MediaArtworkMetadata stale = currentMediaMeta;
                     currentMediaMeta = extracted;
-                    if (stale != null && stale != extracted && stale.ArtworkBitmap != null && stale.ArtworkBitmap != extracted?.ArtworkBitmap) {
-                        stale.ArtworkBitmap.Dispose();
-                        stale.ArtworkBitmap = null;
-                    }
                     SetWorkspaceHeaderText(!string.IsNullOrWhiteSpace(extracted?.Title)
                         ? extracted.Title
                         : Path.GetFileName(targetFile.Path));
@@ -883,6 +1254,12 @@ public partial class MainActivity {
                     }
                     StartBackgroundOnlineEnrichment(extracted);
                     RefreshMusicPlayerUi();
+                    Bitmap staleBmp = stale?.ArtworkBitmap;
+                    if (stale != null && !ReferenceEquals(stale, extracted) &&
+                        staleBmp != null && !ReferenceEquals(staleBmp, currentMediaMeta?.ArtworkBitmap) && !staleBmp.IsRecycled) {
+                        try { staleBmp.Dispose(); } catch { }
+                        stale.ArtworkBitmap = null;
+                    }
                 });
             });
         } else {
@@ -892,6 +1269,12 @@ public partial class MainActivity {
             StartBackgroundOnlineEnrichment(currentMediaMeta);
         }
         RefreshMusicPlayerUi();
+        Bitmap prevBmp = prevMeta?.ArtworkBitmap;
+        if (prevMeta != null && !ReferenceEquals(prevMeta, currentMediaMeta) &&
+            prevBmp != null && !ReferenceEquals(prevBmp, currentMediaMeta?.ArtworkBitmap) && !prevBmp.IsRecycled) {
+            try { prevBmp.Dispose(); } catch { }
+            prevMeta.ArtworkBitmap = null;
+        }
     }
 
     void StartBackgroundSubtitleDiscovery(string fallbackPath) {
@@ -997,9 +1380,14 @@ public partial class MainActivity {
     }
 
     public void Reset() {
+        DrainVariantSwapBeforeMutation();
+        Interlocked.Increment(ref queueResolveGeneration);
         StopPlayback();
+        ExternalDecodedTrack prevDecodedBeforeClear = decodedTrueHDTrack;
+        string prevTrueHdBeforeClear = activeTrueHDSessionDir;
         ClearDecodedTrueHDState();
         environment.Reset();
+        var prevOwned = TakeEngineOwnedResources();
         AudioFile disposeFile = null;
         if (LoadedFile != null && renderQueue.Jobs.FirstOrDefault(x => x.IsUsingFile(LoadedFile)) == null) {
             disposeFile = LoadedFile;
@@ -1011,6 +1399,30 @@ public partial class MainActivity {
             activeFallbackSessionDir = null;
         }
         OffloadBackgroundCleanup(oldFile: disposeFile, oldDir1: cleanFallback);
+
+        AudioFile ownedOldFile = (prevOwned.oldFile != null &&
+            !ReferenceEquals(prevOwned.oldFile, disposeFile) &&
+            !ReferenceEquals(prevOwned.oldFile, LoadedFile) &&
+            renderQueue.Jobs.FirstOrDefault(x => x.IsUsingFile(prevOwned.oldFile)) == null)
+            ? prevOwned.oldFile
+            : null;
+        ExternalDecodedTrack ownedOldDecoded = (prevOwned.oldDecoded != null &&
+            !ReferenceEquals(prevOwned.oldDecoded, prevDecodedBeforeClear) &&
+            !IsSessionProtectedByQueue(prevOwned.oldTrueHdSession))
+            ? prevOwned.oldDecoded
+            : null;
+        string ownedOldTrueHd = (!string.IsNullOrEmpty(prevOwned.oldTrueHdSession) &&
+            !string.Equals(prevOwned.oldTrueHdSession, prevTrueHdBeforeClear, StringComparison.Ordinal) &&
+            !IsSessionProtectedByQueue(prevOwned.oldTrueHdSession))
+            ? prevOwned.oldTrueHdSession
+            : null;
+        string ownedOldFallback = (!string.IsNullOrEmpty(prevOwned.oldFallbackDir) &&
+            !string.Equals(prevOwned.oldFallbackDir, cleanFallback, StringComparison.Ordinal) &&
+            !IsSessionProtectedByQueue(prevOwned.oldFallbackDir))
+            ? prevOwned.oldFallbackDir
+            : null;
+        OffloadBackgroundCleanup(oldFile: ownedOldFile, oldDecoded: ownedOldDecoded, oldDir1: ownedOldTrueHd, oldDir2: ownedOldFallback);
+
         MediaArtworkMetadata oldMeta = currentMediaMeta;
         currentMediaMeta = null;
         currentMediaUri = null;
@@ -1024,95 +1436,225 @@ public partial class MainActivity {
         SetWorkspaceSummaryText("");
         mediaNotification?.CancelNotification();
         RefreshMusicPlayerUi();
-        _ = oldMeta;
+        Bitmap oldBmp = oldMeta?.ArtworkBitmap;
+        if (oldBmp != null && !ReferenceEquals(oldBmp, currentMediaMeta?.ArtworkBitmap) && !oldBmp.IsRecycled) {
+            try { oldBmp.Dispose(); } catch { }
+            oldMeta.ArtworkBitmap = null;
+        }
         RebuildInlineTrackList();
         report = new PostRenderReport(environment.Listener);
     }
 
-    void EnsureActiveQueueForCurrentFile(string targetPath) {
+    static bool TryBuildQueueFromSnapshot(
+        MediaLibrarySnapshot snap,
+        string targetPath,
+        IReadOnlyList<LibraryTrackItem> existingQueue,
+        int filterMode,
+        bool hideNonMusic,
+        int folderFilterMode,
+        IReadOnlyList<string> selectedFolders,
+        AudioTierCategory? preferredCategory,
+        Context variantScoreCtx,
+        out List<LibraryTrackItem> newQueue,
+        out int newIndex,
+        out int updatedExistingIdx,
+        out LibraryTrackItem updatedExistingItem) {
+        newQueue = null;
+        newIndex = -1;
+        updatedExistingIdx = -1;
+        updatedExistingItem = null;
+        if (snap == null || string.IsNullOrWhiteSpace(targetPath)) {
+            return false;
+        }
+        LibraryTrackItem match = snap.Tracks.FirstOrDefault(t => string.Equals(t.FilePath, targetPath, StringComparison.OrdinalIgnoreCase));
+        if (match == null) {
+            return false;
+        }
+
+        // Check if current activeLibraryQueue already contains another format variant of this exact song
+        if (existingQueue != null && existingQueue.Count > 0) {
+            List<LibraryTrackItem> matchVariants = MediaLibraryService.FindVariantsForTrack(
+                snap, targetPath, match.Title, match.EffectiveAlbumArtist, match.Album);
+            for (int i = 0; i < existingQueue.Count; i++) {
+                if (matchVariants.Any(v => string.Equals(v.FilePath, existingQueue[i].FilePath, StringComparison.OrdinalIgnoreCase))) {
+                    updatedExistingIdx = i;
+                    updatedExistingItem = match;
+                    return true;
+                }
+            }
+        }
+
+        LibraryAlbumGroup alb = snap.Albums.FirstOrDefault(a => a.Tracks.Contains(match));
+        List<LibraryTrackItem> group = alb != null && alb.Tracks.Count > 1
+            ? alb.Tracks
+            : snap.Tracks.Where(t => string.Equals(t.FolderPath, match.FolderPath, StringComparison.OrdinalIgnoreCase)).ToList();
+
+        List<LibraryTrackItem> filteredGroup = group
+            .Where(t => MediaLibraryService.PassesAllFilters(
+                t, filterMode, hideNonMusic, folderFilterMode, selectedFolders))
+            .ToList();
+        List<LibraryTrackItem> useList = filteredGroup.Contains(match) ? filteredGroup : group;
+        List<LibraryMergedTrack> merged = MediaLibraryService.MergeAlbumTrackVariants(useList);
+        List<LibraryTrackItem> built = new(merged.Count);
+        foreach (LibraryMergedTrack m in merged) {
+            LibraryTrackItem pick = m.Variants.Contains(match)
+                ? match
+                : (preferredCategory.HasValue
+                    ? AudioQualityAnalyzer.PickBestVariantForNextTrack(m.Variants, preferredCategory.Value, variantScoreCtx)
+                    : m.Primary);
+            built.Add(pick ?? m.Primary);
+        }
+        int idx = built.IndexOf(match);
+        if (built.Count > 0 && idx >= 0) {
+            newQueue = built;
+            newIndex = idx;
+            return true;
+        }
+        return false;
+    }
+
+    bool TryEnsureActiveQueueFromMemory(string targetPath) {
         if (string.IsNullOrWhiteSpace(targetPath)) {
-            return;
+            return false;
         }
         int existingIdx = activeLibraryQueue.FindIndex(x => string.Equals(x.FilePath, targetPath, StringComparison.OrdinalIgnoreCase));
         if (existingIdx >= 0) {
             activeLibraryQueueIndex = existingIdx;
+            return true;
+        }
+
+        MediaLibrarySnapshot snap = librarySnapshot ?? MediaLibraryService.CachedSnapshot;
+        if (snap == null) {
+            return false;
+        }
+        List<string> selectedFolders = store.GetLibraryFilterFolders();
+        if (TryBuildQueueFromSnapshot(
+            snap,
+            targetPath,
+            activeLibraryQueue,
+            store.LibraryFilterMode,
+            store.LibraryHideNonMusic,
+            store.LibraryFolderFilterMode,
+            selectedFolders,
+            preferredAudioCategory,
+            this,
+            out List<LibraryTrackItem> newQueue,
+            out int newIdx,
+            out int updatedExistingIdx,
+            out LibraryTrackItem updatedExistingItem)) {
+            if (updatedExistingIdx >= 0) {
+                activeLibraryQueue[updatedExistingIdx] = updatedExistingItem;
+                activeLibraryQueueIndex = updatedExistingIdx;
+                return true;
+            }
+            activeLibraryQueue.Clear();
+            activeLibraryQueue.AddRange(newQueue);
+            activeLibraryQueueIndex = newIdx;
+            return true;
+        }
+        return false;
+    }
+
+    void EnsureActiveQueueForCurrentFileAsync(string targetPath, Action onResolved = null) {
+        if (TryEnsureActiveQueueFromMemory(targetPath)) {
+            onResolved?.Invoke();
+            return;
+        }
+        if (string.IsNullOrWhiteSpace(targetPath)) {
+            onResolved?.Invoke();
             return;
         }
 
-        MediaLibrarySnapshot snap = librarySnapshot ?? MediaLibraryService.CachedSnapshot ?? MediaLibraryService.TryLoadCachedSnapshot(this);
-        if (snap != null) {
-            LibraryTrackItem match = snap.Tracks.FirstOrDefault(t => string.Equals(t.FilePath, targetPath, StringComparison.OrdinalIgnoreCase));
-            if (match != null) {
-                // Check if current activeLibraryQueue already contains another format variant of this exact song
-                if (activeLibraryQueue.Count > 0) {
-                    List<LibraryTrackItem> matchVariants = MediaLibraryService.FindVariantsForTrack(
-                        snap, targetPath, match.Title, match.EffectiveAlbumArtist, match.Album);
-                    for (int i = 0; i < activeLibraryQueue.Count; i++) {
-                        if (matchVariants.Any(v => string.Equals(v.FilePath, activeLibraryQueue[i].FilePath, StringComparison.OrdinalIgnoreCase))) {
-                            activeLibraryQueue[i] = match;
-                            activeLibraryQueueIndex = i;
-                            return;
+        int myGen = Interlocked.Increment(ref queueResolveGeneration);
+        Context appCtx = ApplicationContext;
+        string cacheRoot = CacheDir?.AbsolutePath ?? "";
+        int filterMode = store.LibraryFilterMode;
+        bool hideNonMusic = store.LibraryHideNonMusic;
+        int folderFilterMode = store.LibraryFolderFilterMode;
+        List<string> selectedFolders = store.GetLibraryFilterFolders();
+        AudioTierCategory? prefCat = preferredAudioCategory;
+        List<LibraryTrackItem> queueSnap = activeLibraryQueue.ToList();
+
+        _ = Task.Run(() => {
+            List<LibraryTrackItem> resolvedQueue = null;
+            int resolvedIdx = -1;
+            int updatedExistingIdx = -1;
+            LibraryTrackItem updatedExistingItem = null;
+            bool matchedFromSnapshot = false;
+
+            try {
+                MediaLibrarySnapshot snap = librarySnapshot ?? MediaLibraryService.CachedSnapshot ?? MediaLibraryService.TryLoadCachedSnapshot(appCtx);
+                if (snap != null && TryBuildQueueFromSnapshot(
+                    snap,
+                    targetPath,
+                    queueSnap,
+                    filterMode,
+                    hideNonMusic,
+                    folderFilterMode,
+                    selectedFolders,
+                    prefCat,
+                    appCtx,
+                    out resolvedQueue,
+                    out resolvedIdx,
+                    out updatedExistingIdx,
+                    out updatedExistingItem)) {
+                    matchedFromSnapshot = true;
+                }
+
+                if (!matchedFromSnapshot) {
+                    // Fallback: enumerate sibling media files in the same folder outside app cache
+                    string dir = Path.GetDirectoryName(targetPath);
+                    if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir) &&
+                        (string.IsNullOrEmpty(cacheRoot) || !dir.StartsWith(cacheRoot, StringComparison.OrdinalIgnoreCase))) {
+                        List<string> siblings = Directory.EnumerateFiles(dir)
+                            .Where(f => MediaLibraryService.IsSupportedMediaExtension(Path.GetExtension(f)))
+                            .OrderBy(f => f, StringComparer.OrdinalIgnoreCase)
+                            .ToList();
+                        resolvedQueue = new List<LibraryTrackItem>(siblings.Count);
+                        foreach (string s in siblings) {
+                            resolvedQueue.Add(new LibraryTrackItem {
+                                FilePath = s,
+                                Title = Path.GetFileNameWithoutExtension(s),
+                                FolderPath = dir,
+                                FolderName = Path.GetFileName(dir) ?? "",
+                                FormatBadge = Path.GetExtension(s).TrimStart('.').ToUpperInvariant()
+                            });
                         }
+                        resolvedIdx = resolvedQueue.FindIndex(x => string.Equals(x.FilePath, targetPath, StringComparison.OrdinalIgnoreCase));
                     }
                 }
+            } catch {
+                // Keep queue empty on scoped folder error
+            }
 
-                activeLibraryQueue.Clear();
-                activeLibraryQueueIndex = -1;
-
-                LibraryAlbumGroup alb = snap.Albums.FirstOrDefault(a => a.Tracks.Contains(match));
-                List<LibraryTrackItem> group = alb != null && alb.Tracks.Count > 1
-                    ? alb.Tracks
-                    : snap.Tracks.Where(t => string.Equals(t.FolderPath, match.FolderPath, StringComparison.OrdinalIgnoreCase)).ToList();
-
-                List<string> selectedFolders = store.GetLibraryFilterFolders();
-                List<LibraryTrackItem> filteredGroup = group
-                    .Where(t => MediaLibraryService.PassesAllFilters(
-                        t, store.LibraryFilterMode, store.LibraryHideNonMusic, store.LibraryFolderFilterMode, selectedFolders))
-                    .ToList();
-                List<LibraryTrackItem> useList = filteredGroup.Contains(match) ? filteredGroup : group;
-                List<LibraryMergedTrack> merged = MediaLibraryService.MergeAlbumTrackVariants(useList);
-                foreach (LibraryMergedTrack m in merged) {
-                    LibraryTrackItem pick = m.Variants.Contains(match)
-                        ? match
-                        : (preferredAudioCategory.HasValue
-                            ? AudioQualityAnalyzer.PickBestVariantForNextTrack(m.Variants, preferredAudioCategory.Value, this)
-                            : m.Primary);
-                    activeLibraryQueue.Add(pick ?? m.Primary);
-                }
-                activeLibraryQueueIndex = activeLibraryQueue.IndexOf(match);
-                if (activeLibraryQueue.Count > 0 && activeLibraryQueueIndex >= 0) {
+            RunOnUiThread(() => {
+                if (uiDestroyed || myGen != Volatile.Read(ref queueResolveGeneration)) {
                     return;
                 }
-                activeLibraryQueue.Clear();
-            }
-        }
-
-        activeLibraryQueue.Clear();
-        activeLibraryQueueIndex = -1;
-
-        // Fallback: enumerate sibling media files in the same folder outside app cache
-        try {
-            string dir = Path.GetDirectoryName(targetPath);
-            string cacheRoot = CacheDir?.AbsolutePath ?? "";
-            if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir) &&
-                (string.IsNullOrEmpty(cacheRoot) || !dir.StartsWith(cacheRoot, StringComparison.OrdinalIgnoreCase))) {
-                List<string> siblings = Directory.EnumerateFiles(dir)
-                    .Where(f => MediaLibraryService.IsSupportedMediaExtension(Path.GetExtension(f)))
-                    .OrderBy(f => f, StringComparer.OrdinalIgnoreCase)
-                    .ToList();
-                foreach (string s in siblings) {
-                    activeLibraryQueue.Add(new LibraryTrackItem {
-                        FilePath = s,
-                        Title = Path.GetFileNameWithoutExtension(s),
-                        FolderPath = dir,
-                        FolderName = Path.GetFileName(dir) ?? "",
-                        FormatBadge = Path.GetExtension(s).TrimStart('.').ToUpperInvariant()
-                    });
+                string currentPath = LoadedFile?.Path ?? currentMediaMeta?.SourceMediaPath ?? "";
+                if (!string.IsNullOrEmpty(currentPath) &&
+                    !string.Equals(currentPath, targetPath, StringComparison.OrdinalIgnoreCase)) {
+                    return;
                 }
-                activeLibraryQueueIndex = activeLibraryQueue.FindIndex(x => string.Equals(x.FilePath, targetPath, StringComparison.OrdinalIgnoreCase));
-            }
-        } catch {
-            // Keep queue empty on scoped folder error
+                if (updatedExistingIdx >= 0 && updatedExistingIdx < activeLibraryQueue.Count && updatedExistingItem != null) {
+                    activeLibraryQueue[updatedExistingIdx] = updatedExistingItem;
+                    activeLibraryQueueIndex = updatedExistingIdx;
+                } else if (resolvedQueue != null && resolvedQueue.Count > 0) {
+                    activeLibraryQueue.Clear();
+                    activeLibraryQueue.AddRange(resolvedQueue);
+                    activeLibraryQueueIndex = resolvedIdx;
+                } else if (activeLibraryQueue.FindIndex(x => string.Equals(x.FilePath, targetPath, StringComparison.OrdinalIgnoreCase)) < 0) {
+                    activeLibraryQueue.Clear();
+                    activeLibraryQueueIndex = -1;
+                }
+                onResolved?.Invoke();
+            });
+        });
+    }
+
+    void EnsureActiveQueueForCurrentFile(string targetPath) {
+        if (!TryEnsureActiveQueueFromMemory(targetPath)) {
+            EnsureActiveQueueForCurrentFileAsync(targetPath);
         }
     }
 

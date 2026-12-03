@@ -272,6 +272,7 @@ public partial class MainActivity : Activity, ICavernizeApp {
         };
         _ = Task.Run(() => {
             try { TrueHDDecoderService.CleanupOrphanedCache(this); } catch { }
+            try { CleanupOrphanedMvsepTempFiles(); } catch { }
         });
 
         RenderTarget[] allTargets = RenderTarget.Targets;
@@ -725,8 +726,8 @@ public partial class MainActivity : Activity, ICavernizeApp {
         truehdPrepareCts?.Dispose();
         try { losslessTwinCts?.Cancel(); } catch { }
         losslessTwinCts = null;
-        try { neuralPrepCts?.Cancel(); } catch { }
-        neuralPrepCts = null;
+        CancellationTokenSource oldPrepCts = Interlocked.Exchange(ref neuralPrepCts, null);
+        try { oldPrepCts?.Cancel(); } catch { }
         CancelLibraryRenderPump();
         ClearSessionLosslessTwinCache(disposeActive: true);
         activeLosslessTwin = null;
@@ -743,13 +744,8 @@ public partial class MainActivity : Activity, ICavernizeApp {
         audioOutput?.Dispose();
         usbProAudioManager?.Dispose();
         neuralRuntime?.Dispose();
-        playerEngine?.CancelMicVoiceprintCalibration();
-        playerEngine?.Dispose();
+        DrainAndDisposeMediaOnDestroy();
         uiCoordinator?.Dispose();
-        decodedTrueHDTrack?.Dispose();
-        LoadedFile?.Dispose();
-        TrueHDDecoderService.CleanupWorkDirectory(activeTrueHDSessionDir);
-        TrueHDDecoderService.CleanupWorkDirectory(activeFallbackSessionDir);
         OnnxRuntimeInstallerService.CleanupTempCache(this);
         base.OnDestroy();
     }

@@ -643,27 +643,48 @@ public sealed class NeuralTrackCacheService : INeuralTrackCache {
         }
         token.ThrowIfCancellationRequested();
         string destPath = GetEntryPath(cacheKey);
-        string tmpPath = destPath + $".{Guid.NewGuid():N}.tmp";
+        long sampleCount = Math.Max(0L, track.TotalSampleCount);
+        int bytesPerStereoFrame = CompressionMode == NeuralTrackCacheCompressionMode.RawFloat32
+            ? 8
+            : (CompressionMode == NeuralTrackCacheCompressionMode.Studio24Bit ? 6 : 4);
+        long estBytes = Math.Max(16L * 1024L * 1024L, sampleCount * Math.Max(1, track.Stems.Count) * bytesPerStereoFrame);
 
         lock (cacheLock) {
-            try {
-                if (choreoTrack != null) {
-                    attachedChoreoTracks.AddOrUpdate(track, choreoTrack);
+            if (choreoTrack != null) {
+                attachedChoreoTracks.AddOrUpdate(track, choreoTrack);
+            }
+            Directory.CreateDirectory(cacheDir);
+            if (!EnsureFreeSpaceOrEvictLocked(estBytes, destPath, out string spaceErr)) {
+                AppLogger.Warn($"Slot 7B neural track cache write skipped ({spaceErr})");
+                return;
+            }
+
+            for (int attempt = 0; attempt < 2; attempt++) {
+                string tmpPath = destPath + $".{Guid.NewGuid():N}.tmp";
+                try {
+                    NeuralTrackCacheCodec.WriteTrackFile(tmpPath, track, choreoTrack, CompressionMode, token);
+                    token.ThrowIfCancellationRequested();
+                    if (IOFile.Exists(destPath)) {
+                        IOFile.Delete(destPath);
+                    }
+                    IOFile.Move(tmpPath, destPath);
+                    EvictToLimitLocked(maxBytes);
+                    return;
+                } catch (System.OperationCanceledException) {
+                    TryDeleteQuietly(tmpPath);
+                    throw;
+                } catch (Exception ex) {
+                    TryDeleteQuietly(tmpPath);
+                    if (attempt == 0 && AndroidFileHelper.IsDiskFullException(ex)) {
+                        long freed = EvictOldestForSpaceLocked(estBytes, destPath);
+                        if (freed > 0L) {
+                            AppLogger.Warn($"Slot 7B neural track cache hit ENOSPC; evicted {freed / (1024 * 1024)} MB and retrying once.");
+                            continue;
+                        }
+                    }
+                    AppLogger.Warn($"Slot 7B neural track cache write failed: {ex.Message}");
+                    return;
                 }
-                Directory.CreateDirectory(cacheDir);
-                NeuralTrackCacheCodec.WriteTrackFile(tmpPath, track, choreoTrack, CompressionMode, token);
-                token.ThrowIfCancellationRequested();
-                if (IOFile.Exists(destPath)) {
-                    IOFile.Delete(destPath);
-                }
-                IOFile.Move(tmpPath, destPath);
-                EvictToLimitLocked(maxBytes);
-            } catch (System.OperationCanceledException) {
-                TryDeleteQuietly(tmpPath);
-                throw;
-            } catch (Exception ex) {
-                TryDeleteQuietly(tmpPath);
-                AppLogger.Warn($"Slot 7B neural track cache write failed: {ex.Message}");
             }
         }
     }
@@ -792,6 +813,71 @@ public sealed class NeuralTrackCacheService : INeuralTrackCache {
         }
     }
 
+    bool EnsureFreeSpaceOrEvictLocked(long requiredBytes, string excludeDestPath, out string errorMsg) {
+        SweepStaleTempFilesLocked();
+        if (AndroidFileHelper.HasSufficientFreeSpace(cacheDir, requiredBytes, out long availBytes, out errorMsg)) {
+            return true;
+        }
+        long margin = 64L * 1024L * 1024L;
+        long targetTotal = requiredBytes >= long.MaxValue - margin ? long.MaxValue : requiredBytes + margin;
+        long deficit = Math.Max(0L, targetTotal - availBytes);
+        long freed = EvictOldestForSpaceLocked(deficit, excludeDestPath);
+        if (freed > 0L) {
+            AppLogger.Info($"Slot 7B neural track cache preflight evicted {freed / (1024 * 1024)} MB LRU entries.");
+        }
+        return AndroidFileHelper.HasSufficientFreeSpace(cacheDir, requiredBytes, out _, out errorMsg);
+    }
+
+    long EvictOldestForSpaceLocked(long bytesToFree, string excludeDestPath) {
+        long freed = 0L;
+        try {
+            if (!Directory.Exists(cacheDir)) {
+                return 0L;
+            }
+            SweepStaleTempFilesLocked();
+
+            List<FileInfo> entries = [];
+            foreach (string file in Directory.GetFiles(cacheDir, "*" + FileExtension)) {
+                if (!string.IsNullOrEmpty(excludeDestPath) &&
+                    string.Equals(file, excludeDestPath, StringComparison.Ordinal)) {
+                    continue;
+                }
+                try {
+                    entries.Add(new FileInfo(file));
+                } catch { }
+            }
+            if (entries.Count == 0) {
+                return 0L;
+            }
+            entries.Sort((a, b) => a.LastWriteTimeUtc.CompareTo(b.LastWriteTimeUtc));
+            long goal = Math.Max(1L, bytesToFree);
+            for (int i = 0; i < entries.Count && freed < goal; i++) {
+                long len = entries[i].Length;
+                string full = entries[i].FullName;
+                TryDeleteQuietly(full);
+                if (!IOFile.Exists(full)) {
+                    freed += len;
+                }
+            }
+        } catch (Exception ex) {
+            AppLogger.Warn($"Slot 7B neural track cache emergency eviction warning: {ex.Message}");
+        }
+        return freed;
+    }
+
+    void SweepStaleTempFilesLocked() {
+        try {
+            if (!Directory.Exists(cacheDir)) {
+                return;
+            }
+            foreach (string tmp in Directory.GetFiles(cacheDir, "*.tmp")) {
+                TryDeleteQuietly(tmp);
+            }
+        } catch {
+            // Ignore temp sweep errors
+        }
+    }
+
     string GetEntryPath(string cacheKey) {
         StringBuilder sb = new(cacheKey.Length);
         for (int i = 0; i < cacheKey.Length; i++) {
@@ -887,29 +973,57 @@ public sealed class NeuralTrackCacheService : INeuralTrackCache {
                 }
                 if (alreadyUpToDate) { skipped++; continue; }
 
-                string tmpPath = destPath + $".{Guid.NewGuid():N}.tmp";
-                try {
-                    using Stream src = cr.OpenInputStream(remote.Uri);
-                    if (src == null) { errors++; continue; }
+                long requiredBytes = remote.SizeBytes > 0L ? remote.SizeBytes : 16L * 1024L * 1024L;
+                lock (cacheLock) {
                     Directory.CreateDirectory(cacheDir);
-                    long written = 0L;
-                    await using (FileStream dst = new(tmpPath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true)) {
-                        await src.CopyToAsync(dst, 81920, ct).ConfigureAwait(false);
-                        await dst.FlushAsync(ct).ConfigureAwait(false);
-                        written = dst.Length;
+                    if (!EnsureFreeSpaceOrEvictLocked(requiredBytes, destPath, out string spaceErr)) {
+                        AppLogger.Warn($"SAF neural cache import skipped ({remote.Name}): {spaceErr}");
+                        errors++;
+                        continue;
                     }
-                    if (written <= 0L || NeuralTrackCacheCodec.PeekHeader(tmpPath) == null) { TryDeleteQuietly(tmpPath); errors++; continue; }
-                    lock (cacheLock) {
-                        if (IOFile.Exists(destPath)) IOFile.Delete(destPath);
-                        IOFile.Move(tmpPath, destPath);
-                        if (remote.LastModifiedMs > 0L) {
-                            try { IOFile.SetLastWriteTimeUtc(destPath, DateTimeOffset.FromUnixTimeMilliseconds(remote.LastModifiedMs).UtcDateTime); } catch { }
+                }
+
+                for (int attempt = 0; attempt < 2; attempt++) {
+                    string tmpPath = destPath + $".{Guid.NewGuid():N}.tmp";
+                    try {
+                        using Stream src = cr.OpenInputStream(remote.Uri);
+                        if (src == null) { errors++; break; }
+                        Directory.CreateDirectory(cacheDir);
+                        long written = 0L;
+                        await using (FileStream dst = new(tmpPath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true)) {
+                            await src.CopyToAsync(dst, 81920, ct).ConfigureAwait(false);
+                            await dst.FlushAsync(ct).ConfigureAwait(false);
+                            written = dst.Length;
                         }
-                        EvictToLimitLocked(maxBytes);
+                        if (written <= 0L || NeuralTrackCacheCodec.PeekHeader(tmpPath) == null) { TryDeleteQuietly(tmpPath); errors++; break; }
+                        lock (cacheLock) {
+                            if (IOFile.Exists(destPath)) IOFile.Delete(destPath);
+                            IOFile.Move(tmpPath, destPath);
+                            if (remote.LastModifiedMs > 0L) {
+                                try { IOFile.SetLastWriteTimeUtc(destPath, DateTimeOffset.FromUnixTimeMilliseconds(remote.LastModifiedMs).UtcDateTime); } catch { }
+                            }
+                            EvictToLimitLocked(maxBytes);
+                        }
+                        imported++; bytes += written;
+                        break;
+                    } catch (System.OperationCanceledException) { TryDeleteQuietly(tmpPath); throw; }
+                    catch (Exception ex) {
+                        TryDeleteQuietly(tmpPath);
+                        if (attempt == 0 && AndroidFileHelper.IsDiskFullException(ex)) {
+                            long freed;
+                            lock (cacheLock) {
+                                freed = EvictOldestForSpaceLocked(requiredBytes, destPath);
+                            }
+                            if (freed > 0L) {
+                                AppLogger.Warn($"SAF neural cache import hit ENOSPC ({remote.Name}); evicted {freed / (1024 * 1024)} MB and retrying once.");
+                                continue;
+                            }
+                        }
+                        errors++;
+                        AppLogger.Warn($"SAF neural cache import failed ({remote.Name}): {ex.Message}");
+                        break;
                     }
-                    imported++; bytes += written;
-                } catch (System.OperationCanceledException) { TryDeleteQuietly(tmpPath); throw; }
-                catch (Exception ex) { TryDeleteQuietly(tmpPath); errors++; AppLogger.Warn($"SAF neural cache import failed ({remote.Name}): {ex.Message}"); }
+                }
             }
             return new RemoteSafCacheSyncResult {
                 ImportedCount = imported, SkippedCount = skipped, ErrorCount = errors, BytesTransferred = bytes,

@@ -23,11 +23,21 @@ public sealed class LiveBridgeWakeService : Service {
     const string ActionStopStandby = "hu.sbence.cavern.cavernize.ACTION_STOP_LIVE_BRIDGE_STANDBY";
 
     static readonly HttpClient http = BuildClient();
-    static volatile bool isRunning;
+    static readonly object ServiceStateLock = new();
+    static LiveBridgeWakeService activeInstance;
+    static bool isRunning;
+    static bool serviceStartRequested;
+    static bool pendingStop;
+    static int lastStartId;
+    static CancellationTokenSource activeLoopCts;
 
-    CancellationTokenSource loopCts;
-
-    public static bool IsRunning => isRunning;
+    public static bool IsRunning {
+        get {
+            lock (ServiceStateLock) {
+                return isRunning;
+            }
+        }
+    }
 
     static HttpClient BuildClient() {
         HttpClient client = new() { Timeout = TimeSpan.FromSeconds(15) };
@@ -56,6 +66,10 @@ public sealed class LiveBridgeWakeService : Service {
             return;
         }
         Context appCtx = context.ApplicationContext ?? context;
+        lock (ServiceStateLock) {
+            pendingStop = false;
+            serviceStartRequested = true;
+        }
         Intent intent = new(appCtx, typeof(LiveBridgeWakeService));
         try {
             if (OperatingSystem.IsAndroidVersionAtLeast(26)) {
@@ -64,6 +78,11 @@ public sealed class LiveBridgeWakeService : Service {
                 appCtx.StartService(intent);
             }
         } catch (Exception ex) {
+            lock (ServiceStateLock) {
+                if (activeInstance == null) {
+                    serviceStartRequested = false;
+                }
+            }
             AppLogger.Warn("CLOUD", $"LiveBridgeWakeService.Start failed: {ex.Message}");
         }
     }
@@ -72,36 +91,100 @@ public sealed class LiveBridgeWakeService : Service {
         if (context == null) {
             return;
         }
-        Context appCtx = context.ApplicationContext ?? context;
+        LiveBridgeWakeService svcToStop;
+        int stopStartId;
+        CancellationTokenSource ctsToCancel;
+        lock (ServiceStateLock) {
+            isRunning = false;
+            pendingStop = serviceStartRequested || activeInstance != null;
+            ctsToCancel = activeLoopCts;
+            svcToStop = activeInstance;
+            stopStartId = lastStartId;
+        }
         try {
-            appCtx.StopService(new Intent(appCtx, typeof(LiveBridgeWakeService)));
+            ctsToCancel?.Cancel();
         } catch {
             // Ignore
         }
+        LiveDiagnosticBridgeService.NotifyStateChanged();
+        if (svcToStop != null) {
+            new Handler(Looper.MainLooper).Post(() => svcToStop.StopOnMainThread(stopStartId));
+        }
+    }
+
+    void StopOnMainThread(int expectedStartId) {
+        int startIdToStop;
+        lock (ServiceStateLock) {
+            if (!pendingStop || isRunning || !ReferenceEquals(activeInstance, this)) {
+                return;
+            }
+            pendingStop = false;
+            startIdToStop = lastStartId != 0 ? lastStartId : expectedStartId;
+        }
+        StopForegroundCompat(removeNotification: true);
+        StopSelfCompat(startIdToStop);
     }
 
     public override IBinder OnBind(Intent intent) => null;
 
     public override StartCommandResult OnStartCommand(Intent intent, StartCommandFlags flags, int startId) {
-        if (string.Equals(intent?.Action, ActionStopStandby, StringComparison.Ordinal)) {
+        bool isActionStop = string.Equals(intent?.Action, ActionStopStandby, StringComparison.Ordinal);
+        bool shouldStop;
+        lock (ServiceStateLock) {
+            activeInstance = this;
+            lastStartId = startId;
+            serviceStartRequested = false;
+            if (isActionStop) {
+                pendingStop = true;
+                isRunning = false;
+            }
+            shouldStop = isActionStop || intent == null || pendingStop;
+        }
+
+        if (isActionStop) {
             AppSettingsStore store = new(this);
             store.LiveBridgeStandbyEnabled = false;
-            StopForegroundCompat(removeNotification: true);
-            StopSelf();
-            return StartCommandResult.NotSticky;
         }
 
         EnsureNotificationChannels();
         Notification standbyNotif = BuildStandbyNotification();
-        StartForegroundCompat(StandbyNotificationId, standbyNotif);
+        bool fgOk = TryStartForegroundCompat(StandbyNotificationId, standbyNotif);
 
-        if (loopCts == null || loopCts.IsCancellationRequested) {
-            loopCts?.Dispose();
-            loopCts = new CancellationTokenSource();
-            isRunning = true;
+        if (!fgOk || shouldStop) {
+            CancellationTokenSource ctsToCancel;
+            lock (ServiceStateLock) {
+                isRunning = false;
+                pendingStop = false;
+                ctsToCancel = activeLoopCts;
+            }
+            try {
+                ctsToCancel?.Cancel();
+            } catch {
+                // Ignore
+            }
             LiveDiagnosticBridgeService.NotifyStateChanged();
-            CancellationToken ct = loopCts.Token;
-            _ = Task.Run(() => WakePollLoopAsync(ct));
+            if (fgOk) {
+                StopForegroundCompat(removeNotification: true);
+            }
+            StopSelfCompat(startId);
+            return StartCommandResult.NotSticky;
+        }
+
+        CancellationTokenSource myCts = null;
+        bool shouldSpawnLoop = false;
+        lock (ServiceStateLock) {
+            if (activeLoopCts == null || activeLoopCts.IsCancellationRequested) {
+                activeLoopCts?.Dispose();
+                activeLoopCts = new CancellationTokenSource();
+                myCts = activeLoopCts;
+                isRunning = true;
+                shouldSpawnLoop = true;
+            }
+        }
+        if (shouldSpawnLoop) {
+            LiveDiagnosticBridgeService.NotifyStateChanged();
+            CancellationToken ct = myCts.Token;
+            _ = Task.Run(() => WakePollLoopAsync(myCts, ct, startId));
         }
         return StartCommandResult.Sticky;
     }
@@ -124,28 +207,44 @@ public sealed class LiveBridgeWakeService : Service {
 
     void HandleServiceTimeout(int startId, Android.Content.PM.ForegroundService fgsType) {
         AppLogger.Warn("CLOUD", $"LiveBridgeWakeService.OnTimeout(startId={startId}, fgsType={fgsType}) — stopping standby cleanly.");
-        StopForegroundCompat(removeNotification: true);
-        try {
-            StopSelf(startId);
-        } catch {
-            StopSelf();
+        CancellationTokenSource ctsToCancel;
+        lock (ServiceStateLock) {
+            isRunning = false;
+            pendingStop = serviceStartRequested || activeInstance != null;
+            ctsToCancel = activeLoopCts;
         }
-    }
-
-    public override void OnDestroy() {
-        isRunning = false;
         try {
-            loopCts?.Cancel();
-            loopCts?.Dispose();
+            ctsToCancel?.Cancel();
         } catch {
             // Ignore
         }
-        loopCts = null;
+        LiveDiagnosticBridgeService.NotifyStateChanged();
+        StopForegroundCompat(removeNotification: true);
+        StopSelfCompat(startId);
+    }
+
+    public override void OnDestroy() {
+        CancellationTokenSource ctsToCancel;
+        lock (ServiceStateLock) {
+            if (ReferenceEquals(activeInstance, this)) {
+                activeInstance = null;
+                lastStartId = 0;
+            }
+            isRunning = false;
+            serviceStartRequested = false;
+            pendingStop = false;
+            ctsToCancel = activeLoopCts;
+        }
+        try {
+            ctsToCancel?.Cancel();
+        } catch {
+            // Ignore
+        }
         LiveDiagnosticBridgeService.NotifyStateChanged();
         base.OnDestroy();
     }
 
-    async Task WakePollLoopAsync(CancellationToken ct) {
+    async Task WakePollLoopAsync(CancellationTokenSource myCts, CancellationToken ct, int myStartId) {
         int consecutiveIdle = 0;
         try {
             while (!ct.IsCancellationRequested) {
@@ -239,10 +338,35 @@ public sealed class LiveBridgeWakeService : Service {
         } catch (System.OperationCanceledException) {
             // Normal shutdown
         } finally {
-            isRunning = false;
-            LiveDiagnosticBridgeService.NotifyStateChanged();
-            StopForegroundCompat(removeNotification: true);
-            StopSelf();
+            bool isCurrentLoop;
+            LiveBridgeWakeService svc = null;
+            lock (ServiceStateLock) {
+                isCurrentLoop = ReferenceEquals(myCts, activeLoopCts);
+                if (isCurrentLoop) {
+                    isRunning = false;
+                    activeLoopCts = null;
+                    svc = activeInstance;
+                }
+            }
+            try {
+                myCts.Dispose();
+            } catch {
+                // Ignore
+            }
+            if (isCurrentLoop) {
+                LiveDiagnosticBridgeService.NotifyStateChanged();
+                if (svc != null) {
+                    new Handler(Looper.MainLooper).Post(() => {
+                        lock (ServiceStateLock) {
+                            if (isRunning || serviceStartRequested || !ReferenceEquals(activeInstance, svc) || lastStartId != myStartId) {
+                                return;
+                            }
+                        }
+                        svc.StopForegroundCompat(removeNotification: true);
+                        svc.StopSelfCompat(myStartId);
+                    });
+                }
+            }
         }
     }
 
@@ -365,13 +489,23 @@ public sealed class LiveBridgeWakeService : Service {
         return b.Build();
     }
 
-    void StartForegroundCompat(int id, Notification notification) {
-        if (OperatingSystem.IsAndroidVersionAtLeast(34)) {
-            StartForeground(id, notification, Android.Content.PM.ForegroundService.TypeRemoteMessaging);
-        } else if (OperatingSystem.IsAndroidVersionAtLeast(29)) {
-            StartForeground(id, notification, Android.Content.PM.ForegroundService.TypeDataSync);
-        } else {
-            StartForeground(id, notification);
+    bool TryStartForegroundCompat(int id, Notification notification) {
+        try {
+            if (OperatingSystem.IsAndroidVersionAtLeast(34)) {
+                StartForeground(id, notification, Android.Content.PM.ForegroundService.TypeRemoteMessaging);
+            } else if (OperatingSystem.IsAndroidVersionAtLeast(29)) {
+                StartForeground(id, notification, Android.Content.PM.ForegroundService.TypeDataSync);
+            } else {
+                StartForeground(id, notification);
+            }
+            return true;
+        } catch (Exception ex) {
+            if (OperatingSystem.IsAndroidVersionAtLeast(31) && ex is ForegroundServiceStartNotAllowedException) {
+                AppLogger.Warn("CLOUD", $"LiveBridgeWakeService.StartForeground blocked: {ex.Message}");
+                return false;
+            }
+            AppLogger.Warn("CLOUD", $"LiveBridgeWakeService.StartForeground failed: {ex.Message}");
+            return false;
         }
     }
 
@@ -386,6 +520,22 @@ public sealed class LiveBridgeWakeService : Service {
             }
         } catch {
             // Ignore
+        }
+    }
+
+    void StopSelfCompat(int startId) {
+        try {
+            if (startId > 0) {
+                StopSelfResult(startId);
+            } else {
+                StopSelf();
+            }
+        } catch {
+            try {
+                StopSelf();
+            } catch {
+                // Ignore
+            }
         }
     }
 }

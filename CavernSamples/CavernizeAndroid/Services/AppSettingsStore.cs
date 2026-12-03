@@ -887,8 +887,11 @@ public sealed partial class AppSettingsStore {
     Dictionary<string, PendingMvsepJobEntry> LoadPendingMvsepJobsUnlocked() {
         try {
             string json = prefs.GetString(MvsepPendingJobsPrefKey, "{}");
-            return System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, PendingMvsepJobEntry>>(json)
-                ?? new Dictionary<string, PendingMvsepJobEntry>(StringComparer.OrdinalIgnoreCase);
+            Dictionary<string, PendingMvsepJobEntry> parsed =
+                System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, PendingMvsepJobEntry>>(json);
+            return parsed != null
+                ? new Dictionary<string, PendingMvsepJobEntry>(parsed, StringComparer.OrdinalIgnoreCase)
+                : new Dictionary<string, PendingMvsepJobEntry>(StringComparer.OrdinalIgnoreCase);
         } catch {
             return new Dictionary<string, PendingMvsepJobEntry>(StringComparer.OrdinalIgnoreCase);
         }

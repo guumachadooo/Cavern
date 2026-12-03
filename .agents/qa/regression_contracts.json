@@ -1597,6 +1597,134 @@
           "message": "live_sync_watcher.py must retain sync_once"
         }
       ]
+    },
+    {
+      "id": "REG-W2-TWOPHASE-HOTSWAP-AND-OFFUI-QUEUE",
+      "bug_ref": "W2/Wave2-A",
+      "title": "Enforce two-phase HotSwap ownership transfer, post-commit ArtworkBitmap disposal, and off-UI queue/open resolution",
+      "domain": "media-native",
+      "severity": "CRITICAL",
+      "status": "frozen",
+      "immutable": true,
+      "mode": "offline",
+      "test_ref": "check_android_cs.py + run_w46_unit_tests.py:PY_T30",
+      "added_date": "2026-12-03",
+      "offline_checks": [
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/MainActivity.MediaLoader.cs",
+          "pattern": "variantSwapLock[\\s\\S]{0,160}trackResourceLock",
+          "message": "MainActivity.MediaLoader.cs must guard HotSwap ownership with variantSwapLock + trackResourceLock"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/MainActivity.MediaLoader.cs",
+          "pattern": "TryEnsureActiveQueueFromMemory[\\s\\S]*?EnsureActiveQueueForCurrentFileAsync",
+          "message": "MainActivity.MediaLoader.cs must separate RAM-only TryEnsureActiveQueueFromMemory from off-UI EnsureActiveQueueForCurrentFileAsync"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/MainActivity.PlayerMusic.Core.cs",
+          "pattern": "TryEnsureActiveQueueFromMemory[\\s\\S]{0,160}EnsureActiveQueueForCurrentFileAsync",
+          "message": "MainActivity.PlayerMusic.Core.cs skip handlers must never block UI thread on queue disk I/O"
+        }
+      ]
+    },
+    {
+      "id": "REG-W2-MVSEP-TERMINAL-SM",
+      "bug_ref": "W2/Wave2-C",
+      "title": "Enforce MVSEP terminal state machine (success bool, 4xx vs 5xx retry, monotonic Stopwatch, 4x ResponseHeadersRead streaming, OrdinalIgnoreCase pending map)",
+      "domain": "ai-ml",
+      "severity": "CRITICAL",
+      "status": "frozen",
+      "immutable": true,
+      "mode": "offline",
+      "test_ref": "run_w46_unit_tests.py:T78+PY_T31",
+      "added_date": "2026-12-03",
+      "offline_checks": [
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/Reusable/Cavernize.Logic/Spatial/MvsepCloudClient.cs",
+          "pattern": "MvsepHttpStatusException[\\s\\S]*?HttpCompletionOption\\.ResponseHeadersRead[\\s\\S]*?SemaphoreSlim\\s+dlGate",
+          "message": "MvsepCloudClient.cs must retain MvsepHttpStatusException, streaming ResponseHeadersRead, and SemaphoreSlim parallel stem downloads"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Services/AppSettingsStore.cs",
+          "pattern": "new\\s+Dictionary<string,\\s*PendingMvsepJobEntry>\\([^,]+,\\s*StringComparer\\.OrdinalIgnoreCase\\)",
+          "message": "AppSettingsStore.LoadPendingMvsepJobsUnlocked must wrap deserialized jobs in OrdinalIgnoreCase dictionary"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/MainActivity.NeuralWorkflows.cs",
+          "pattern": "CleanupOrphanedMvsepTempFiles",
+          "message": "MainActivity.NeuralWorkflows.cs must sweep orphaned mvsep_dl_* temp files"
+        }
+      ]
+    },
+    {
+      "id": "REG-W2-SERVICE-OWNED-FGS-LIFECYCLE",
+      "bug_ref": "W2/Wave2-B",
+      "title": "Enforce service-owned FGS lifecycle across playback, export, and wake services without external StopService calls",
+      "domain": "runtime-infra",
+      "severity": "CRITICAL",
+      "status": "frozen",
+      "immutable": true,
+      "mode": "offline",
+      "test_ref": "check_android_cs.py + run_w46_unit_tests.py:PY_T30",
+      "added_date": "2026-12-03",
+      "offline_checks": [
+        {
+          "kind": "file_forbids_regex",
+          "path": "CavernSamples/CavernizeAndroid/Services/MediaPlaybackNotificationManager.cs",
+          "pattern": "\\.StopService\\s*\\(",
+          "message": "MediaPlaybackNotificationManager must NEVER invoke external StopService() racing StartForegroundService"
+        },
+        {
+          "kind": "file_forbids_regex",
+          "path": "CavernSamples/CavernizeAndroid/Services/ExportMediaProcessingService.cs",
+          "pattern": "\\.StopService\\s*\\(",
+          "message": "ExportMediaProcessingService must NEVER invoke external StopService() racing StartForegroundService"
+        },
+        {
+          "kind": "file_forbids_regex",
+          "path": "CavernSamples/CavernizeAndroid/Services/LiveBridgeWakeService.cs",
+          "pattern": "\\.StopService\\s*\\(",
+          "message": "LiveBridgeWakeService must NEVER invoke external StopService() racing StartForegroundService"
+        }
+      ]
+    },
+    {
+      "id": "REG-W2-ENOSPC-CRASHMARKER-AND-OVERLAY",
+      "bug_ref": "W2/Wave2-D",
+      "title": "Enforce StatFs ENOSPC preflights, single-boot atomic CrashMarker consumption, and FloatingRecorderOverlayController lifecycle guards",
+      "domain": "ui-oneui9",
+      "severity": "CRITICAL",
+      "status": "frozen",
+      "immutable": true,
+      "mode": "offline",
+      "test_ref": "check_android_cs.py + run_w46_unit_tests.py:T79+PY_T30",
+      "added_date": "2026-12-03",
+      "offline_checks": [
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Services/AndroidFileHelper.cs",
+          "pattern": "HasSufficientFreeSpace[\\s\\S]*?IsDiskFullException",
+          "message": "AndroidFileHelper.cs must expose StatFs HasSufficientFreeSpace and IsDiskFullException guards"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Services/AppLogger.cs",
+          "pattern": "pendingStartupCrashMarker[\\s\\S]*?ConsumeCrashMarkerFromDiskLocked",
+          "message": "AppLogger.cs must atomically consume last_crash_marker.txt once on startup into pendingStartupCrashMarker"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Views/FloatingRecorderOverlayController.cs",
+          "pattern": "IsActivityAlive[\\s\\S]*?RemoveCallbacksAndMessages\\(null\\)",
+          "message": "FloatingRecorderOverlayController.cs must guard posted callbacks with IsActivityAlive and clear handler on Dispose"
+        }
+      ]
     }
   ]
 }

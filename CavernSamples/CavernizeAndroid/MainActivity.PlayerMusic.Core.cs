@@ -1185,10 +1185,31 @@ public partial class MainActivity {
 
     void HandleMusicSkipPrevious() {
         double cur = playerEngine?.CurrentSeconds ?? 0;
-        if (activeLibraryQueue.Count <= 1) {
-            EnsureActiveQueueForCurrentFile(LoadedFile?.Path ?? currentMediaMeta?.SourceMediaPath ?? "");
+        if (cur > 3.5) {
+            SeekAbsoluteSeconds(0);
+            return;
         }
-        if (cur > 3.5 || activeLibraryQueue.Count <= 1) {
+        string currentPath = LoadedFile?.Path ?? currentMediaMeta?.SourceMediaPath ?? "";
+        if (activeLibraryQueue.Count <= 1 &&
+            !TryEnsureActiveQueueFromMemory(currentPath) &&
+            activeLibraryQueue.Count <= 1 &&
+            !string.IsNullOrWhiteSpace(currentPath)) {
+            EnsureActiveQueueForCurrentFileAsync(currentPath, () => {
+                if (uiDestroyed) return;
+                double liveCur = playerEngine?.CurrentSeconds ?? 0;
+                if (liveCur > 3.5 || activeLibraryQueue.Count <= 1) {
+                    if (liveCur > 0.8) {
+                        SeekAbsoluteSeconds(0);
+                    } else {
+                        Toast.MakeText(this, S["PlayerNoNextTrack"], ToastLength.Short).Show();
+                    }
+                    return;
+                }
+                PlayLibraryQueueStep(-1);
+            });
+            return;
+        }
+        if (activeLibraryQueue.Count <= 1) {
             if (cur > 0.8) {
                 SeekAbsoluteSeconds(0);
             } else {
@@ -1200,8 +1221,20 @@ public partial class MainActivity {
     }
 
     void HandleMusicSkipNext() {
-        if (activeLibraryQueue.Count <= 1) {
-            EnsureActiveQueueForCurrentFile(LoadedFile?.Path ?? currentMediaMeta?.SourceMediaPath ?? "");
+        string currentPath = LoadedFile?.Path ?? currentMediaMeta?.SourceMediaPath ?? "";
+        if (activeLibraryQueue.Count <= 1 &&
+            !TryEnsureActiveQueueFromMemory(currentPath) &&
+            activeLibraryQueue.Count <= 1 &&
+            !string.IsNullOrWhiteSpace(currentPath)) {
+            EnsureActiveQueueForCurrentFileAsync(currentPath, () => {
+                if (uiDestroyed) return;
+                if (activeLibraryQueue.Count <= 1) {
+                    Toast.MakeText(this, S["PlayerNoNextTrack"], ToastLength.Short).Show();
+                    return;
+                }
+                PlayLibraryQueueStep(+1);
+            });
+            return;
         }
         if (activeLibraryQueue.Count <= 1) {
             Toast.MakeText(this, S["PlayerNoNextTrack"], ToastLength.Short).Show();

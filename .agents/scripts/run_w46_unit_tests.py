@@ -6563,6 +6563,221 @@ RunTest("T77_W64_1_DiagnosticRecorderSecurity_Redaction_And_PathTraversal", () =
     }
 });
 
+RunTest("T78_W2_MvsepTerminalStateMachineAndParallelDownload", () => {
+    MvsepCloudClient.ArmQaCloudBlockUntil(0L);
+    MvsepAlgorithmPreset preset = MvsepAlgorithmPreset.FindOrDefault("mvsep_bs_roformer_vocals");
+    MvsepCloudOptions fastOpts = new() { ApiToken = "w2-test-token-1234", PollIntervalMs = 20, MaxPollSeconds = 30 };
+    float[] refL = new float[24000];
+    float[] refR = new float[24000];
+    for (int i = 0; i < refL.Length; i++) {
+        refL[i] = 0.25f * MathF.Sin((float)(2.0 * Math.PI * 440.0 * i / 48000.0));
+        refR[i] = refL[i];
+    }
+    byte[] validWav = MvsepCloudClient.EncodeStereoWav16(refL, refR, 48000);
+    // Make >131KB WAV (~192KB) so streaming ResponseHeadersRead emits intermediate byte progress chunks
+    float[] longL = new float[48000];
+    float[] longR = new float[48000];
+    Array.Copy(refL, longL, refL.Length);
+    Array.Copy(refR, longR, refR.Length);
+    byte[] bigWav = MvsepCloudClient.EncodeStereoWav16(longL, longR, 48000);
+
+    // 1. success:false / cancelled status terminates immediately + fires onJobTerminal once
+    int termCount1 = 0;
+    using (MvsepCloudClient failClient = new(new MvsepDelegateStubHandler((req, ct) => {
+        string url = req.RequestUri!.ToString();
+        if (url.Contains("/separation/create")) {
+            return Task.FromResult(JsonResp(HttpStatusCode.OK, "{\"success\":true,\"data\":{\"hash\":\"job-fail-1\"}}"));
+        }
+        return Task.FromResult(JsonResp(HttpStatusCode.OK, "{\"success\":false,\"status\":\"cancelled\",\"data\":{\"message\":\"User aborted remote\"}}"));
+    }))) {
+        bool threw = false;
+        try {
+            failClient.SeparateTrackAsync("k1", refL, refR, 48000, preset, fastOpts,
+                onJobTerminal: _ => Interlocked.Increment(ref termCount1)).GetAwaiter().GetResult();
+        } catch (InvalidOperationException) {
+            threw = true;
+        }
+        Assert(threw && termCount1 == 1, $"W2 T78: expected fail throw + 1 terminal notify, got threw={threw}, term={termCount1}");
+    }
+
+    // 2. Transient 503 x2 retry preserves job -> done + 4x parallel streaming download advances progress >0.74
+    int getPolls = 0;
+    int termCount2 = 0;
+    List<double> dlProgs = [];
+    using (MvsepCloudClient okClient = new(new MvsepDelegateStubHandler((req, ct) => {
+        string url = req.RequestUri!.ToString();
+        if (url.Contains("/separation/create")) {
+            return Task.FromResult(JsonResp(HttpStatusCode.OK, "{\"success\":true,\"data\":{\"hash\":\"job-ok-4\"}}"));
+        }
+        if (url.Contains("/separation/get")) {
+            int p = Interlocked.Increment(ref getPolls);
+            if (p <= 2) {
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable) { Content = new StringContent("busy") });
+            }
+            string doneJson = "{\"success\":true,\"status\":\"done\",\"data\":{\"files\":[" +
+                "{\"type\":\"vocals\",\"url\":\"https://files.mvsep.com/s1.wav\",\"download\":\"vocals.wav\"}," +
+                "{\"type\":\"drums\",\"url\":\"https://files.mvsep.com/s2.wav\",\"download\":\"drums.wav\"}," +
+                "{\"type\":\"bass\",\"url\":\"https://files.mvsep.com/s3.wav\",\"download\":\"bass.wav\"}," +
+                "{\"type\":\"other\",\"url\":\"https://files.mvsep.com/s4.wav\",\"download\":\"other.wav\"}" +
+                "]}}";
+            return Task.FromResult(JsonResp(HttpStatusCode.OK, doneJson));
+        }
+        return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) {
+            Content = new ChunkedBytesContent(bigWav, 32768)
+        });
+    }))) {
+        NeuralSeparatedTrack tr = okClient.SeparateTrackAsync("k2", longL, longR, 48000, preset, fastOpts,
+            onProgress: (p, _) => { lock (dlProgs) dlProgs.Add(p); },
+            onJobTerminal: _ => Interlocked.Increment(ref termCount2)).GetAwaiter().GetResult();
+        Assert(tr.Stems.Count == 4 && termCount2 == 1, $"W2 T78: expected 4 stems + 1 terminal cleanup, got stems={tr.Stems.Count}, term={termCount2}");
+        Assert(dlProgs.Any(v => v > 0.74 && v < 0.96), "W2 T78: expected intermediate parallel download progress in (0.74, 0.96)");
+    }
+
+    // 3. Resume 404 clears stale hash & resubmits; active-poll 404, corrupt JSON, & 0B payload fire onJobTerminal; user cancel preserves hash (REG-B1)
+    List<string> term404Hashes = [];
+    using (MvsepCloudClient c404 = new(new MvsepDelegateStubHandler((req, _) => {
+        string url = req.RequestUri!.ToString();
+        if (url.Contains("/separation/create")) {
+            return Task.FromResult(JsonResp(HttpStatusCode.OK, "{\"success\":true,\"data\":{\"hash\":\"fresh-404\"}}"));
+        }
+        return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound) { Content = new StringContent("gone") });
+    }))) {
+        bool caught404 = false;
+        try {
+            c404.SeparateTrackAsync("k3", refL, refR, 48000, preset, fastOpts,
+                existingJobHash: "stale-404",
+                onJobTerminal: h => term404Hashes.Add(h)).GetAwaiter().GetResult();
+        } catch (MvsepHttpStatusException) {
+            caught404 = true;
+        }
+        Assert(caught404 && term404Hashes.Count == 2 && term404Hashes[0] == "stale-404" && term404Hashes[1] == "fresh-404",
+            $"W2 T78: expected stale-404 clear + fresh-404 throw/clear, got caught={caught404}, cleared=[{string.Join(",", term404Hashes)}]");
+    }
+
+    int termCorrupt = 0;
+    using (MvsepCloudClient cCorrupt = new(new MvsepDelegateStubHandler((req, _) => {
+        string url = req.RequestUri!.ToString();
+        if (url.Contains("/separation/create")) {
+            return Task.FromResult(JsonResp(HttpStatusCode.OK, "{\"success\":true,\"data\":{\"hash\":\"job-corrupt\"}}"));
+        }
+        return Task.FromResult(JsonResp(HttpStatusCode.OK, "{corrupt_json"));
+    }))) {
+        bool caughtJson = false;
+        try {
+            cCorrupt.SeparateTrackAsync("k3b", refL, refR, 48000, preset, fastOpts,
+                onJobTerminal: _ => Interlocked.Increment(ref termCorrupt)).GetAwaiter().GetResult();
+        } catch (System.Text.Json.JsonException) {
+            caughtJson = true;
+        }
+        Assert(caughtJson && termCorrupt == 1, $"W2 T78: corrupt JSON must trigger onJobTerminal once (caught={caughtJson}, term={termCorrupt})");
+    }
+
+    int termZero = 0;
+    using (MvsepCloudClient cZero = new(new MvsepDelegateStubHandler((req, _) => {
+        string url = req.RequestUri!.ToString();
+        if (url.Contains("/separation/create")) {
+            return Task.FromResult(JsonResp(HttpStatusCode.OK, "{\"success\":true,\"data\":{\"hash\":\"job-zero\"}}"));
+        }
+        if (url.Contains("/separation/get")) {
+            return Task.FromResult(JsonResp(HttpStatusCode.OK, "{\"success\":true,\"status\":\"done\",\"data\":{\"files\":[{\"type\":\"vocals\",\"url\":\"https://files.mvsep.com/empty.wav\",\"download\":\"vocals.wav\"}]}}"));
+        }
+        return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(Array.Empty<byte>()) });
+    }))) {
+        bool caughtZero = false;
+        try {
+            cZero.SeparateTrackAsync("k3c", refL, refR, 48000, preset, fastOpts,
+                onJobTerminal: _ => Interlocked.Increment(ref termZero)).GetAwaiter().GetResult();
+        } catch (InvalidOperationException) {
+            caughtZero = true;
+        }
+        Assert(caughtZero && termZero == 1, $"W2 T78: 0-byte stem must trigger onJobTerminal once (caught={caughtZero}, term={termZero})");
+    }
+
+    int termUserCancel = 0;
+    using (CancellationTokenSource userCts = new())
+    using (MvsepCloudClient cancelClient = new(new MvsepDelegateStubHandler((req, ct) => {
+        userCts.Cancel();
+        ct.ThrowIfCancellationRequested();
+        return Task.FromResult(JsonResp(HttpStatusCode.OK, "{}"));
+    }))) {
+        bool canceled = false;
+        try {
+            cancelClient.SeparateTrackAsync("k4", refL, refR, 48000, preset, fastOpts,
+                existingJobHash: "keep-hash-on-cancel",
+                token: userCts.Token,
+                onJobTerminal: _ => Interlocked.Increment(ref termUserCancel)).GetAwaiter().GetResult();
+        } catch (OperationCanceledException) {
+            canceled = true;
+        }
+        Assert(canceled && termUserCancel == 0, $"W2 T78: user cancel must NOT clear pending hash (canceled={canceled}, term={termUserCancel})");
+    }
+
+    // 4. Per-read idle stall timeout throws TimeoutException rapidly
+    using (MvsepCloudClient stallClient = new(new MvsepDelegateStubHandler((_, _) =>
+        Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) {
+            Content = new StallingStreamContent(validWav[..64])
+        })))) {
+        bool timedOut = false;
+        try {
+            stallClient.DownloadStemBytesAsync("https://files.mvsep.com/stall.wav", null, CancellationToken.None, idleReadTimeoutMs: 70)
+                .GetAwaiter().GetResult();
+        } catch (TimeoutException) {
+            timedOut = true;
+        }
+        Assert(timedOut, "W2 T78: DownloadStemBytesAsync must raise TimeoutException on idle read stall");
+    }
+
+    static HttpResponseMessage JsonResp(HttpStatusCode code, string json) => new(code) {
+        Content = new StringContent(json, Encoding.UTF8, "application/json")
+    };
+});
+
+RunTest("T79_W2_DiagnosticAudioTapWriterEnospcCallback", () => {
+    string tmpDirA = Path.Combine(Path.GetTempPath(), "cavern_w2_t79a_" + Guid.NewGuid().ToString("N")[..8]);
+    string tmpDirB = Path.Combine(Path.GetTempPath(), "cavern_w2_t79b_" + Guid.NewGuid().ToString("N")[..8]);
+    Directory.CreateDirectory(tmpDirA);
+    Directory.CreateDirectory(tmpDirB);
+    string wavPathA = Path.Combine(tmpDirA, "audio_output.wav");
+    // Part A: Self-symlink triggers ELOOP IOException on FileStream(FileMode.Create) -> capReason=enospc
+    File.CreateSymbolicLink(wavPathA, wavPathA);
+    // Part B: Directory at audio_output.wav triggers EISDIR UnauthorizedAccessException -> capReason=write_error
+    Directory.CreateDirectory(Path.Combine(tmpDirB, "audio_output.wav"));
+
+    void RunErrorProbe(string dir, string expectedReason) {
+        int errCallbacks = 0;
+        string errMsg = "";
+        using ManualResetEventSlim errGate = new(false);
+        using DiagnosticAudioTapWriter tap = new(new DiagnosticAudioTapConfig {
+            BundleDirectory = dir,
+            InitialSampleRate = 48000,
+            DrainCadenceMs = 10,
+            OnWriteError = msg => {
+                Interlocked.Increment(ref errCallbacks);
+                errMsg = msg ?? "";
+                errGate.Set();
+            }
+        });
+        tap.Start();
+        float[] blk = new float[512];
+        for (int i = 0; i < blk.Length; i++) blk[i] = 0.2f;
+        tap.TryTapOutputFrames(blk, 0, 256, 48000);
+        Assert(errGate.Wait(3000), $"W2 T79 ({expectedReason}): DiagnosticAudioTapWriter did not fire OnWriteError");
+        DiagnosticAudioTapSummary sum = tap.StopAndFinalize();
+        Assert(Volatile.Read(ref errCallbacks) == 1 && !string.IsNullOrEmpty(errMsg),
+            $"W2 T79 ({expectedReason}): expected 1 OnWriteError callback with message, got {errCallbacks}");
+        Assert(!tap.IsArmed && sum.StoppedByCap && sum.CapReason == expectedReason,
+            $"W2 T79 ({expectedReason}): expected disarmed + capReason={expectedReason}, got armed={tap.IsArmed}, cap={sum.StoppedByCap}, reason={sum.CapReason}");
+    }
+
+    try {
+        RunErrorProbe(tmpDirA, "enospc");
+        RunErrorProbe(tmpDirB, "write_error");
+    } finally {
+        try { if (Directory.Exists(tmpDirA)) Directory.Delete(tmpDirA, recursive: true); } catch { }
+        try { if (Directory.Exists(tmpDirB)) Directory.Delete(tmpDirB, recursive: true); } catch { }
+    }
+});
+
 if (!string.IsNullOrEmpty(testFilter) && passed == 0) {
     Console.WriteLine($"NO_CS_TESTS_MATCHED filter='{testFilter}'");
     return 0;
@@ -7248,6 +7463,64 @@ sealed class MvsepCountingStubHandler(Action onSend) : HttpMessageHandler {
         return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) {
             Content = new StringContent("[]", Encoding.UTF8, "application/json")
         });
+    }
+}
+
+sealed class MvsepDelegateStubHandler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> onSend) : HttpMessageHandler {
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+        onSend(request, cancellationToken);
+}
+
+sealed class ChunkedBytesContent(byte[] data, int chunkSize) : HttpContent {
+    protected override Task SerializeToStreamAsync(Stream stream, TransportContext context) =>
+        SerializeToStreamAsync(stream, context, CancellationToken.None);
+
+    protected override async Task SerializeToStreamAsync(Stream stream, TransportContext context, CancellationToken cancellationToken) {
+        for (int off = 0; off < data.Length; off += chunkSize) {
+            int n = Math.Min(chunkSize, data.Length - off);
+            await stream.WriteAsync(data.AsMemory(off, n), cancellationToken).ConfigureAwait(false);
+            await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    protected override bool TryComputeLength(out long length) {
+        length = data.Length;
+        return true;
+    }
+}
+
+sealed class StallingStreamContent(byte[] headBytes) : HttpContent {
+    protected override Task<Stream> CreateContentReadStreamAsync() =>
+        Task.FromResult<Stream>(new StallingReadStream(headBytes));
+
+    protected override Task SerializeToStreamAsync(Stream stream, TransportContext context) => Task.CompletedTask;
+    protected override bool TryComputeLength(out long length) {
+        length = headBytes.Length + 4096;
+        return true;
+    }
+
+    sealed class StallingReadStream(byte[] head) : Stream {
+        int pos;
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => head.Length + 4096;
+        public override long Position { get => pos; set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) {
+            if (pos < head.Length) {
+                int n = Math.Min(buffer.Length, head.Length - pos);
+                head.AsSpan(pos, n).CopyTo(buffer.Span);
+                pos += n;
+                return n;
+            }
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken).ConfigureAwait(false);
+            return 0;
+        }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 }
 """
@@ -8840,6 +9113,87 @@ def _py_stage29_w64_2_to_w64_5_overlay_hooks_ui_bridge_contracts() -> None:
         assert tok in client_py, f"W64.5 missing {tok} in omni_agent_client.py"
 
 
+def _py_stage30_w2_hotswap_fgs_enospc_overlay_contracts() -> None:
+    """Verify Wave 2 MediaLoader two-phase ownership, FGS service lifecycle, ENOSPC, CrashMarker, and overlay guards."""
+    android_root = REPO_ROOT / "CavernSamples" / "CavernizeAndroid"
+
+    loader_cs = (android_root / "MainActivity.MediaLoader.cs").read_text(encoding="utf-8")
+    for tok in (
+        "variantSwapLock",
+        "trackResourceLock",
+        "TryEnsureActiveQueueFromMemory(",
+        "EnsureActiveQueueForCurrentFileAsync(",
+        "HasSufficientFreeSpace(",
+        "CleanupWorkDirectory(",
+    ):
+        assert tok in loader_cs, f"W2 MediaLoader missing {tok}"
+    assert "variantSwapLock.Wait()" in loader_cs, "W2 MediaLoader missing background variantSwapLock.Wait()"
+    assert "ArtworkBitmap.Recycle()" in loader_cs or "IsRecycled" in loader_cs, "W2 MediaLoader missing safe ArtworkBitmap guard"
+
+    player_core_cs = (android_root / "MainActivity.PlayerMusic.Core.cs").read_text(encoding="utf-8")
+    for tok in ("TryEnsureActiveQueueFromMemory(", "EnsureActiveQueueForCurrentFileAsync("):
+        assert tok in player_core_cs, f"W2 PlayerMusic.Core missing {tok}"
+
+    for svc_name, lock_tok in (
+        ("MediaPlaybackNotificationManager.cs", "ServiceStateLock"),
+        ("ExportMediaProcessingService.cs", "StateLock"),
+        ("LiveBridgeWakeService.cs", "ServiceStateLock"),
+    ):
+        svc_src = (android_root / "Services" / svc_name).read_text(encoding="utf-8")
+        assert lock_tok in svc_src, f"W2 {svc_name} missing {lock_tok}"
+        assert not re.search(r'\.StopService\s*\(', svc_src), f"W2 {svc_name} must NOT call external StopService()"
+        assert "StopSelfResult(" in svc_src, f"W2 {svc_name} must use StopSelfResult(startId)"
+
+    helper_cs = (android_root / "Services" / "AndroidFileHelper.cs").read_text(encoding="utf-8")
+    for tok in ("HasSufficientFreeSpace(", "IsDiskFullException(", "StatFs"):
+        assert tok in helper_cs, f"W2 AndroidFileHelper missing {tok}"
+
+    logger_cs = (android_root / "Services" / "AppLogger.cs").read_text(encoding="utf-8")
+    for tok in ("pendingStartupCrashMarker", "ConsumeCrashMarkerFromDiskLocked", "GetLogSizeBytes("):
+        assert tok in logger_cs, f"W2 AppLogger missing {tok}"
+
+    flight_cs = (android_root / "Services" / "DiagnosticFlightRecorderService.cs").read_text(encoding="utf-8")
+    assert "HasSufficientFreeSpace(" in flight_cs and "enospc" in flight_cs, "W2 FlightRecorder missing ENOSPC guard"
+
+    cache_cs = (android_root / "Services" / "NeuralTrackCacheService.cs").read_text(encoding="utf-8")
+    assert "EnsureFreeSpaceOrEvictLocked(" in cache_cs and "IsDiskFullException(" in cache_cs, "W2 NeuralTrackCache missing LRU ENOSPC retry"
+
+    ov_cs = (android_root / "Views" / "FloatingRecorderOverlayController.cs").read_text(encoding="utf-8")
+    for tok in ("IsActivityAlive", "isOpeningNamingDialog", "RemoveCallbacksAndMessages(null)"):
+        assert tok in ov_cs, f"W2 FloatingRecorderOverlayController missing {tok}"
+
+
+def _py_stage31_w2_mvsep_sm_parallel_download_contracts() -> None:
+    """Verify Wave 2 MVSEP terminal SM, 4x parallel streaming download, OrdinalIgnoreCase map, and temp sweep."""
+    android_root = REPO_ROOT / "CavernSamples" / "CavernizeAndroid"
+    mvsep_cs = (REPO_ROOT / "CavernSamples" / "Reusable" / "Cavernize.Logic" / "Spatial" / "MvsepCloudClient.cs").read_text(encoding="utf-8")
+    for tok in (
+        "MvsepHttpStatusException",
+        "IsTerminalClientError",
+        "IsKnownActive",
+        "SocketsHttpHandler",
+        "HttpCompletionOption.ResponseHeadersRead",
+        "SemaphoreSlim dlGate",
+        "Stopwatch.StartNew()",
+    ):
+        assert tok in mvsep_cs, f"W2 MvsepCloudClient missing {tok}"
+
+    settings_cs = (android_root / "Services" / "AppSettingsStore.cs").read_text(encoding="utf-8")
+    assert re.search(
+        r"new\s+Dictionary<string,\s*PendingMvsepJobEntry>\([^,]+,\s*StringComparer\.OrdinalIgnoreCase\)",
+        settings_cs,
+    ), "W2 AppSettingsStore.LoadPendingMvsepJobsUnlocked must wrap deserialized jobs in OrdinalIgnoreCase dictionary"
+
+    neural_cs = (android_root / "MainActivity.NeuralWorkflows.cs").read_text(encoding="utf-8")
+    main_cs = (android_root / "MainActivity.cs").read_text(encoding="utf-8")
+    assert "CleanupOrphanedMvsepTempFiles(" in neural_cs and "CleanupOrphanedMvsepTempFiles(" in main_cs, (
+        "W2 must sweep orphaned mvsep_dl_* temp files on startup and pre-run"
+    )
+    assert "Interlocked.Exchange(ref neuralPrepCts" in neural_cs and "Interlocked.Exchange(ref neuralPrepCts" in main_cs, (
+        "W2 must cancel+dispose neuralPrepCts atomically via Interlocked.Exchange"
+    )
+
+
 PYTHON_CHECKS = [
     ("PY_StudioExportLifecycle_StreamingExportSink_FlacVsLgsr", _py_studio_export_lifecycle_check),
     ("PY_SpatialChoreo_SpatialGovernor_CntcAndMoodDigest", _py_spatial_choreo_cntc_and_mood_check),
@@ -8872,6 +9226,8 @@ PYTHON_CHECKS = [
     ("PY_T27_W63_VocalStability_Loudness_LibraryCache_Backdrop_Morph_Contracts", _py_stage27_w63_vocal_stability_loudness_cache_backdrop_morph_contracts),
     ("PY_T28_W64_1_FlightRecorderCore_And_AudioTap_Contracts", _py_stage28_w64_1_flight_recorder_core_and_audio_tap_contracts),
     ("PY_T29_W64_2_To_W64_5_Overlay_Hooks_Ui_L10n_Bridge_Contracts", _py_stage29_w64_2_to_w64_5_overlay_hooks_ui_bridge_contracts),
+    ("PY_T30_W2_TwoPhaseHotSwap_FgsLifecycle_Enospc_And_OverlayContracts", _py_stage30_w2_hotswap_fgs_enospc_overlay_contracts),
+    ("PY_T31_W2_MvsepTerminalSm_ParallelDownload_And_TempSweepContracts", _py_stage31_w2_mvsep_sm_parallel_download_contracts),
 ]
 
 

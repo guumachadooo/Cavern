@@ -161,6 +161,9 @@ public sealed class DiagnosticAudioTapConfig {
 
     /// <summary>Optional callback invoked on the background thread when the duration or byte cap auto-stops capture.</summary>
     public Action<string> OnCapReached { get; init; }
+
+    /// <summary>Optional callback invoked on the background thread when a disk write I/O error (e.g. ENOSPC) stops capture.</summary>
+    public Action<string> OnWriteError { get; init; }
 }
 
 /// <summary>Immutable forensic summary produced when <see cref="DiagnosticAudioTapWriter"/> finalizes.</summary>
@@ -217,6 +220,7 @@ public sealed class DiagnosticAudioTapWriter : IDisposable {
     const double MinDropoutDurationSeconds = 0.004; // 4 ms continuous digital zero after active signal
 
     readonly DiagnosticAudioTapConfig config;
+    readonly Action<string> onWriteError;
     readonly double maxDurationSec;
     readonly long maxTotalBytes;
     readonly int drainCadenceMs;
@@ -318,8 +322,9 @@ public sealed class DiagnosticAudioTapWriter : IDisposable {
         Volatile.Read(ref metricsBytesWritten);
 
     /// <summary>Creates a new lock-free diagnostic audio tap targeting <paramref name="config"/>.</summary>
-    public DiagnosticAudioTapWriter(DiagnosticAudioTapConfig config) {
+    public DiagnosticAudioTapWriter(DiagnosticAudioTapConfig config, Action<string> onWriteError = null) {
         this.config = config ?? throw new ArgumentNullException(nameof(config));
+        this.onWriteError = onWriteError ?? config.OnWriteError;
         if (string.IsNullOrWhiteSpace(config.BundleDirectory)) {
             throw new ArgumentException("BundleDirectory is required.", nameof(config));
         }
@@ -473,6 +478,18 @@ public sealed class DiagnosticAudioTapWriter : IDisposable {
 
             // Final drain of remaining buffered frames (respecting byte cap so ceiling is never breached)
             DrainAvailableFrames(allowCapTrigger: false);
+        } catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException) {
+            Disarm();
+            Volatile.Write(ref stopRequested, 1);
+            if (!stoppedByCap) {
+                stoppedByCap = true;
+                capReason = ex is IOException ? "enospc" : "write_error";
+            }
+            try {
+                onWriteError?.Invoke(ex.Message);
+            } catch {
+                // Never disrupt finalization
+            }
         } catch {
             // Preserve partial WAV & metrics cleanly in finally
         } finally {

@@ -77,6 +77,9 @@ public sealed class FloatingRecorderOverlayController : IDisposable {
 
     // Post-stop naming guard
     bool isStopping;
+    bool isOpeningNamingDialog;
+
+    bool IsActivityAlive => !isDisposed && activity != null && !activity.IsFinishing && !activity.IsDestroyed;
 
     public bool IsEnabled => isEnabled;
 
@@ -389,7 +392,7 @@ public sealed class FloatingRecorderOverlayController : IDisposable {
     }
 
     async Task StopAndPromptNamingAsync() {
-        if (isStopping || isDisposed) {
+        if (isStopping || !IsActivityAlive) {
             return;
         }
         isStopping = true;
@@ -397,11 +400,15 @@ public sealed class FloatingRecorderOverlayController : IDisposable {
         RefreshPillVisuals();
         try {
             FlightRecordingManifest manifest = await DiagnosticFlightRecorderService.StopRecordingAsync();
-            if (isDisposed || activity.IsFinishing || activity.IsDestroyed) {
+            if (!IsActivityAlive) {
+                isStopping = false;
                 return;
             }
             uiHandler.Post(() => {
                 isStopping = false;
+                if (!IsActivityAlive) {
+                    return;
+                }
                 RefreshPillVisuals();
                 if (manifest != null) {
                     onRecordingsChanged?.Invoke();
@@ -412,6 +419,9 @@ public sealed class FloatingRecorderOverlayController : IDisposable {
             AppLogger.Warn("RECORDER", $"StopAndPromptNamingAsync: {ex.Message}");
             uiHandler.Post(() => {
                 isStopping = false;
+                if (!IsActivityAlive) {
+                    return;
+                }
                 RefreshPillVisuals();
             });
         }
@@ -422,7 +432,7 @@ public sealed class FloatingRecorderOverlayController : IDisposable {
             return;
         }
         uiHandler.Post(() => {
-            if (isDisposed || activity.IsFinishing || activity.IsDestroyed) {
+            if (!IsActivityAlive) {
                 return;
             }
             StopTimerTick();
@@ -437,7 +447,7 @@ public sealed class FloatingRecorderOverlayController : IDisposable {
             return;
         }
         uiHandler.Post(() => {
-            if (isDisposed) {
+            if (!IsActivityAlive) {
                 return;
             }
             RefreshPillVisuals();
@@ -516,7 +526,10 @@ public sealed class FloatingRecorderOverlayController : IDisposable {
         // Re-clamp once width changes (Idle <-> Recording)
         if (isEnabled && pillContainer.IsAttachedToWindow) {
             pillContainer.Post(() => {
-                if (!isDisposed && isEnabled) {
+                if (!IsActivityAlive) {
+                    return;
+                }
+                if (isEnabled) {
                     ApplyClampedPosition(animateSnap: false);
                 }
             });
@@ -524,7 +537,7 @@ public sealed class FloatingRecorderOverlayController : IDisposable {
     }
 
     void StartTimerTick() {
-        if (isTimerRunning || isDisposed) {
+        if (isTimerRunning || !IsActivityAlive) {
             return;
         }
         isTimerRunning = true;
@@ -537,7 +550,7 @@ public sealed class FloatingRecorderOverlayController : IDisposable {
     }
 
     void OnTimerTick() {
-        if (!isTimerRunning || isDisposed || !isEnabled || !isActivityResumed) {
+        if (!isTimerRunning || !IsActivityAlive || !isEnabled || !isActivityResumed) {
             isTimerRunning = false;
             return;
         }
@@ -556,14 +569,14 @@ public sealed class FloatingRecorderOverlayController : IDisposable {
     }
 
     void OnOneUiDialogShown(Dialog dialog) {
-        if (isDisposed || !isEnabled || !isActivityResumed || dialog == null) {
+        if (!IsActivityAlive || !isEnabled || !isActivityResumed || dialog == null || isOpeningNamingDialog) {
             return;
         }
         if (ReferenceEquals(dialog, suppressedNamingDialog)) {
             return;
         }
         uiHandler.Post(() => {
-            if (isDisposed || !isEnabled || !isActivityResumed || !dialog.IsShowing) {
+            if (!IsActivityAlive || !isEnabled || !isActivityResumed || !dialog.IsShowing || isOpeningNamingDialog) {
                 return;
             }
             if (ReferenceEquals(dialog, suppressedNamingDialog)) {
@@ -588,7 +601,7 @@ public sealed class FloatingRecorderOverlayController : IDisposable {
         }
         if (wasAttached || wasSuppressedNaming) {
             uiHandler.Post(() => {
-                if (isDisposed) {
+                if (!IsActivityAlive) {
                     return;
                 }
                 if (ReferenceEquals(attachedDialog, dialog)) {
@@ -631,7 +644,10 @@ public sealed class FloatingRecorderOverlayController : IDisposable {
             pillContainer.Visibility = ViewStates.Visible;
             pillContainer.BringToFront();
             pillContainer.Post(() => {
-                if (!isDisposed && isEnabled) {
+                if (!IsActivityAlive) {
+                    return;
+                }
+                if (isEnabled) {
                     ApplyClampedPosition(animateSnap: false);
                 }
             });
@@ -697,12 +713,27 @@ public sealed class FloatingRecorderOverlayController : IDisposable {
     }
 
     void EnsureDetachedForReattach() {
+        pillContainer?.Animate()?.Cancel();
         DetachFromCurrentHost();
         if (pillContainer != null && pillContainer.Parent != null) {
             // Defensive safety net: if Android left a stale ViewRootImpl/parent on a dying dialog window,
             // rebuild a fresh detached pill so ViewGroup.AddView / WindowManager.AddView can NEVER throw IllegalStateException.
             AppLogger.Warn("RECORDER", $"Pill retained parent ({pillContainer.Parent.GetType().Name}) after detach; rebuilding clean pill.");
+            float savedTx = pillContainer.TranslationX;
+            float savedTy = pillContainer.TranslationY;
+            try {
+                pillContainer.Animate()?.Cancel();
+                pillContainer.SetOnTouchListener(null);
+                recStopBtn?.SetOnTouchListener(null);
+                bookmarkBtn?.SetOnTouchListener(null);
+            } catch {
+                // Best-effort cleanup on stale pill
+            }
             BuildPillView();
+            if (pillContainer != null) {
+                pillContainer.TranslationX = savedTx;
+                pillContainer.TranslationY = savedTy;
+            }
         }
     }
 
@@ -912,54 +943,60 @@ public sealed class FloatingRecorderOverlayController : IDisposable {
         notesInput.Background = OneUiTheme.CreateRoundedDrawable(activity, OneUiTheme.SurfaceModalRow, 14f, OneUiTheme.BorderSubtle, 1f);
         body.AddView(notesInput, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.WrapContent));
 
-        Dialog dlg = OneUiModalDialog.Show(
-            activity,
-            S["FlightRecNameModalTitle"],
-            customContent: body,
-            icon: OneUiIconType.Logs,
-            iconBadgeColor: OneUiTheme.FunctionalRed,
-            positiveText: S["FlightRecSaveBtn"],
-            onPositive: () => {
-                string rawTitle = nameInput.Text?.Trim() ?? "";
-                string rawNotes = notesInput.Text?.Trim() ?? "";
-                string finalTitle = string.IsNullOrWhiteSpace(rawTitle) ? manifest.Name : rawTitle;
-                _ = Task.Run(() => {
-                    (bool ok, FlightRecordingManifest updated, _) =
-                        DiagnosticFlightRecorderService.RenameRecording(manifest.Id, finalTitle, rawNotes);
-                    uiHandler.Post(() => {
-                        if (isDisposed) {
-                            return;
-                        }
-                        onRecordingsChanged?.Invoke();
-                        Toast.MakeText(
-                            activity,
-                            string.Format(S["FlightRecSavedToastFmt"], ok && updated != null ? updated.Name : finalTitle),
-                            ToastLength.Short).Show();
-                    });
-                });
-            },
-            negativeText: S["FlightRecDiscardBtn"],
-            onNegative: () => {
-                // Rule #15: Mandatory 2-step confirmation before destructive discard
-                confirmDestructiveAction?.Invoke(
-                    S["FlightRecDiscardConfirmTitle"],
-                    S["FlightRecDiscardConfirmMsg"],
-                    () => {
-                        _ = Task.Run(() => {
-                            DiagnosticFlightRecorderService.DeleteRecording(manifest.Id);
-                            uiHandler.Post(() => {
-                                if (isDisposed) {
-                                    return;
-                                }
-                                onRecordingsChanged?.Invoke();
-                                Toast.MakeText(activity, S["FlightRecDiscardedToast"], ToastLength.Short).Show();
-                            });
+        Dialog dlg;
+        isOpeningNamingDialog = true;
+        try {
+            dlg = OneUiModalDialog.Show(
+                activity,
+                S["FlightRecNameModalTitle"],
+                customContent: body,
+                icon: OneUiIconType.Logs,
+                iconBadgeColor: OneUiTheme.FunctionalRed,
+                positiveText: S["FlightRecSaveBtn"],
+                onPositive: () => {
+                    string rawTitle = nameInput.Text?.Trim() ?? "";
+                    string rawNotes = notesInput.Text?.Trim() ?? "";
+                    string finalTitle = string.IsNullOrWhiteSpace(rawTitle) ? manifest.Name : rawTitle;
+                    _ = Task.Run(() => {
+                        (bool ok, FlightRecordingManifest updated, _) =
+                            DiagnosticFlightRecorderService.RenameRecording(manifest.Id, finalTitle, rawNotes);
+                        uiHandler.Post(() => {
+                            if (!IsActivityAlive) {
+                                return;
+                            }
+                            onRecordingsChanged?.Invoke();
+                            Toast.MakeText(
+                                activity,
+                                string.Format(S["FlightRecSavedToastFmt"], ok && updated != null ? updated.Name : finalTitle),
+                                ToastLength.Short).Show();
                         });
-                    },
-                    S["FlightRecDiscardBtn"]);
-            },
-            cancelable: false);
-        suppressedNamingDialog = dlg;
+                    });
+                },
+                negativeText: S["FlightRecDiscardBtn"],
+                onNegative: () => {
+                    // Rule #15: Mandatory 2-step confirmation before destructive discard
+                    confirmDestructiveAction?.Invoke(
+                        S["FlightRecDiscardConfirmTitle"],
+                        S["FlightRecDiscardConfirmMsg"],
+                        () => {
+                            _ = Task.Run(() => {
+                                DiagnosticFlightRecorderService.DeleteRecording(manifest.Id);
+                                uiHandler.Post(() => {
+                                    if (!IsActivityAlive) {
+                                        return;
+                                    }
+                                    onRecordingsChanged?.Invoke();
+                                    Toast.MakeText(activity, S["FlightRecDiscardedToast"], ToastLength.Short).Show();
+                                });
+                            });
+                        },
+                        S["FlightRecDiscardBtn"]);
+                },
+                cancelable: false);
+            suppressedNamingDialog = dlg;
+        } finally {
+            isOpeningNamingDialog = false;
+        }
     }
 
     public void Dispose() {
@@ -968,6 +1005,7 @@ public sealed class FloatingRecorderOverlayController : IDisposable {
         }
         isDisposed = true;
         StopTimerTick();
+        uiHandler?.RemoveCallbacksAndMessages(null);
         OneUiModalDialog.DialogShown -= OnOneUiDialogShown;
         OneUiModalDialog.DialogDismissed -= OnOneUiDialogDismissed;
         DiagnosticFlightRecorderService.StateChanged -= OnRecorderStateChanged;

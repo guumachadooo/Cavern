@@ -40,6 +40,7 @@ public static class AppLogger {
     static string internalLogPath;
     static string sharedLogPath;
     static string crashMarkerPath;
+    static string pendingStartupCrashMarker;
     static bool initialized;
     static int mainManagedThreadId = -1;
 
@@ -86,11 +87,7 @@ public static class AppLogger {
     public static bool HasPendingCrashReport {
         get {
             lock (sync) {
-                try {
-                    return !string.IsNullOrEmpty(crashMarkerPath) && File.Exists(crashMarkerPath);
-                } catch {
-                    return false;
-                }
+                return !string.IsNullOrEmpty(pendingStartupCrashMarker);
             }
         }
     }
@@ -191,9 +188,9 @@ public static class AppLogger {
                 string nativeLine = BuildNativeLibsAuditText(context);
                 WriteRawLocked("INFO", "SYS", $"Startup Env: {memLine} | {nativeLine}", allowCoalesce: false);
 
-                if (HasPendingCrashReport) {
-                    string marker = ReadPendingCrashMarkerLocked();
-                    WriteRawLocked("WARN", "SYS", $"Previous session ended with fatal crash marker: {marker}", allowCoalesce: false);
+                pendingStartupCrashMarker = ConsumeCrashMarkerFromDiskLocked();
+                if (!string.IsNullOrEmpty(pendingStartupCrashMarker)) {
+                    WriteRawLocked("WARN", "SYS", $"Previous session ended with fatal crash marker: {pendingStartupCrashMarker}", allowCoalesce: false);
                 }
                 LiveChaosBugHunter.EnsureInitialized();
             }
@@ -312,6 +309,7 @@ public static class AppLogger {
 
     public static void ClearPendingCrashMarker() {
         lock (sync) {
+            pendingStartupCrashMarker = null;
             try {
                 if (!string.IsNullOrEmpty(crashMarkerPath) && File.Exists(crashMarkerPath)) {
                     File.Delete(crashMarkerPath);
@@ -542,16 +540,29 @@ public static class AppLogger {
         }
     }
 
-    static string ReadPendingCrashMarkerLocked() {
+    static string ConsumeCrashMarkerFromDiskLocked() {
+        if (string.IsNullOrEmpty(crashMarkerPath)) {
+            return null;
+        }
+        string marker = null;
         try {
-            if (!string.IsNullOrEmpty(crashMarkerPath) && File.Exists(crashMarkerPath)) {
-                return File.ReadAllText(crashMarkerPath, System.Text.Encoding.UTF8).Trim();
+            if (File.Exists(crashMarkerPath)) {
+                marker = File.ReadAllText(crashMarkerPath, System.Text.Encoding.UTF8).Trim();
+                File.Delete(crashMarkerPath);
             }
         } catch {
-            // Ignore
+            try {
+                if (File.Exists(crashMarkerPath)) {
+                    File.Delete(crashMarkerPath);
+                }
+            } catch {
+                // Ignore
+            }
         }
-        return "";
+        return string.IsNullOrWhiteSpace(marker) ? null : marker;
     }
+
+    static string ReadPendingCrashMarkerLocked() => pendingStartupCrashMarker ?? "";
 
     static void WriteRaw(string level, string category, string message, bool allowCoalesce = true) {
         string safeMsg = SanitizeSensitiveText(message ?? "");
@@ -711,10 +722,21 @@ public static class AppLogger {
                 int nl = text.IndexOf('\n');
                 string trimmed = nl >= 0 && nl + 1 < text.Length ? text[(nl + 1)..] : text;
                 string tmpPath = path + ".trim.tmp";
-                File.WriteAllText(tmpPath, trimmed, System.Text.Encoding.UTF8);
-                File.Move(tmpPath, path, overwrite: true);
-                if (trackSize) {
-                    Interlocked.Exchange(ref cachedLogSizeBytes, System.Text.Encoding.UTF8.GetByteCount(trimmed));
+                try {
+                    File.WriteAllText(tmpPath, trimmed, System.Text.Encoding.UTF8);
+                    File.Move(tmpPath, path, overwrite: true);
+                    if (trackSize) {
+                        Interlocked.Exchange(ref cachedLogSizeBytes, System.Text.Encoding.UTF8.GetByteCount(trimmed));
+                    }
+                } catch {
+                    try {
+                        if (File.Exists(tmpPath)) {
+                            File.Delete(tmpPath);
+                        }
+                    } catch {
+                        // Ignore cleanup error
+                    }
+                    throw;
                 }
             }
             File.AppendAllText(path, line, System.Text.Encoding.UTF8);

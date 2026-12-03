@@ -318,8 +318,21 @@ public sealed class MvsepStemDownloadLink {
 /// Status snapshot returned by <c>GET /api/separation/get?hash=...</c>.
 /// </summary>
 public sealed class MvsepJobStatus {
+    static readonly HashSet<string> FailedStatusSet = new(StringComparer.OrdinalIgnoreCase) {
+        "failed", "error", "cancelled", "canceled", "aborted", "expired",
+        "not_found", "deleted", "rejected", "invalid"
+    };
+
+    static readonly HashSet<string> ActiveStatusSet = new(StringComparer.OrdinalIgnoreCase) {
+        "waiting", "queued", "processing", "in_queue", "running", "pending",
+        "starting", "downloading", "encoding", "working", "distributing", "initializing"
+    };
+
     /// <summary>Job hash.</summary>
     public string Hash { get; init; } = string.Empty;
+
+    /// <summary>Optional root JSON <c>success</c> flag returned by MVSEP status queries.</summary>
+    public bool? Success { get; init; }
 
     /// <summary>Raw status string (<c>waiting</c>, <c>queued</c>, <c>processing</c>, <c>done</c>, <c>failed</c>).</summary>
     public string Status { get; init; } = string.Empty;
@@ -334,12 +347,16 @@ public sealed class MvsepJobStatus {
     public IReadOnlyList<MvsepStemDownloadLink> Files { get; init; } = Array.Empty<MvsepStemDownloadLink>();
 
     /// <summary>True when the remote job completed successfully.</summary>
-    public bool IsDone => string.Equals(Status, "done", StringComparison.OrdinalIgnoreCase);
+    public bool IsDone => string.Equals(Status?.Trim(), "done", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>True when the remote job failed or returned an unrecoverable error.</summary>
     public bool IsFailed =>
-        string.Equals(Status, "failed", StringComparison.OrdinalIgnoreCase) ||
-        string.Equals(Status, "error", StringComparison.OrdinalIgnoreCase);
+        (!IsDone && Success == false) ||
+        (!string.IsNullOrWhiteSpace(Status) && FailedStatusSet.Contains(Status.Trim()));
+
+    /// <summary>True when the remote status is a recognized active/in-progress state.</summary>
+    internal bool IsKnownActive =>
+        !string.IsNullOrWhiteSpace(Status) && ActiveStatusSet.Contains(Status.Trim());
 }
 
 /// <summary>
@@ -375,6 +392,26 @@ public sealed class MvsepCloudOptions {
 public sealed class MvsepQaCloudBlockedException : InvalidOperationException {
     /// <summary>Creates a new fail-closed QA MVSEP block exception.</summary>
     public MvsepQaCloudBlockedException(string message) : base(message) { }
+}
+
+/// <summary>
+/// Exception thrown when an MVSEP HTTP endpoint returns a non-success status code,
+/// distinguishing terminal 4xx client errors from transient server or rate-limit errors.
+/// </summary>
+public sealed class MvsepHttpStatusException : InvalidOperationException {
+    /// <summary>HTTP status code returned by MVSEP.</summary>
+    public int StatusCode { get; }
+
+    /// <summary>True for terminal client errors (<c>400, 401, 403, 404, 410, 422</c>); false for transient errors (<c>408, 429, &gt;=500</c>).</summary>
+    public bool IsTerminalClientError { get; }
+
+    /// <summary>Creates a new <see cref="MvsepHttpStatusException"/>.</summary>
+    public MvsepHttpStatusException(int statusCode, string message, Exception innerException = null)
+        : base(message, innerException) {
+        StatusCode = statusCode;
+        IsTerminalClientError = statusCode == 400 || statusCode == 401 || statusCode == 403 ||
+            statusCode == 404 || statusCode == 410 || statusCode == 422;
+    }
 }
 
 /// <summary>
@@ -541,9 +578,16 @@ public sealed class MvsepCloudClient : IDisposable {
     /// <summary>Creates a new MVSEP REST client wrapped in <see cref="QaFailClosedHttpHandler"/> with an optional injectable inner <see cref="HttpMessageHandler"/> for unit testing.</summary>
     public MvsepCloudClient(HttpMessageHandler handler = null) {
         ownsHttpClient = true;
-        QaFailClosedHttpHandler guardHandler = new(handler, disposeInner: handler == null);
+        QaFailClosedHttpHandler guardHandler = handler == null
+            ? new(new SocketsHttpHandler {
+                MaxConnectionsPerServer = 8,
+                PooledConnectionLifetime = TimeSpan.FromMinutes(5),
+                ConnectTimeout = TimeSpan.FromSeconds(20),
+                AutomaticDecompression = System.Net.DecompressionMethods.GZip | System.Net.DecompressionMethods.Deflate
+            }, disposeInner: true)
+            : new(handler, disposeInner: false);
         http = new HttpClient(guardHandler, disposeHandler: true);
-        http.Timeout = TimeSpan.FromMinutes(5);
+        http.Timeout = TimeSpan.FromMinutes(10);
         http.DefaultRequestHeaders.UserAgent.ParseAdd("CavernizeAndroid/3.0 (MVSEP-REST)");
     }
 
@@ -708,16 +752,30 @@ public sealed class MvsepCloudClient : IDisposable {
         string url = $"{root}/separation/get?hash={Uri.EscapeDataString(hash.Trim())}";
 
         try {
+            token.ThrowIfCancellationRequested();
+            using CancellationTokenSource pollCts = CreateLinkedTokenSafe(token, TimeSpan.FromSeconds(20));
+            CancellationToken pollToken = pollCts.Token;
+
             using HttpRequestMessage req = new(HttpMethod.Get, url);
-            using HttpResponseMessage resp = await http.SendAsync(req, token).ConfigureAwait(false);
-            string body = await resp.Content.ReadAsStringAsync(token).ConfigureAwait(false);
+            using HttpResponseMessage resp = await http.SendAsync(req, pollToken).ConfigureAwait(false);
+            string body = await resp.Content.ReadAsStringAsync(pollToken).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode) {
-                throw new InvalidOperationException(
-                    $"MVSEP status query failed (HTTP {(int)resp.StatusCode}): {RedactSecrets(Truncate(body, 200), apiToken)}");
+                int statusCode = (int)resp.StatusCode;
+                throw new MvsepHttpStatusException(
+                    statusCode,
+                    $"MVSEP status query failed (HTTP {statusCode}): {RedactSecrets(Truncate(body, 200), apiToken)}");
             }
 
             using JsonDocument doc = JsonDocument.Parse(body);
             JsonElement rootEl = doc.RootElement;
+            bool? success = null;
+            if (rootEl.TryGetProperty("success", out JsonElement okEl)) {
+                if (okEl.ValueKind == JsonValueKind.True) {
+                    success = true;
+                } else if (okEl.ValueKind == JsonValueKind.False) {
+                    success = false;
+                }
+            }
             string status = rootEl.TryGetProperty("status", out JsonElement stEl) ? (stEl.GetString() ?? string.Empty) : string.Empty;
             string message = string.Empty;
             int queueOrder = 0;
@@ -751,15 +809,24 @@ public sealed class MvsepCloudClient : IDisposable {
                     }
                 }
             }
+            if (string.IsNullOrEmpty(message) && rootEl.TryGetProperty("message", out JsonElement rootMsgEl)) {
+                message = rootMsgEl.GetString() ?? string.Empty;
+            }
 
             return new MvsepJobStatus {
                 Hash = hash.Trim(),
+                Success = success,
                 Status = status,
                 Message = RedactSecrets(message, apiToken),
                 QueueOrder = queueOrder,
                 Files = files
             };
-        } catch (Exception ex) when (ex is not OperationCanceledException && ex is not MvsepQaCloudBlockedException) {
+        } catch (Exception ex) when (
+            ex is not OperationCanceledException &&
+            ex is not MvsepQaCloudBlockedException &&
+            ex is not MvsepHttpStatusException &&
+            ex is not JsonException &&
+            ex is not HttpRequestException) {
             throw new InvalidOperationException(RedactSecrets(ex.Message, apiToken), ex);
         }
     }
@@ -767,16 +834,91 @@ public sealed class MvsepCloudClient : IDisposable {
     /// <summary>
     /// Downloads a separated stem file from an allowlisted HTTPS MVSEP URL.
     /// </summary>
-    public async Task<byte[]> DownloadStemBytesAsync(string downloadUrl, CancellationToken token = default) {
+    public Task<byte[]> DownloadStemBytesAsync(string downloadUrl, CancellationToken token = default) =>
+        DownloadStemBytesAsync(downloadUrl, null, token);
+
+    /// <summary>
+    /// Streams a separated stem file from an allowlisted HTTPS MVSEP URL with per-read idle stall detection
+    /// and throttled byte progress callbacks.
+    /// </summary>
+    public async Task<byte[]> DownloadStemBytesAsync(
+        string downloadUrl,
+        Action<long, long> onBytesProgress,
+        CancellationToken token = default,
+        int idleReadTimeoutMs = 30000) {
         ThrowIfQaBlocked("GET stem download");
         if (!Uri.TryCreate(downloadUrl, UriKind.Absolute, out Uri uri) ||
             !string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) ||
             !IsAllowedMvsepHost(uri.Host)) {
             throw new InvalidOperationException("Refused stem download from non-allowlisted or non-HTTPS host.");
         }
-        using HttpResponseMessage resp = await http.GetAsync(uri, token).ConfigureAwait(false);
-        resp.EnsureSuccessStatusCode();
-        return await resp.Content.ReadAsByteArrayAsync(token).ConfigureAwait(false);
+
+        int clampedIdleMs = Math.Clamp(idleReadTimeoutMs, 20, 300000);
+        using CancellationTokenSource headerCts = CreateLinkedTokenSafe(token, TimeSpan.FromMilliseconds(clampedIdleMs));
+
+        HttpResponseMessage resp;
+        try {
+            resp = await http.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, headerCts.Token).ConfigureAwait(false);
+        } catch (OperationCanceledException) when (!token.IsCancellationRequested) {
+            throw new TimeoutException("MVSEP stem download headers stalled.");
+        }
+
+        using (resp) {
+            if (!resp.IsSuccessStatusCode) {
+                int statusCode = (int)resp.StatusCode;
+                string body = string.Empty;
+                try {
+                    body = await resp.Content.ReadAsStringAsync(token).ConfigureAwait(false);
+                } catch (OperationCanceledException) {
+                    throw;
+                } catch {
+                    // Best-effort error snippet read
+                }
+                throw new MvsepHttpStatusException(
+                    statusCode,
+                    $"MVSEP stem download failed (HTTP {statusCode}): {Truncate(body, 200)}");
+            }
+
+            long contentLength = resp.Content.Headers.ContentLength ?? -1L;
+            using Stream stream = await resp.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
+            using MemoryStream ms = contentLength is > 0 and <= 256L * 1024L * 1024L
+                ? new MemoryStream((int)contentLength)
+                : new MemoryStream();
+            byte[] buffer = new byte[65536];
+            long totalRead = 0;
+            long lastReportedBytes = 0;
+            System.Diagnostics.Stopwatch progressSw = System.Diagnostics.Stopwatch.StartNew();
+            long lastReportedMs = 0;
+
+            while (true) {
+                token.ThrowIfCancellationRequested();
+                using CancellationTokenSource readCts = CreateLinkedTokenSafe(token, TimeSpan.FromMilliseconds(clampedIdleMs));
+                int bytesRead;
+                try {
+                    bytesRead = await stream.ReadAsync(buffer.AsMemory(0, buffer.Length), readCts.Token).ConfigureAwait(false);
+                } catch (OperationCanceledException) when (!token.IsCancellationRequested) {
+                    throw new TimeoutException("MVSEP stem download stalled (no bytes received).");
+                }
+                if (bytesRead <= 0) {
+                    break;
+                }
+                ms.Write(buffer, 0, bytesRead);
+                totalRead += bytesRead;
+                if (onBytesProgress != null) {
+                    long elapsedMs = progressSw.ElapsedMilliseconds;
+                    if (totalRead - lastReportedBytes >= 131072 || elapsedMs - lastReportedMs >= 150) {
+                        lastReportedBytes = totalRead;
+                        lastReportedMs = elapsedMs;
+                        onBytesProgress(totalRead, contentLength);
+                    }
+                }
+            }
+
+            if (onBytesProgress != null && totalRead > 0 && totalRead != lastReportedBytes) {
+                onBytesProgress(totalRead, contentLength);
+            }
+            return ms.ToArray();
+        }
     }
 
     /// <summary>
@@ -812,19 +954,39 @@ public sealed class MvsepCloudClient : IDisposable {
         if (!string.IsNullOrWhiteSpace(existingJobHash)) {
             string candidateHash = existingJobHash.Trim();
             onProgress?.Invoke(0.18, $"MVSEP Cloud: Resuming active job ({preset.DisplayName})...");
-            try {
-                MvsepJobStatus probe = await GetSeparationStatusAsync(candidateHash, options, token).ConfigureAwait(false);
-                if (probe != null && !probe.IsFailed) {
-                    hash = candidateHash;
-                    status = probe;
-                } else {
+            const int maxProbeTransientRetries = 2;
+            for (int attempt = 0; ; attempt++) {
+                token.ThrowIfCancellationRequested();
+                try {
+                    MvsepJobStatus probe = await GetSeparationStatusAsync(candidateHash, options, token).ConfigureAwait(false);
+                    if (probe != null && !probe.IsFailed) {
+                        hash = candidateHash;
+                        status = probe;
+                    } else {
+                        onJobTerminal?.Invoke(candidateHash);
+                    }
+                    break;
+                } catch (MvsepQaCloudBlockedException) {
+                    throw;
+                } catch (OperationCanceledException) when (token.IsCancellationRequested) {
+                    throw;
+                } catch (MvsepHttpStatusException httpEx) when (httpEx.IsTerminalClientError) {
                     onJobTerminal?.Invoke(candidateHash);
+                    break;
+                } catch (JsonException) {
+                    onJobTerminal?.Invoke(candidateHash);
+                    break;
+                } catch (Exception ex) when (
+                    (ex is MvsepHttpStatusException httpEx && !httpEx.IsTerminalClientError) ||
+                    ex is HttpRequestException ||
+                    (ex is OperationCanceledException && !token.IsCancellationRequested)) {
+                    if (attempt >= maxProbeTransientRetries) {
+                        throw new InvalidOperationException(
+                            $"MVSEP Cloud resume probe failed after transient errors (pending job preserved): {RedactSecrets(ex.Message, options.ApiToken)}",
+                            ex);
+                    }
+                    await Task.Delay(500 * (1 << attempt), token).ConfigureAwait(false);
                 }
-            } catch (OperationCanceledException) {
-                throw;
-            } catch {
-                // Expired or unreachable remote job hash — clear and submit a fresh job below.
-                onJobTerminal?.Invoke(candidateHash);
             }
         }
 
@@ -838,13 +1000,51 @@ public sealed class MvsepCloudClient : IDisposable {
         }
 
         int basePollMs = Math.Clamp(options.PollIntervalMs, 20, 10000);
-        DateTime deadlineUtc = DateTime.UtcNow.AddSeconds(Math.Clamp(options.MaxPollSeconds, 5, 3600));
+        TimeSpan maxPollDuration = TimeSpan.FromSeconds(Math.Clamp(options.MaxPollSeconds, 5, 3600));
+        System.Diagnostics.Stopwatch pollStopwatch = System.Diagnostics.Stopwatch.StartNew();
         int pollStep = 0;
+        int consecutiveTransient = 0;
+        int consecutiveUnknownPolls = 0;
+        const int maxConsecutiveTransient = 5;
+        const int maxConsecutiveUnknownPolls = 3;
 
         while (true) {
             token.ThrowIfCancellationRequested();
             if (status == null) {
-                status = await GetSeparationStatusAsync(hash, options, token).ConfigureAwait(false);
+                try {
+                    status = await GetSeparationStatusAsync(hash, options, token).ConfigureAwait(false);
+                    consecutiveTransient = 0;
+                } catch (MvsepQaCloudBlockedException) {
+                    throw;
+                } catch (OperationCanceledException) when (token.IsCancellationRequested) {
+                    throw;
+                } catch (MvsepHttpStatusException httpEx) when (httpEx.IsTerminalClientError) {
+                    onJobTerminal?.Invoke(hash);
+                    throw;
+                } catch (JsonException) {
+                    onJobTerminal?.Invoke(hash);
+                    throw;
+                } catch (Exception ex) when (
+                    (ex is MvsepHttpStatusException httpEx && !httpEx.IsTerminalClientError) ||
+                    ex is HttpRequestException ||
+                    (ex is OperationCanceledException && !token.IsCancellationRequested)) {
+                    consecutiveTransient++;
+                    if (consecutiveTransient > maxConsecutiveTransient) {
+                        throw new InvalidOperationException(
+                            $"MVSEP Cloud status polling failed after {maxConsecutiveTransient} consecutive transient errors: {RedactSecrets(ex.Message, options.ApiToken)}",
+                            ex);
+                    }
+                    if (pollStopwatch.Elapsed >= maxPollDuration) {
+                        onJobTerminal?.Invoke(hash);
+                        throw new TimeoutException($"MVSEP Cloud job timed out after {options.MaxPollSeconds}s.");
+                    }
+                    int backoffMs = Math.Min(15000, basePollMs * (1 << Math.Min(consecutiveTransient - 1, 4)));
+                    onProgress?.Invoke(
+                        Math.Min(0.72, 0.22 + pollStep * 0.04),
+                        $"MVSEP Cloud: Transient connection issue, retrying ({consecutiveTransient}/{maxConsecutiveTransient})...");
+                    await Task.Delay(backoffMs, token).ConfigureAwait(false);
+                    continue;
+                }
             }
             if (status.IsDone) {
                 break;
@@ -854,7 +1054,18 @@ public sealed class MvsepCloudClient : IDisposable {
                 string err = string.IsNullOrWhiteSpace(status.Message) ? "Remote separation failed." : status.Message;
                 throw new InvalidOperationException($"MVSEP Cloud failed: {err}");
             }
-            if (DateTime.UtcNow >= deadlineUtc) {
+            if (status.IsKnownActive) {
+                consecutiveUnknownPolls = 0;
+            } else {
+                consecutiveUnknownPolls++;
+                if (consecutiveUnknownPolls >= maxConsecutiveUnknownPolls) {
+                    onJobTerminal?.Invoke(hash);
+                    throw new InvalidOperationException(
+                        $"MVSEP Cloud returned unknown job status '{status.Status}' {consecutiveUnknownPolls} consecutive times.");
+                }
+            }
+            if (pollStopwatch.Elapsed >= maxPollDuration) {
+                onJobTerminal?.Invoke(hash);
                 throw new TimeoutException($"MVSEP Cloud job timed out after {options.MaxPollSeconds}s.");
             }
             pollStep++;
@@ -871,12 +1082,8 @@ public sealed class MvsepCloudClient : IDisposable {
             throw new InvalidOperationException("MVSEP Cloud completed but returned zero stem files.");
         }
 
-        List<StereoStemBuffer> stems = new(status.Files.Count);
-        int targetLen = Math.Min(mixLeft.Length, mixRight.Length);
-        int outSr = sr;
-
+        List<(MvsepStemDownloadLink Link, string CanonicalName)> downloadItems = new(status.Files.Count);
         for (int i = 0; i < status.Files.Count; i++) {
-            token.ThrowIfCancellationRequested();
             MvsepStemDownloadLink link = status.Files[i];
             string canonicalName = NormalizeMvsepStemName(link.StemType, link.FileName, i);
             // Skip redundant combined back+instrum stem when we already have vocals-lead, vocals-back, and instrum-only
@@ -884,25 +1091,154 @@ public sealed class MvsepCloudClient : IDisposable {
                 status.Files.Count >= 4) {
                 continue;
             }
+            downloadItems.Add((link, canonicalName));
+        }
+        if (downloadItems.Count == 0) {
+            onJobTerminal?.Invoke(hash);
+            throw new InvalidOperationException("MVSEP Cloud completed but returned zero downloadable stem files.");
+        }
 
-            double dlProg = 0.74 + 0.24 * (i / (double)status.Files.Count);
-            onProgress?.Invoke(dlProg, $"MVSEP Cloud: Downloading {canonicalName} ({i + 1}/{status.Files.Count})...");
-            byte[] stemBytes = await DownloadStemBytesAsync(link.Url, token).ConfigureAwait(false);
-
-            float[] sL;
-            float[] sR;
-            int decodedSr;
-            if (TryDecodePcmWavStereo(stemBytes, out sL, out sR, out decodedSr)) {
-                outSr = decodedSr;
-            } else if (externalDecoder != null) {
-                (sL, sR, decodedSr) = externalDecoder(stemBytes, link.FileName);
-                if (decodedSr >= 8000) {
-                    outSr = decodedSr;
-                }
-            } else {
-                throw new NotSupportedException($"MVSEP returned non-WAV stem '{link.FileName}' without an external audio decoder.");
+        int terminalNotified = 0;
+        void NotifyTerminalOnce() {
+            if (onJobTerminal != null && Interlocked.CompareExchange(ref terminalNotified, 1, 0) == 0) {
+                onJobTerminal(hash);
             }
+        }
 
+        onProgress?.Invoke(0.74, $"MVSEP Cloud: Downloading 0/{downloadItems.Count} stems...");
+
+        byte[][] downloadedPayloads = new byte[downloadItems.Count][];
+        long[] stemBytesRead = new long[downloadItems.Count];
+        long[] stemContentLengths = new long[downloadItems.Count];
+        bool[] stemCompleted = new bool[downloadItems.Count];
+        int completedCount = 0;
+        object progressLock = new();
+        System.Diagnostics.Stopwatch dlSw = System.Diagnostics.Stopwatch.StartNew();
+        long lastUiReportMs = -1000;
+
+        void ReportDownloadProgress(int stemIdx, long bytesRead, long contentLength, bool markCompleted, bool forceEmit) {
+            if (onProgress == null) {
+                return;
+            }
+            double mappedProg;
+            string msg;
+            lock (progressLock) {
+                stemBytesRead[stemIdx] = bytesRead;
+                if (contentLength > 0) {
+                    stemContentLengths[stemIdx] = contentLength;
+                }
+                if (markCompleted && !stemCompleted[stemIdx]) {
+                    stemCompleted[stemIdx] = true;
+                    completedCount++;
+                }
+                long elapsedMs = dlSw.ElapsedMilliseconds;
+                if (!forceEmit && !markCompleted && elapsedMs - lastUiReportMs < 180) {
+                    return;
+                }
+                lastUiReportMs = elapsedMs;
+
+                long totalReadAll = 0, knownBytesRead = 0, knownBytesTotal = 0;
+                int knownStemCount = 0, unknownStemCount = 0;
+                double unknownFracSum = 0.0;
+                for (int k = 0; k < downloadItems.Count; k++) {
+                    totalReadAll += stemBytesRead[k];
+                    long len = stemContentLengths[k];
+                    if (len > 0) {
+                        knownStemCount++;
+                        knownBytesTotal += len;
+                        knownBytesRead += stemCompleted[k] ? len : Math.Min(stemBytesRead[k], len);
+                    } else {
+                        unknownStemCount++;
+                        unknownFracSum += stemCompleted[k] ? 1.0 : (stemBytesRead[k] > 0 ? 0.25 : 0.0);
+                    }
+                }
+                double knownFrac = knownBytesTotal > 0 ? Math.Clamp(knownBytesRead / (double)knownBytesTotal, 0.0, 1.0) : 0.0;
+                double unknownFrac = unknownStemCount > 0 ? Math.Clamp(unknownFracSum / unknownStemCount, 0.0, 1.0) : 0.0;
+                double aggFrac = (knownStemCount * knownFrac + unknownStemCount * unknownFrac) / downloadItems.Count;
+                double mb = totalReadAll / (1024.0 * 1024.0);
+                double speed = mb / Math.Max(0.05, dlSw.Elapsed.TotalSeconds);
+                mappedProg = Math.Clamp(0.74 + 0.22 * aggFrac, 0.74, 0.96);
+                msg = $"MVSEP Cloud: Downloading {completedCount}/{downloadItems.Count} stems ({mb:0.0} MB, {speed:0.0} MB/s)...";
+            }
+            onProgress(mappedProg, msg);
+        }
+
+        using SemaphoreSlim dlGate = new(Math.Min(4, Math.Max(1, downloadItems.Count)));
+        Task[] downloadTasks = new Task[downloadItems.Count];
+        for (int idx = 0; idx < downloadItems.Count; idx++) {
+            int stemIdx = idx;
+            (MvsepStemDownloadLink link, string canonicalName) = downloadItems[stemIdx];
+            downloadTasks[stemIdx] = Task.Run(async () => {
+                await dlGate.WaitAsync(token).ConfigureAwait(false);
+                try {
+                    const int maxDownloadRetries = 2;
+                    byte[] stemBytes;
+                    for (int dlAttempt = 0; ; dlAttempt++) {
+                        token.ThrowIfCancellationRequested();
+                        try {
+                            stemBytes = await DownloadStemBytesAsync(
+                                link.Url,
+                                (read, total) => ReportDownloadProgress(stemIdx, read, total, markCompleted: false, forceEmit: false),
+                                token).ConfigureAwait(false);
+                            break;
+                        } catch (MvsepQaCloudBlockedException) {
+                            throw;
+                        } catch (OperationCanceledException) when (token.IsCancellationRequested) {
+                            throw;
+                        } catch (MvsepHttpStatusException httpEx) when (httpEx.IsTerminalClientError) {
+                            NotifyTerminalOnce();
+                            throw;
+                        } catch (Exception ex) when (
+                            (ex is MvsepHttpStatusException httpEx && !httpEx.IsTerminalClientError) ||
+                            ex is HttpRequestException ||
+                            ex is TimeoutException ||
+                            (ex is OperationCanceledException && !token.IsCancellationRequested)) {
+                            ReportDownloadProgress(stemIdx, 0, -1, markCompleted: false, forceEmit: false);
+                            if (dlAttempt >= maxDownloadRetries) {
+                                throw;
+                            }
+                            await Task.Delay(500 * (1 << dlAttempt), token).ConfigureAwait(false);
+                        }
+                    }
+                    if (stemBytes == null || stemBytes.Length == 0) {
+                        NotifyTerminalOnce();
+                        throw new InvalidOperationException($"MVSEP Cloud returned empty stem payload for '{canonicalName}'.");
+                    }
+                    downloadedPayloads[stemIdx] = stemBytes;
+                    ReportDownloadProgress(stemIdx, stemBytes.Length, stemBytes.Length, markCompleted: true, forceEmit: true);
+                } finally {
+                    dlGate.Release();
+                }
+            }, token);
+        }
+        await Task.WhenAll(downloadTasks).ConfigureAwait(false);
+
+        List<StereoStemBuffer> stems = new(downloadItems.Count);
+        int targetLen = Math.Min(mixLeft.Length, mixRight.Length);
+        int outSr = sr;
+
+        for (int k = 0; k < downloadItems.Count; k++) {
+            token.ThrowIfCancellationRequested();
+            (MvsepStemDownloadLink link, string canonicalName) = downloadItems[k];
+            byte[] stemBytes = downloadedPayloads[k];
+            onProgress?.Invoke(0.96 + 0.03 * (k / (double)downloadItems.Count), $"MVSEP Cloud: Decoding {canonicalName} ({k + 1}/{downloadItems.Count})...");
+            float[] sL, sR;
+            int decodedSr;
+            try {
+                if (TryDecodePcmWavStereo(stemBytes, out sL, out sR, out decodedSr)) {
+                    outSr = decodedSr;
+                } else if (externalDecoder != null) {
+                    (sL, sR, decodedSr) = externalDecoder(stemBytes, link.FileName);
+                    if (decodedSr >= 8000) {
+                        outSr = decodedSr;
+                    }
+                } else {
+                    throw new NotSupportedException($"MVSEP returned non-WAV stem '{link.FileName}' without an external audio decoder.");
+                }
+            } catch (NotSupportedException) {
+                NotifyTerminalOnce();
+                throw;
+            }
             // Align length cleanly to mix length when same sample rate
             if (outSr == sr && sL.Length != targetLen) {
                 float[] alignedL = new float[targetLen];
@@ -968,7 +1304,7 @@ public sealed class MvsepCloudClient : IDisposable {
         separated.OriginTag = "MVSEP Cloud";
         separated.ModelSummary = preset.DisplayName;
 
-        onJobTerminal?.Invoke(hash);
+        NotifyTerminalOnce();
         onProgress?.Invoke(1.0, $"MVSEP Cloud Ready ({preset.DisplayName})");
         return separated;
     }
@@ -1428,6 +1764,17 @@ public sealed class MvsepCloudClient : IDisposable {
         float clamped = Math.Clamp(sample, -1f, 1f);
         int q = (int)MathF.Round(clamped * 32767f);
         return (short)Math.Clamp(q, short.MinValue, short.MaxValue);
+    }
+
+    static CancellationTokenSource CreateLinkedTokenSafe(CancellationToken token, TimeSpan timeout) {
+        token.ThrowIfCancellationRequested();
+        try {
+            CancellationTokenSource linked = CancellationTokenSource.CreateLinkedTokenSource(token);
+            linked.CancelAfter(timeout);
+            return linked;
+        } catch (ObjectDisposedException) {
+            throw new OperationCanceledException(token);
+        }
     }
 
     static string Truncate(string s, int max) =>

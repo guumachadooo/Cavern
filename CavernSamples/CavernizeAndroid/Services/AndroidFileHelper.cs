@@ -75,6 +75,101 @@ public static class AndroidFileHelper {
         return context.CheckSelfPermission(Manifest.Permission.ReadExternalStorage) == Permission.Granted;
     }
 
+    const long FreeSpaceSafetyMarginBytes = 64L * 1024L * 1024L;
+
+    /// <summary>
+    /// Checks via <see cref="StatFs"/> whether the storage volume hosting <paramref name="targetPathOrDir"/>
+    /// has at least <paramref name="requiredBytes"/> plus a 64 MB safety margin available.
+    /// </summary>
+    public static bool HasSufficientFreeSpace(
+        string targetPathOrDir,
+        long requiredBytes,
+        out long availableBytes,
+        out string errorMsg) {
+        availableBytes = 0L;
+        errorMsg = string.Empty;
+        try {
+            string probe = targetPathOrDir;
+            while (!string.IsNullOrEmpty(probe) && !Directory.Exists(probe)) {
+                string parent = Path.GetDirectoryName(probe);
+                if (string.Equals(parent, probe, StringComparison.Ordinal)) {
+                    break;
+                }
+                probe = parent;
+            }
+            if (string.IsNullOrEmpty(probe) || !Directory.Exists(probe)) {
+                errorMsg = "Target storage directory is unavailable.";
+                return false;
+            }
+
+            long clampedReq = Math.Max(0L, requiredBytes);
+            long neededBytes = clampedReq >= long.MaxValue - FreeSpaceSafetyMarginBytes
+                ? long.MaxValue
+                : clampedReq + FreeSpaceSafetyMarginBytes;
+
+            using StatFs stat = new(probe);
+            availableBytes = stat.AvailableBytes;
+            if (availableBytes < neededBytes) {
+                double availMb = availableBytes / (1024.0 * 1024.0);
+                double needMb = neededBytes / (1024.0 * 1024.0);
+                errorMsg = $"Insufficient storage: {availMb:0} MB free, {needMb:0} MB required (includes 64 MB safety margin).";
+                return false;
+            }
+            return true;
+        } catch (Exception ex) {
+            errorMsg = $"Storage space check failed: {ex.Message}";
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Returns true if <paramref name="ex"/> or any nested inner/aggregate exception represents a disk-full
+    /// (<c>ENOSPC</c>) failure.
+    /// </summary>
+    public static bool IsDiskFullException(Exception ex) {
+        if (ex == null) {
+            return false;
+        }
+        Queue<Exception> pending = new();
+        HashSet<Exception> visited = new(ReferenceEqualityComparer.Instance);
+        pending.Enqueue(ex);
+
+        int inspected = 0;
+        while (pending.Count > 0 && inspected < 32) {
+            Exception cur = pending.Dequeue();
+            if (cur == null || !visited.Add(cur)) {
+                continue;
+            }
+            inspected++;
+
+            int hr = cur.HResult;
+            if (hr == unchecked((int)0x80070070) ||
+                hr == unchecked((int)0x80070027) ||
+                (hr & 0xFFFF) == 28) {
+                return true;
+            }
+
+            string msg = cur.Message;
+            if (!string.IsNullOrEmpty(msg) &&
+                (msg.Contains("No space left", StringComparison.OrdinalIgnoreCase) ||
+                 msg.Contains("ENOSPC", StringComparison.OrdinalIgnoreCase))) {
+                return true;
+            }
+
+            if (cur is System.AggregateException agg) {
+                var inners = agg.InnerExceptions;
+                for (int i = 0; i < inners.Count; i++) {
+                    if (inners[i] != null) {
+                        pending.Enqueue(inners[i]);
+                    }
+                }
+            } else if (cur.InnerException != null) {
+                pending.Enqueue(cur.InnerException);
+            }
+        }
+        return false;
+    }
+
     /// <summary>
     /// Opens a readable stream for either a <c>file://</c> or <c>content://</c> URI with typed asset fallback.
     /// </summary>
@@ -148,9 +243,14 @@ public static class AndroidFileHelper {
         string tempPath = destPath + ".part";
 
         long expectedSize = GetFileSize(context, uri);
+        if (!HasSufficientFreeSpace(cacheFolder, expectedSize > 0 ? expectedSize : 0L, out _, out string spaceErr)) {
+            throw new IOException(string.IsNullOrWhiteSpace(spaceErr) ? "Insufficient storage space to open file." : spaceErr);
+        }
+
         using System.IO.Stream src = OpenReadableStream(context, uri)
             ?? throw new IOException("Cannot open selected file stream.");
 
+        bool moveAttempted = false;
         try {
             using (FileStream dst = File.Create(tempPath)) {
                 byte[] buffer = new byte[262144];
@@ -164,12 +264,16 @@ public static class AndroidFileHelper {
                     }
                 }
             }
+            moveAttempted = true;
             File.Move(tempPath, destPath, overwrite: true);
             return destPath;
         } catch {
             try {
                 if (File.Exists(tempPath)) {
                     File.Delete(tempPath);
+                }
+                if (moveAttempted && File.Exists(destPath)) {
+                    File.Delete(destPath);
                 }
             } catch {
                 // Ignore cleanup error
@@ -372,6 +476,9 @@ public static class AndroidFileHelper {
                 if (itemUri != null && resolver != null) {
                     try { resolver.Delete(itemUri, null, null); } catch { }
                 }
+                if (IsDiskFullException(ex)) {
+                    throw;
+                }
                 AppLogger.Warn($"PublishExportedAudio MediaStore fallback ({folderDisplay}): {ex.Message}");
             }
         }
@@ -441,6 +548,9 @@ public static class AndroidFileHelper {
                     } catch {
                         // Ignore cleanup error
                     }
+                }
+                if (IsDiskFullException(ex)) {
+                    throw;
                 }
                 AppLogger.Warn($"PublishToDownloads MediaStore fallback: {ex.Message}");
             }

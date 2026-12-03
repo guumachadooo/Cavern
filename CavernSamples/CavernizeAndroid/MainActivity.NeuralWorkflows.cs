@@ -435,11 +435,8 @@ public partial class MainActivity {
         neuralPrepGeneration++;
         CancellationTokenSource prevAutoCts = Interlocked.Exchange(ref neuralAutoBindCts, null);
         try { prevAutoCts?.Cancel(); } catch { }
-        CancellationTokenSource prevPrepCts = neuralPrepCts;
-        neuralPrepCts = null;
-        try {
-            prevPrepCts?.Cancel();
-        } catch { }
+        CancellationTokenSource prevPrepCts = Interlocked.Exchange(ref neuralPrepCts, null);
+        try { prevPrepCts?.Cancel(); } catch { }
         isNeuralPrepRunning = false;
         activeNeuralPrepGoal = null;
         neuralPrepProgress = 0;
@@ -993,12 +990,9 @@ public partial class MainActivity {
 
         CancellationTokenSource prevAutoCts = Interlocked.Exchange(ref neuralAutoBindCts, null);
         try { prevAutoCts?.Cancel(); } catch { }
-        CancellationTokenSource prevPrepCts = neuralPrepCts;
         CancellationTokenSource myPrepCts = new();
-        neuralPrepCts = myPrepCts;
-        try {
-            prevPrepCts?.Cancel();
-        } catch { }
+        CancellationTokenSource prevPrepCts = Interlocked.Exchange(ref neuralPrepCts, myPrepCts);
+        try { prevPrepCts?.Cancel(); } catch { }
         CancellationToken ct = myPrepCts.Token;
         int myGen = ++neuralPrepGeneration;
         isNeuralPrepRunning = true;
@@ -1203,6 +1197,7 @@ public partial class MainActivity {
 
                 if (cloudRequested) {
                     try {
+                        CleanupOrphanedMvsepTempFiles();
                         System.Diagnostics.Stopwatch cloudSw = System.Diagnostics.Stopwatch.StartNew();
                         using Cavernize.Logic.Spatial.MvsepCloudClient mvsepClient = new();
                         if (cloudPreset.IsTwoStageCascade) {
@@ -1444,11 +1439,32 @@ public partial class MainActivity {
                     Toast.MakeText(this, string.Format(S["NeuralPrepFailedFmt"], safeMsg), ToastLength.Long).Show();
                 });
             } finally {
+                Interlocked.CompareExchange(ref neuralPrepCts, null, myPrepCts);
                 try {
                     myPrepCts.Dispose();
+                } catch (ObjectDisposedException) {
                 } catch { }
             }
         });
+    }
+
+    void CleanupOrphanedMvsepTempFiles() {
+        string cachePath = CacheDir?.AbsolutePath;
+        string filesPath = FilesDir?.AbsolutePath;
+        string[] dirs = string.Equals(cachePath, filesPath, StringComparison.Ordinal)
+            ? [cachePath]
+            : [cachePath, filesPath];
+        for (int d = 0; d < dirs.Length; d++) {
+            string dir = dirs[d];
+            if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) {
+                continue;
+            }
+            try {
+                foreach (string file in Directory.EnumerateFiles(dir, "mvsep_dl_*")) {
+                    try { File.Delete(file); } catch { }
+                }
+            } catch { }
+        }
     }
 
     (float[] Left, float[] Right, int SampleRate) DecodeTempStemBytesWithFfmpeg(

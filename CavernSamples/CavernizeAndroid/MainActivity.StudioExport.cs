@@ -1118,6 +1118,7 @@ public partial class MainActivity {
     }
 
     long EstimateStudioExportBytes(CavernizeTrack active, StudioComposableExportOptions opts) {
+        opts ??= new StudioComposableExportOptions();
         int sr = active != null && active.SampleRate > 0 ? active.SampleRate : 48000;
         double durSec = active != null && active.Length > 0 && sr > 0
             ? active.Length / (double)sr
@@ -1136,7 +1137,35 @@ public partial class MainActivity {
             StudioCompressionTier.LosslessCompressed => sr * channels * bytesPerSample * 0.65,
             _ => sr * channels * bytesPerSample
         };
-        return Math.Max(4L * 1024L * 1024L, (long)Math.Ceiling(durSec * bytesPerSec * 1.15));
+
+        double baseOutputBytes = durSec * bytesPerSec;
+        double pcmTrackBytes = durSec * sr * channels * bytesPerSample;
+        double intermediateBytes = 0.0;
+
+        // Multi-pass transcode / FFmpeg staging / MediaStore pending copy headroom
+        if (opts.CompressionTier != StudioCompressionTier.MasterPcm ||
+            opts.BaseFormat == StudioBaseOutputFormat.EclipsaIamf ||
+            opts.BaseFormat == StudioBaseOutputFormat.DolbyAtmosAdm) {
+            intermediateBytes += Math.Max(baseOutputBytes, pcmTrackBytes * 0.5);
+        }
+
+        // Neural stem separation + Slot 7B CNTC cache + stereo stem working buffers
+        if (opts.EnableAiSpatialUpmix || opts.EnableKaraokeInstrumental || opts.DynamicChoreoMode != SpatialChoreoMode.Off) {
+            intermediateBytes += durSec * sr * 4.0 * 4.0;
+        }
+
+        // Lossless Twin (EM-MWF) temporary hybrid spatial master intermediate WAV
+        if (opts.EnableLosslessTwinRestoration) {
+            intermediateBytes += durSec * sr * 12.0 * bytesPerSample;
+        }
+
+        // Recorded live vocal performance mix intermediate
+        if (opts.IncludeRecordedPerformance) {
+            intermediateBytes += durSec * sr * 2.0 * bytesPerSample;
+        }
+
+        double totalEstimated = baseOutputBytes * 1.15 + intermediateBytes;
+        return Math.Max(4L * 1024L * 1024L, (long)Math.Ceiling(totalEstimated));
     }
 
     void StartStudioComposableExport() {

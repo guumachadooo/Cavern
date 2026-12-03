@@ -33,14 +33,23 @@ public sealed class ExportMediaProcessingService : Service {
     static readonly SemaphoreSlim ExportQueueGate = new(1, 1);
     static readonly object StateLock = new();
     static CancellationTokenSource activeExportCts;
-    static volatile ExportMediaProcessingService activeServiceInstance;
-    static volatile bool isExportActive;
+    static ExportMediaProcessingService activeServiceInstance;
+    static bool isExportActive;
+    static bool serviceStartRequested;
+    static bool pendingStop;
+    static int lastStartId;
     static string activeTitle = "Exporting Spatial Audio";
     static double activeProgress;
     static long lastNotifTicks;
 
     /// <summary>True while an offline spatial export job or batch is actively running.</summary>
-    public static bool IsExportActive => isExportActive;
+    public static bool IsExportActive {
+        get {
+            lock (StateLock) {
+                return isExportActive;
+            }
+        }
+    }
 
     /// <summary>Raised on export progress changes (<c>(progress 0..1, statusLabel)</c>).</summary>
     public static event Action<double, string> ExportProgress;
@@ -83,7 +92,11 @@ public sealed class ExportMediaProcessingService : Service {
                     p => UpdateProgress(appCtx, p, displayTitle, forceNotif: false, onProgress),
                     effectiveToken);
 
-                UpdateProgress(appCtx, result.Succeeded ? 1.0 : activeProgress, displayTitle, forceNotif: true, onProgress);
+                double currentProg;
+                lock (StateLock) {
+                    currentProg = activeProgress;
+                }
+                UpdateProgress(appCtx, result.Succeeded ? 1.0 : currentProg, displayTitle, forceNotif: true, onProgress);
                 return result;
             } catch (System.OperationCanceledException) {
                 return new StudioBatchExportResult {
@@ -116,6 +129,43 @@ public sealed class ExportMediaProcessingService : Service {
             return Task.FromResult(new List<StudioBatchExportResult>());
         }
         Context appCtx = context?.ApplicationContext ?? context ?? Application.Context;
+
+        Dictionary<string, long> bytesByDir = new(StringComparer.Ordinal);
+        for (int i = 0; i < jobs.Count; i++) {
+            StudioBatchExportJob job = jobs[i];
+            if (job == null) {
+                continue;
+            }
+            string dir = !string.IsNullOrWhiteSpace(job.OutputPath)
+                ? IOPath.GetDirectoryName(job.OutputPath)
+                : appCtx?.FilesDir?.AbsolutePath;
+            if (string.IsNullOrWhiteSpace(dir)) {
+                dir = appCtx?.FilesDir?.AbsolutePath;
+            }
+            if (!string.IsNullOrWhiteSpace(dir)) {
+                long est = EstimateJobBytes(track, job);
+                bytesByDir[dir] = bytesByDir.TryGetValue(dir, out long prev) ? prev + est : est;
+            }
+        }
+        foreach (KeyValuePair<string, long> kv in bytesByDir) {
+            if (!CheckFreeSpacePreflight(kv.Key, kv.Value, out string spaceErr)) {
+                AppLogger.Warn($"EnqueueBatchExportAsync storage preflight blocked: {spaceErr}");
+                List<StudioBatchExportResult> failed = new(jobs.Count);
+                for (int i = 0; i < jobs.Count; i++) {
+                    StudioBatchExportJob job = jobs[i];
+                    failed.Add(new StudioBatchExportResult {
+                        Preset = job?.Preset ?? StudioExportPreset.EclipsaAudioIamf,
+                        OutputPath = job?.OutputPath ?? string.Empty,
+                        CompressionTier = job?.CompressionTier ?? StudioCompressionTier.MasterPcm,
+                        Succeeded = false,
+                        IsCancelled = false,
+                        ErrorMessage = spaceErr
+                    });
+                }
+                return Task.FromResult(failed);
+            }
+        }
+
         string displayTitle = !string.IsNullOrWhiteSpace(title)
             ? title
             : $"Batch Export ({jobs.Count} formats)";
@@ -256,6 +306,40 @@ public sealed class ExportMediaProcessingService : Service {
         return string.IsNullOrEmpty(tempFilePath) || File.Exists(tempFilePath);
     });
 
+    static long EstimateJobBytes(CavernizeTrack track, StudioBatchExportJob job) {
+        int sr = track != null && track.SampleRate > 0 ? track.SampleRate : 48000;
+        double durSec = track != null && track.Length > 0 && sr > 0
+            ? track.Length / (double)sr
+            : 180.0;
+        int channels = job?.ComposableOptions != null
+            ? job.ComposableOptions.BaseFormat switch {
+                StudioBaseOutputFormat.Headphone3D => 2,
+                StudioBaseOutputFormat.Cinema714 => 12,
+                StudioBaseOutputFormat.DolbyAtmosAdm => Math.Max(12, track?.Renderer?.Objects?.Count ?? 12),
+                StudioBaseOutputFormat.EclipsaIamf => 16,
+                StudioBaseOutputFormat.Ambisonics360 => 16,
+                _ => 2
+            }
+            : job?.Preset switch {
+                StudioExportPreset.EclipsaAudioIamf => 16,
+                StudioExportPreset.AmbisonicsHoa3rdOrder => 16,
+                StudioExportPreset.AdmBwfItuBs2076 => Math.Max(12, track?.Renderer?.Objects?.Count ?? 12),
+                StudioExportPreset.HybridNeuralDirAc714 => 12,
+                StudioExportPreset.SpatialKaraokeInstrumental => 12,
+                StudioExportPreset.LiveKaraokePerformanceMixdown => 12,
+                StudioExportPreset.FlacAtmosHybridSpatialMaster => 12,
+                _ => 2
+            };
+        int bytesPerSample = job != null && (int)job.BitDepth >= 24 ? 3 : 2;
+        StudioCompressionTier tier = job?.ComposableOptions?.CompressionTier ?? job?.CompressionTier ?? StudioCompressionTier.MasterPcm;
+        double bytesPerSec = tier switch {
+            StudioCompressionTier.PortableLossy => 96000.0,
+            StudioCompressionTier.LosslessCompressed => sr * channels * bytesPerSample * 0.65,
+            _ => sr * channels * bytesPerSample
+        };
+        return Math.Max(4L * 1024L * 1024L, (long)Math.Ceiling(durSec * bytesPerSec * 1.15));
+    }
+
     static CancellationToken BeginExportSession(Context appCtx, string title) {
         CancellationTokenSource cts;
         lock (StateLock) {
@@ -265,6 +349,8 @@ public sealed class ExportMediaProcessingService : Service {
             activeTitle = title;
             activeProgress = 0.0;
             isExportActive = true;
+            pendingStop = false;
+            serviceStartRequested = true;
             lastNotifTicks = 0;
         }
         TryStartForegroundServiceSafe(appCtx);
@@ -272,17 +358,22 @@ public sealed class ExportMediaProcessingService : Service {
     }
 
     static void EndExportSession(Context appCtx) {
+        ExportMediaProcessingService svcToStop;
+        int stopStartId;
         lock (StateLock) {
             isExportActive = false;
             activeProgress = 0.0;
+            pendingStop = serviceStartRequested || activeServiceInstance != null;
             try {
                 activeExportCts?.Dispose();
             } catch {
                 // Ignore
             }
             activeExportCts = null;
+            svcToStop = activeServiceInstance;
+            stopStartId = lastStartId;
         }
-        StopServiceGracefully(appCtx);
+        StopServiceGracefully(svcToStop, stopStartId);
     }
 
     static void PrepareJobEnvironment(Context appCtx, StudioBatchExportJob job) {
@@ -310,15 +401,23 @@ public sealed class ExportMediaProcessingService : Service {
         bool forceNotif,
         Action<double> localCallback) {
         double clamped = Math.Clamp(progress, 0.0, 1.0);
-        activeProgress = clamped;
-        activeTitle = label ?? activeTitle;
+        string titleSnapshot;
+        ExportMediaProcessingService svc;
+        bool active;
+        lock (StateLock) {
+            activeProgress = clamped;
+            activeTitle = label ?? activeTitle;
+            titleSnapshot = activeTitle;
+            svc = activeServiceInstance;
+            active = isExportActive;
+        }
         try {
             localCallback?.Invoke(clamped);
         } catch {
             // Protect worker from caller callback exceptions
         }
         try {
-            ExportProgress?.Invoke(clamped, activeTitle);
+            ExportProgress?.Invoke(clamped, titleSnapshot);
         } catch {
             // Protect worker from subscriber exceptions
         }
@@ -329,10 +428,9 @@ public sealed class ExportMediaProcessingService : Service {
         }
         Interlocked.Exchange(ref lastNotifTicks, now);
 
-        ExportMediaProcessingService svc = activeServiceInstance;
-        if (svc != null && isExportActive) {
+        if (svc != null && active) {
             try {
-                svc.PostProgressNotification(appCtx, activeTitle, clamped);
+                svc.PostProgressNotification(appCtx, titleSnapshot, clamped);
             } catch {
                 // Ignore notification update errors
             }
@@ -341,50 +439,70 @@ public sealed class ExportMediaProcessingService : Service {
 
     static void TryStartForegroundServiceSafe(Context appCtx) {
         if (appCtx == null) {
+            lock (StateLock) {
+                if (activeServiceInstance == null) {
+                    serviceStartRequested = false;
+                }
+            }
             return;
         }
         Intent intent = new(appCtx, typeof(ExportMediaProcessingService));
         intent.SetAction(ActionStartOrUpdate);
         try {
+            bool started;
             if (OperatingSystem.IsAndroidVersionAtLeast(31)) {
-                StartForegroundServiceApi31Safe(appCtx, intent);
+                started = StartForegroundServiceApi31Safe(appCtx, intent);
             } else if (OperatingSystem.IsAndroidVersionAtLeast(26)) {
                 appCtx.StartForegroundService(intent);
+                started = true;
             } else {
                 appCtx.StartService(intent);
+                started = true;
+            }
+            if (!started) {
+                lock (StateLock) {
+                    if (activeServiceInstance == null) {
+                        serviceStartRequested = false;
+                    }
+                }
             }
         } catch (Exception ex) {
+            lock (StateLock) {
+                if (activeServiceInstance == null) {
+                    serviceStartRequested = false;
+                }
+            }
             AppLogger.Warn($"ExportMediaProcessingService.Start failed (continuing background task): {ex.Message}");
         }
     }
 
     [SupportedOSPlatform("android31.0")]
-    static void StartForegroundServiceApi31Safe(Context appCtx, Intent intent) {
+    static bool StartForegroundServiceApi31Safe(Context appCtx, Intent intent) {
         try {
             appCtx.StartForegroundService(intent);
+            return true;
         } catch (ForegroundServiceStartNotAllowedException ex) {
             AppLogger.Warn($"ExportMediaProcessingService FGS start restricted by OS (continuing in-process): {ex.Message}");
+            return false;
         }
     }
 
-    static void StopServiceGracefully(Context appCtx) {
-        ExportMediaProcessingService svc = activeServiceInstance;
-        if (svc != null) {
-            try {
-                svc.StopForegroundCompat(removeNotification: true);
-                svc.StopSelf();
-                return;
-            } catch {
-                // Fall through to Context.StopService
-            }
+    static void StopServiceGracefully(ExportMediaProcessingService svc, int expectedStartId) {
+        if (svc == null) {
+            return;
         }
-        if (appCtx != null) {
-            try {
-                appCtx.StopService(new Intent(appCtx, typeof(ExportMediaProcessingService)));
-            } catch {
-                // Ignore
+        new Handler(Looper.MainLooper).Post(() => {
+            int startIdToStop;
+            lock (StateLock) {
+                if (isExportActive || !pendingStop || !ReferenceEquals(activeServiceInstance, svc)) {
+                    return;
+                }
+                pendingStop = false;
+                startIdToStop = lastStartId != 0 ? lastStartId : expectedStartId;
             }
-        }
+            svc.StopForegroundCompat(removeNotification: true);
+            svc.StopSelfCompat(startIdToStop);
+        });
     }
 
     /// <inheritdoc/>
@@ -392,40 +510,70 @@ public sealed class ExportMediaProcessingService : Service {
 
     /// <inheritdoc/>
     public override StartCommandResult OnStartCommand(Intent intent, StartCommandFlags flags, int startId) {
-        activeServiceInstance = this;
-        if (string.Equals(intent?.Action, ActionCancel, StringComparison.Ordinal)) {
-            CancelActiveExport();
-            StopForegroundCompat(removeNotification: true);
-            StopSelf(startId);
-            return StartCommandResult.NotSticky;
+        bool isCancel = string.Equals(intent?.Action, ActionCancel, StringComparison.Ordinal);
+        bool shouldStop;
+        string title;
+        double progress;
+        lock (StateLock) {
+            activeServiceInstance = this;
+            lastStartId = startId;
+            serviceStartRequested = false;
+            if (isCancel) {
+                isExportActive = false;
+                pendingStop = true;
+                try {
+                    activeExportCts?.Cancel();
+                } catch {
+                    // Ignore if already disposed
+                }
+            }
+            shouldStop = isCancel || intent == null || pendingStop || !isExportActive;
+            title = activeTitle;
+            progress = activeProgress;
         }
 
         EnsureNotificationChannel();
-        Notification notif = BuildProgressNotification(activeTitle, activeProgress);
-        if (!TryEnterForeground(ExportNotificationId, notif)) {
-            StopSelf(startId);
+        Notification notif = BuildProgressNotification(title, progress);
+        bool enteredForeground = TryEnterForeground(ExportNotificationId, notif);
+
+        if (!enteredForeground || shouldStop) {
+            if (enteredForeground) {
+                StopForegroundCompat(removeNotification: true);
+            }
+            lock (StateLock) {
+                if (!isExportActive) {
+                    pendingStop = false;
+                }
+            }
+            StopSelfCompat(startId);
             return StartCommandResult.NotSticky;
         }
 
-        if (!isExportActive) {
-            StopForegroundCompat(removeNotification: true);
-            StopSelf(startId);
-        }
         return StartCommandResult.NotSticky;
     }
 
     /// <inheritdoc/>
     public override void OnTaskRemoved(Intent rootIntent) {
-        if (isExportActive) {
+        bool active;
+        string title;
+        double progress;
+        int startId;
+        lock (StateLock) {
+            active = isExportActive;
+            title = activeTitle;
+            progress = activeProgress;
+            startId = lastStartId;
+        }
+        if (active) {
             AppLogger.Info("ExportMediaProcessingService.OnTaskRemoved — draining active spatial export safely.");
             try {
-                PostProgressNotification(this, activeTitle, activeProgress);
+                PostProgressNotification(this, title, progress);
             } catch {
                 // Ignore
             }
         } else {
             StopForegroundCompat(removeNotification: true);
-            StopSelf();
+            StopSelfCompat(startId);
         }
         base.OnTaskRemoved(rootIntent);
     }
@@ -453,19 +601,30 @@ public sealed class ExportMediaProcessingService : Service {
 
     void HandleServiceTimeout(int startId, Android.Content.PM.ForegroundService fgsType) {
         AppLogger.Warn($"ExportMediaProcessingService.OnTimeout(startId={startId}, fgsType={fgsType}) — checkpointing & stopping export cleanly.");
+        lock (StateLock) {
+            isExportActive = false;
+            pendingStop = false;
+        }
         CancelActiveExport();
         StopForegroundCompat(removeNotification: true);
-        try {
-            StopSelf(startId);
-        } catch {
-            StopSelf();
-        }
+        StopSelfCompat(startId);
     }
 
     /// <inheritdoc/>
     public override void OnDestroy() {
-        if (ReferenceEquals(activeServiceInstance, this)) {
-            activeServiceInstance = null;
+        lock (StateLock) {
+            if (ReferenceEquals(activeServiceInstance, this)) {
+                activeServiceInstance = null;
+                lastStartId = 0;
+            }
+            serviceStartRequested = false;
+            pendingStop = false;
+            isExportActive = false;
+            try {
+                activeExportCts?.Cancel();
+            } catch {
+                // Ignore if already disposed
+            }
         }
         base.OnDestroy();
     }
@@ -504,12 +663,22 @@ public sealed class ExportMediaProcessingService : Service {
     }
 
     void PostProgressNotification(Context ctx, string title, double progress) {
+        lock (StateLock) {
+            if (!isExportActive) {
+                return;
+            }
+        }
         NotificationManager nm = (NotificationManager)(ctx?.GetSystemService(NotificationService) ?? GetSystemService(NotificationService));
         if (nm == null) {
             return;
         }
         Notification notif = BuildProgressNotification(title, progress);
-        nm.Notify(ExportNotificationId, notif);
+        lock (StateLock) {
+            if (!isExportActive) {
+                return;
+            }
+            nm.Notify(ExportNotificationId, notif);
+        }
     }
 
     Notification BuildProgressNotification(string title, double progress) {
@@ -561,6 +730,22 @@ public sealed class ExportMediaProcessingService : Service {
             }
         } catch {
             // Ignore
+        }
+    }
+
+    void StopSelfCompat(int startId) {
+        try {
+            if (startId > 0) {
+                StopSelfResult(startId);
+            } else {
+                StopSelf();
+            }
+        } catch {
+            try {
+                StopSelf();
+            } catch {
+                // Ignore
+            }
         }
     }
 }
