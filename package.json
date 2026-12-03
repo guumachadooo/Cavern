@@ -7,8 +7,8 @@
   "scripts": {
     "dev": "node .agents/preview/server.mjs",
     "start": "node .agents/preview/server.mjs",
-    "build": "node --check .agents/preview/server.mjs && node --check .agents/preview/dashboard.mjs",
-    "lint": "node --check .agents/preview/server.mjs && node --check .agents/preview/dashboard.mjs && node --test .agents/preview/dashboard.test.mjs",
+    "build": "node --check .agents/preview/server.mjs && node --check .agents/preview/dashboard.mjs && python3 -B .agents/plugins/dynamic-fractal-planner/scripts/plan_tool.py postflight --auto-gate build",
+    "lint": "node --check .agents/preview/server.mjs && node --check .agents/preview/dashboard.mjs && node --test .agents/preview/dashboard.test.mjs && python3 -B .agents/plugins/dynamic-fractal-planner/scripts/plan_tool.py postflight --auto-gate lint",
     "test": "node --test .agents/preview/dashboard.test.mjs"
   },
   "dependencies": {},

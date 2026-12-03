@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -106,5 +107,15 @@ test('loadWorkspaceSnapshot and renderDashboardHtml work on live repository', ()
   assert.ok(html.includes('Cavernize Android — Workspace Preview'));
   assert.ok(html.includes('Dev Server Ready'));
   assert.ok(html.includes('data-testid="guard-gate-banner"'));
+  assert.ok(html.includes('data-testid="guard-shims-chip"'));
+  assert.ok(html.includes('data-testid="guard-postflight-chip"'));
   assert.ok(html.includes('/api/guard-status'));
+});
+
+test('package.json wires automatic postflight into build and lint scripts with zero deps', () => {
+  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf8'));
+  assert.deepEqual(pkg.dependencies, {});
+  assert.deepEqual(pkg.devDependencies, {});
+  assert.ok(String(pkg.scripts.build || '').includes('postflight --auto-gate build'));
+  assert.ok(String(pkg.scripts.lint || '').includes('postflight --auto-gate lint'));
 });

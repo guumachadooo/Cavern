@@ -353,10 +353,9 @@
         ".agents/scripts/headroom_gate.py",
         ".agents/scripts/scarlett_loopback_delta.py",
         ".agents/scripts/file_budget_guard.py",
-        ".agents/scripts/error_learner.py",
         ".agents/scripts/fetch_live_diagnostics.py"
       ],
-      "purpose": "Core static verification, W56.4 zero-static co-evolution parity (`co_evolve.py`), 7-layer CI-parity Roslyn check, W46/W47 audio truth suites, file budget & CI error learning (`error_learner.py` deprecated WARN -> `plan_tool.py learn`).",
+      "purpose": "Core static verification, W56.4 zero-static co-evolution parity (`co_evolve.py`), 7-layer CI-parity Roslyn check, W46/W47 audio truth suites, file budget & live CI diagnostics (`plan_tool.py learn` replaces deprecated `error_learner.py`).",
       "per_host": {
         "ai-studio-cloud": {
           "mode": "active",

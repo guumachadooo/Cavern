@@ -1172,7 +1172,9 @@ def start_local_fs_server(
     local_mesh_signals: list[dict[str, Any]] = []
 
     def _resolve_bridge_dir() -> Path:
-        if str(repo_path).startswith("/tmp/"):
+        tmp_dir = str(Path(tempfile.gettempdir()).resolve())
+        repo_str = str(repo_path)
+        if repo_str.startswith("/tmp/") or repo_str.startswith(tmp_dir + os.sep) or repo_str == tmp_dir:
             d = repo_path / "ai_studio_bridge"
             d.mkdir(parents=True, exist_ok=True)
             return d

@@ -37,7 +37,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping
 
 SCRIPT_DIR = Path(__file__).resolve().parent
-REPO_ROOT = SCRIPT_DIR.parent.parent
+REPO_ROOT = SCRIPT_DIR.parents[1] if SCRIPT_DIR.parent.name == ".agents" else SCRIPT_DIR.parent
 DFP_SCRIPTS_DIR = REPO_ROOT / ".agents" / "plugins" / "dynamic-fractal-planner" / "scripts"
 
 for _p in (SCRIPT_DIR, DFP_SCRIPTS_DIR):
@@ -98,12 +98,14 @@ def resolve_workspace_base_sha256(workspace: Path) -> tuple[str, dict[str, str]]
     try:
         import aistudio_guard_core as agc  # noqa: E402
 
-        gh_cache = agc.load_github_head_blobs_cache(ws)
-        if isinstance(gh_cache, dict) and isinstance(gh_cache.get("blobs"), dict) and gh_cache["blobs"]:
-            head_sha = str(gh_cache.get("head_sha") or "").strip().lower()
-            if len(head_sha) >= 7:
-                padded = hashlib.sha256(f"gh-head:{head_sha}".encode("utf-8")).hexdigest()
-                return padded, base_hashes
+        gh_cache_path = agc.resolve_gh_head_cache_path(ws)
+        if gh_cache_path.is_file():
+            raw_cache = json.loads(gh_cache_path.read_text(encoding="utf-8"))
+            if isinstance(raw_cache, dict) and isinstance(raw_cache.get("blobs"), dict) and raw_cache["blobs"]:
+                head_sha = str(raw_cache.get("head_sha") or "").strip().lower()
+                if len(head_sha) >= 7:
+                    padded = hashlib.sha256(f"gh-head:{head_sha}".encode("utf-8")).hexdigest()
+                    return padded, base_hashes
     except Exception:
         pass
 
@@ -129,13 +131,14 @@ def compute_unpushed_delta_bundle(
     try:
         import aistudio_guard_core as agc  # noqa: E402
 
-        gh_cache = agc.load_github_head_blobs_cache(ws)
-        if isinstance(gh_cache, dict) and isinstance(gh_cache.get("blobs"), dict) and gh_cache["blobs"]:
-            diff = agc.compute_gitless_workspace_diff(ws, gh_cache["blobs"])
-            gh_changed.update(diff.get("changed") or [])
-            for d_rel in diff.get("deleted") or []:
-                if d_rel not in deleted_paths:
-                    deleted_paths.append(d_rel)
+        gh_blobs = agc.load_github_head_blobs_cache(ws, fetch_live_if_missing=False)
+        if isinstance(gh_blobs, dict) and gh_blobs:
+            diff = agc.compute_github_head_diff(ws, gh_blobs=gh_blobs)
+            if isinstance(diff, dict):
+                gh_changed.update(diff.get("changed_files") or [])
+                for d_rel in diff.get("deleted") or []:
+                    if d_rel not in deleted_paths:
+                        deleted_paths.append(d_rel)
     except Exception:
         pass
 
@@ -180,20 +183,20 @@ def _update_guard_mesh_signals(
             state["mesh_active"] = mesh_active
         if mesh_signal is not ...:
             state["mesh_signal"] = mesh_signal
-        agc.save_aistudio_state(state, ws)
+        agc.save_aistudio_state(ws, state)
 
-        guard_st = agc.read_guard_status()
+        guard_st = agc.read_guard_status(ws)
         if subagent_job_pending is not ...:
             guard_st["subagent_job_pending"] = subagent_job_pending
         if subagent_done is not ...:
             guard_st["subagent_done"] = subagent_done
         if mesh_active is not ...:
-            guard_st["mesh_active"] = bool(mesh_active)
+            guard_st["mesh_active"] = mesh_active
         if mesh_signal is not ...:
             guard_st["mesh_signal"] = mesh_signal or ""
-        guard_path = agc.resolve_guard_status_path()
+        guard_path = agc.resolve_guard_status_path(ws)
         guard_path.write_text(json.dumps(guard_st, indent=2, ensure_ascii=False), encoding="utf-8")
-        agc.push_hook_state_to_do(state, ws)
+        agc.push_hook_state_to_do(ws, state)
     except Exception:
         pass
 
@@ -258,7 +261,7 @@ def _backup_files_before_overlay(workspace: Path, delta_bundle: dict[str, Any], 
             try:
                 import aistudio_guard_core as agc  # noqa: E402
 
-                agc.save_undo_snapshot(ws, rel, raw)
+                agc.snapshot_undo_before_overwrite(ws, rel, raw)
             except Exception:
                 pass
             backup_records[rel] = {
@@ -690,25 +693,31 @@ def init_mesh_plan(
 
         bp_file = Path(blueprint_path).resolve()
         text = bp_file.read_text(encoding="utf-8", errors="replace")
-        _, parsed_slices = wsched.parse_blueprint_waves(text)
-        for s in parsed_slices:
-            desc = str(s.get("description") or "")
+        parsed = wsched.parse_blueprint_waves(text)
+        waves_list = parsed.get("waves") if isinstance(parsed, dict) else []
+        meta_map = wsched._resolve_wave_meta(parsed) if isinstance(parsed, dict) else {}
+        for w in waves_list:
+            sid = str(w.get("id") or "").strip()
+            if not sid or w.get("is_done"):
+                continue
+            desc = str(w.get("scope") or w.get("description") or "")
             if "(SHIPPED)" in desc.upper():
                 continue
-            if wave_id and not str(s.get("id") or "").startswith(wave_id):
+            if wave_id and not sid.startswith(wave_id):
                 continue
+            meta = meta_map.get(sid) or {}
             raw_slices.append(
                 {
-                    "sliceId": s["id"],
+                    "sliceId": sid,
                     "role": "worker",
-                    "tier": s.get("tier") or "L2",
-                    "deps": list(s.get("deps") or []),
-                    "writes": list(s.get("writes") or []),
-                    "reads": list(s.get("reads") or []),
-                    "locks": list(s.get("locks") or []),
+                    "tier": meta.get("tier") or w.get("tier") or "L2",
+                    "deps": list(meta.get("deps") or w.get("deps") or []),
+                    "writes": list(meta.get("writes") or w.get("writes") or []),
+                    "reads": list(meta.get("reads") or w.get("reads") or []),
+                    "locks": list(meta.get("locks") or w.get("locks") or []),
                     "description": desc,
-                    "gate": s.get("gate") or "",
-                    "verifyCmd": s.get("verify_cmd") or "",
+                    "gate": str(w.get("io") or w.get("gate") or ""),
+                    "verifyCmd": str(w.get("probe") or w.get("verify_cmd") or ""),
                 }
             )
 

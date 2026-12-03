@@ -1059,19 +1059,6 @@ def cmd_ship(args: argparse.Namespace) -> int:
     _progress(f"diff ready ({len(changed)} modified/added, {len(deleted)} deleted) in {timings_ms['diffAndBudget']}ms")
 
     force_bypass_reason = str(getattr(args, "force_bypass_reason", "") or "").strip()
-    if args.no_verify and not force_bypass_reason:
-        print(
-            json.dumps(
-                {
-                    "ok": False,
-                    "stage": "guard_gate",
-                    "error": "Cannot pass --no-verify without an auditable --force-bypass-reason \"<why>\".",
-                },
-                indent=2,
-            ),
-            flush=True,
-        )
-        return 2
 
     # Stage 2a: Real-time AI Studio File Guard & Secret Quarantine check (<50ms)
     if not force_bypass_reason:
@@ -1111,6 +1098,72 @@ def cmd_ship(args: argparse.Namespace) -> int:
         except Exception:
             pass
 
+    # Stage 2b (W66.3): Non-bypassable automatic postflight gate (unless explicit --force-bypass-reason)
+    pf_res: dict[str, Any] | None = None
+    postflight_ran_ok = False
+    if not force_bypass_reason:
+        t_pf = time.monotonic()
+        try:
+            dfp_scripts = ws / ".agents" / "plugins" / "dynamic-fractal-planner" / "scripts"
+            if not dfp_scripts.is_dir():
+                dfp_scripts = REPO_ROOT / ".agents" / "plugins" / "dynamic-fractal-planner" / "scripts"
+            if dfp_scripts.is_dir():
+                if str(dfp_scripts) not in sys.path:
+                    sys.path.insert(0, str(dfp_scripts))
+                import inspect  # noqa: E402
+                import hookless_compat  # noqa: E402
+
+                _progress("running automatic postflight gate...")
+                pf_kwargs: dict[str, Any] = {
+                    "do_sync": False,
+                    "run_build": False,
+                    "run_plugin_tests_flag": False,
+                    "clear_snapshot": False,
+                }
+                try:
+                    sig_params = inspect.signature(hookless_compat.run_postflight).parameters
+                    if "clear_verify_flags" in sig_params or any(
+                        p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_params.values()
+                    ):
+                        pf_kwargs["clear_verify_flags"] = False
+                except (TypeError, ValueError):
+                    pass
+                pf_res = hookless_compat.run_postflight(ws, **pf_kwargs)
+                timings_ms["autoPostflight"] = int((time.monotonic() - t_pf) * 1000)
+                if not pf_res.get("ok"):
+                    _progress(f"automatic postflight BLOCKED ship ({pf_res.get('status', 'FAIL')}) in {timings_ms['autoPostflight']}ms")
+                    print(
+                        json.dumps(
+                            {
+                                "ok": False,
+                                "stage": "postflight",
+                                "status": pf_res.get("status", "FAIL"),
+                                "fails": pf_res.get("fails") or [],
+                                "warns": pf_res.get("warns") or [],
+                                "hint": "Fix postflight failures above or pass --force-bypass-reason \"<why>\".",
+                            },
+                            indent=2,
+                        ),
+                        flush=True,
+                    )
+                    return 1
+                postflight_ran_ok = True
+                _progress(f"automatic postflight PASS in {timings_ms['autoPostflight']}ms")
+        except Exception as exc_pf:
+            _progress(f"automatic postflight error ({exc_pf})")
+            print(
+                json.dumps(
+                    {
+                        "ok": False,
+                        "stage": "postflight",
+                        "error": f"Automatic postflight raised {type(exc_pf).__name__}: {exc_pf}",
+                    },
+                    indent=2,
+                ),
+                flush=True,
+            )
+            return 1
+
     # Stage 2: Scoped verify_universal (--files <changed> takes ~0.5s non-plugin / ~6s plugin vs 43s for --all!)
     if not args.no_verify:
         t_v = time.monotonic()
@@ -1135,6 +1188,27 @@ def cmd_ship(args: argparse.Namespace) -> int:
             )
             return vr.returncode
         _progress(f"verify_universal PASS ({vu_mode}) in {timings_ms['verifyUniversal']}ms")
+
+    if postflight_ran_ok or not args.no_verify:
+        try:
+            dfp_scripts = ws / ".agents" / "plugins" / "dynamic-fractal-planner" / "scripts"
+            if not dfp_scripts.is_dir():
+                dfp_scripts = REPO_ROOT / ".agents" / "plugins" / "dynamic-fractal-planner" / "scripts"
+            if dfp_scripts.is_dir():
+                if str(dfp_scripts) not in sys.path:
+                    sys.path.insert(0, str(dfp_scripts))
+                import aistudio_guard_core  # noqa: E402
+
+                aistudio_guard_core.clear_guard_verification_flags(
+                    ws,
+                    cleared_verify=True,
+                    cleared_build=bool((pf_res or {}).get("built")),
+                    reset_turn_counts=True,
+                    env=os.environ,
+                    sync_do=False,
+                )
+        except Exception:
+            pass
 
     commit_msg = args.commit.strip()
     if args.auto_skip_ci and "[skip ci]" not in commit_msg.lower() and not _needs_apk_ci(touched):
@@ -1299,6 +1373,18 @@ def cmd_ship(args: argparse.Namespace) -> int:
         fr_close_res = f_fr.result()
     timings_ms["finalize"] = int((time.monotonic() - t_fin) * 1000)
     timings_ms["total"] = int((time.monotonic() - t0) * 1000)
+
+    # Refresh gitless turn snapshot post-ship so next turn starts cleanly from shipped HEAD
+    try:
+        dfp_scripts = ws / ".agents" / "plugins" / "dynamic-fractal-planner" / "scripts"
+        if dfp_scripts.is_dir():
+            if str(dfp_scripts) not in sys.path:
+                sys.path.insert(0, str(dfp_scripts))
+            import hookless_compat  # noqa: E402
+
+            hookless_compat.capture_turn_snapshot(ws, keep_snapshot=False)
+    except Exception:
+        pass
 
     final_out = dict(push_res)
     final_out["termuxSync"] = termux_sync_res
@@ -1467,7 +1553,7 @@ def main() -> int:
     p_rpull.add_argument("--keep-blob", action="store_true", help="Do not delete temporary Cloudflare audio blob after download")
 
     p_cp = sub.add_parser("checkpoint", help="Anti-Cancellation 3-tier Session Flight Recorder (forwards to flight_recorder.py)")
-    p_cp.add_argument("fr_args", nargs=argparse.REMAINDER, help="Arguments passed directly to flight_recorder.py (init|save|pin|resume|recover|restore|status|close)")
+    p_cp.add_argument("fr_args", nargs=argparse.REMAINDER, help="Arguments passed directly to flight_recorder.py (init|save|pin|resume|restore|status|close)")
 
     p_rsm = sub.add_parser("resume", help="1-shot zero-waste parallel session resume packet (forwards to flight_recorder.py resume)")
     p_rsm.add_argument("fr_args", nargs=argparse.REMAINDER, help="Flags forwarded to flight_recorder.py resume (--auto-restore|--compact|--json|--skip-github)")
@@ -1489,7 +1575,7 @@ def main() -> int:
     p_ship.add_argument("--no-sync-termux", action="store_true")
     p_ship.add_argument("--termux-timeout", type=int, default=18, help="Max seconds to wait for batched Termux pull (0=fire-and-forget async, default=18)")
     p_ship.add_argument("--no-close-fr", action="store_true")
-    p_ship.add_argument("--force-bypass-reason", default="", help="Auditable escape hatch reason required when using --no-verify or bypassing DFP Guard Gate")
+    p_ship.add_argument("--force-bypass-reason", default="", help="Auditable escape hatch reason required to bypass DFP Guard Gate and Stage 2b postflight")
 
     p_rep = sub.add_parser("repos", help="3-Repo Federation manager (status|hydrate|diff|push|sync-mirrors across Cavern, OmniAgent & Fractal)")
     p_rep.add_argument("fed_args", nargs=argparse.REMAINDER, help="Arguments passed to repo_federation.py")

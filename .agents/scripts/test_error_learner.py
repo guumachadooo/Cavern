@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unit tests for `.agents/scripts/error_learner.py` and `.agents/docs/BUILD_LESSONS.md`.
+"""Unit tests for universal `plan_tool.py learn` (`error_learner.py`) and `.agents/docs/BUILD_LESSONS.md`.
 
 Zero third-party dependencies (`unittest` stdlib only).
 """
@@ -15,8 +15,9 @@ from pathlib import Path
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPTS_DIR.parents[1]
-if str(SCRIPTS_DIR) not in sys.path:
-    sys.path.insert(0, str(SCRIPTS_DIR))
+PLUGIN_SCRIPTS_DIR = REPO_ROOT / ".agents" / "plugins" / "dynamic-fractal-planner" / "scripts"
+if str(PLUGIN_SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(PLUGIN_SCRIPTS_DIR))
 
 import error_learner as el  # noqa: E402
 

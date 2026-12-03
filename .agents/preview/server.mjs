@@ -23,6 +23,17 @@ const LIVE_SYNC_SCRIPT_PATH = path.join(ROOT_DIR, '.agents', 'agent', 'live_sync
 const FEDERATION_STATUS_PATH = '/tmp/cavern-federation/federation_status.json';
 const FEDERATION_SCRIPT_PATH = path.join(ROOT_DIR, '.agents', 'agent', 'repo_federation.py');
 const OMNI_AGENT_SCRIPT_PATH = path.join(ROOT_DIR, '.agents', 'scripts', 'omni_agent.py');
+const SHIMS_SCRIPT_PATH = path.join(
+  ROOT_DIR,
+  '.agents',
+  'plugins',
+  'dynamic-fractal-planner',
+  'scripts',
+  'aistudio_shell_shims.py'
+);
+const SHIM_BIN_DIR = '/usr/local/bin';
+const SHIM_MARKER = '# DFP_AISTUDIO_SHIM_V1';
+const SHIM_COMMANDS = ['cat', 'sleep', 'ps', 'python3', 'git', 'gh'];
 const GUARD_STATUS_PATH = '/tmp/.dfp_guard_status.json';
 const WHITELISTED_RUNTIME_KEYS = [
   'GITHUB_TOKEN',
@@ -198,16 +209,43 @@ function readFederationStatus() {
   return { ok: true, status: 'warming', mountRoot: '/tmp/cavern-federation' };
 }
 
-function readGuardStatus() {
+function installAiStudioShellShims() {
+  if (shuttingDown || process.env.CAVERN_DISABLE_SHELL_SHIMS === '1') return;
+  if (!fs.existsSync(SHIMS_SCRIPT_PATH)) return;
   try {
-    if (fs.existsSync(GUARD_STATUS_PATH)) {
-      const parsed = JSON.parse(fs.readFileSync(GUARD_STATUS_PATH, 'utf8'));
-      if (parsed && typeof parsed === 'object') return parsed;
-    }
+    const child = spawn(
+      'python3',
+      ['-B', SHIMS_SCRIPT_PATH, '--install', '--quiet', '--workspace', ROOT_DIR],
+      {
+        cwd: ROOT_DIR,
+        stdio: 'ignore',
+        env: { ...process.env },
+      }
+    );
+    child.unref();
   } catch {
-    // Ignore transient reads
+    // Best-effort zero-opt-in container shims; never block preview boot
   }
-  return {
+}
+
+function detectInstalledShims() {
+  const installed = [];
+  for (const cmd of SHIM_COMMANDS) {
+    try {
+      const target = path.join(SHIM_BIN_DIR, cmd);
+      if (!fs.existsSync(target)) continue;
+      const head = fs.readFileSync(target, 'utf8').slice(0, 128);
+      if (head.includes(SHIM_MARKER)) installed.push(cmd);
+    } catch {
+      // Ignore unreadable binaries
+    }
+  }
+  return installed;
+}
+
+function readGuardStatus() {
+  const installedShims = detectInstalledShims();
+  const base = {
     ok: true,
     status: 'PASS',
     quarantine_auto_mirror: false,
@@ -216,7 +254,27 @@ function readGuardStatus() {
     warns: [],
     subagent_job_pending: '',
     mesh_signal: '',
+    shimsActive: installedShims.length > 0,
+    installedShims,
+    autoPostflightWired: true,
   };
+  try {
+    if (fs.existsSync(GUARD_STATUS_PATH)) {
+      const parsed = JSON.parse(fs.readFileSync(GUARD_STATUS_PATH, 'utf8'));
+      if (parsed && typeof parsed === 'object') {
+        return {
+          ...base,
+          ...parsed,
+          shimsActive: installedShims.length > 0,
+          installedShims,
+          autoPostflightWired: true,
+        };
+      }
+    }
+  } catch {
+    // Ignore transient reads
+  }
+  return base;
 }
 
 function sendJson(res, status, payload) {
@@ -316,6 +374,7 @@ server.on('error', (err) => {
 server.listen(PORT, HOST, () => {
   console.log(`Cavernize Android workspace preview listening at http://${HOST}:${PORT}`);
   const bootTimer = setTimeout(() => {
+    installAiStudioShellShims();
     startLiveSyncWatcher();
     warmFederatedRepos();
   }, 1500);

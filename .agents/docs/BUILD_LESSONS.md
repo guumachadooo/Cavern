@@ -6,7 +6,7 @@
 
 ---
 
-## 1. Core Timeless Build & Commit Lessons (`BL-001` .. `BL-017`)
+## 1. Core Timeless Build & Commit Lessons (`BL-001` .. `BL-019`)
 
 ### `BL-001` | SDK, TFM, MSBuild & CI Runner Version Drift
 - `Category`: `toolchain-ci`
@@ -161,6 +161,24 @@
 - `DynamicLookup`: Run `python3 -B .agents/scripts/check_android_cs.py --ci-parity --strict-warnings` (auto-fetches current portable SDK & target Android reference assembly matching `CavernizeAndroid.csproj`) && inspect `fetch_live_diagnostics.py --ci` on any remote mismatch.
 - `AutoGuard`: `check_csharp_syntax_deep` + gitless `--all` in `verify_universal.py` + 6-layer `check_android_cs.py --ci-parity`
 
+### `BL-018` | POSIX Shell Shims: Never Mutate `$@` (`set --`) & Use Recursive `/proc` Ancestry
+- `Category`: `shell-tooling`
+- `Codes`: `SHIM_ARGV_CORRUPT, PROC_STAT_SPLIT`
+- `Keywords`: `set --, $@, /proc/pid/stat, /proc/pid/cmdline, posix sh, shell shim, reentrancy`
+- `RootCause`: Calling POSIX `set -- $_st` inside a helper function overwrites the wrapper script's `$@` argument vector before forwarding to `exec "$REAL" "$@"`; naive space-splitting of `/proc/$pid/stat` also fails when process `comm` contains spaces or parentheses.
+- `TimelessRule`: NEVER invoke `set --` inside shell shims/functions that forward `"$@"`; extract `/proc/$pid/stat` fields cleanly via `${_st##*) }` + `IFS=' ' read -r _ _gp _rest` and walk `/proc` parent ancestry safely under a strict re-entrancy env guard.
+- `DynamicLookup`: Inspect `aistudio_shell_shims.py` and run `run_plugin_tests.py --fast` (`TestW66AiStudioAutoHooksAndPostflight`) before modifying shell wrapper templates.
+- `AutoGuard`: `regression_contracts` (`REG-W66-SHIMS-NO-SET-ARGS`) + `run_plugin_tests`
+
+### `BL-019` | Roslyn CI-Parity Reference Stubs for Optional Binding Packages
+- `Category`: `toolchain-ci`
+- `Codes`: `CS0234, CS0246, ROSLYN_BINDING_STUB`
+- `Keywords`: `AndroidX, WebKit, WebViewFeature, check_android_cs.py, reference assembly, stub`
+- `RootCause`: Adding a new binding package reference in `.csproj` breaks local Roslyn CI-parity verification if those optional binding types are absent from the portable platform reference assembly cache.
+- `TimelessRule`: Whenever adding a new binding package reference in `.csproj`, immediately run local Roslyn CI-parity verification (`check_android_cs.py --ci-parity --strict-warnings`) alongside the project build and keep minimal compile-parity binding stubs synchronized only for missing portable ref types.
+- `DynamicLookup`: Check `.csproj` `<PackageReference>` items and run `python3 -B .agents/scripts/check_android_cs.py --ci-parity --strict-warnings` after adding binding packages.
+- `AutoGuard`: `check_android_cs.py --ci-parity --strict-warnings` + `verify_universal`
+
 ---
 
 ## 2. Multi-Domain Structural Lessons (`UI-*`, `ARCH-*`, `DSP-*`, `AI-*`)
@@ -215,6 +233,16 @@
 - `RemediationHint`: Keep `EnableFullScreenRenderEffectBlur = false`; use translucent card tints or modal `Window.SetBackgroundBlurRadius` (`FIT-UI-FULLSCREEN-RENDEREFFECT-BLUR`).
 - `AutoGuard`: `fitness_rules` (`FIT-UI-FULLSCREEN-RENDEREFFECT-BLUR`) + `regression_contracts` (`V6`, `V9`)
 
+### `UI-006` | Two-Phase Off-UI Media/Bitmap Swap, Explicit `WindowManager` State & Off-UI Cookie Audits
+- `Category`: `ui-lifecycle`
+- `Codes`: `UI_UAF_DISPOSE, VIEWROOTIMPL_DETACH, UI_COOKIE_STRICTMODE, EDGE_TO_EDGE_ORDER`
+- `Keywords`: `SwitchActiveTrackVariant, ViewRootImpl, WindowManager, RemoveViewImmediate, CookieManager, ConfigureEdgeToEdge, HttpOnly`
+- `RootCause`: Disposing active bitmaps or PCM buffers before swapping UI bindings causes native UAF crashes; gating `WindowManager.RemoveViewImmediate` on `view.Parent == null` triggers `ViewRootImpl` re-add crashes; calling `ConfigureEdgeToEdge()` before `SetContentView` throws null `DecorView` NPE; and querying `CookieManager` on the UI thread or trusting non-`HttpOnly` cookies breaks auth and StrictMode parity.
+- `TimelessRule`: Decode/prepare replacement bitmaps and track state off the UI thread and commit atomically BEFORE disposing prior objects; track `WindowManager` attach state explicitly (never `Parent == null`); configure edge-to-edge insets strictly AFTER `SetContentView`; run `CookieManager` audits off the UI thread stripping raw values; and validate `HttpOnly` auth cookies strictly.
+- `DynamicLookup`: Inspect `FloatingRecorderOverlayController.cs`, `MainActivity.cs`, and `GoogleSessionCookieImporter.cs` before touching overlays, insets, or WebView auth flows.
+- `RemediationHint`: Commit two-phase UI swaps before disposal, track `WindowManager` attach state explicitly, and keep cookie audits off the UI thread (`REG-W64-*`, `REG-W65-*`).
+- `AutoGuard`: `regression_contracts` (`REG-W64-FLIGHT-RECORDER-SAFETY`, `REG-W65-QUAD-AUTH-COOKIE-AND-DOM-PROBES`) + `check_android_cs.py`
+
 ### `ARCH-001` | Zero-Accumulation Monolith Ratchet (`<=2,000L` Hard Cap, `<1,800L` Split Target)
 - `Category`: `architecture-weight`
 - `Codes`: `ARCH_MONOLITH_GROWTH, MONOLITH_RATCHET`
@@ -235,6 +263,16 @@
 - `RemediationHint`: Update the single SSOT and run `co_evolve.py --sync` / `coherence sync` instead of hand-editing mirrors (`co_evolve`).
 - `AutoGuard`: `co_evolve` (`--check`) + `verify_universal` (`coherence_local`)
 
+### `ARCH-003` | Concurrent Guard-State `flock` Serialization, Real-Blob Diffs & Non-Bypassable Ship Gates
+- `Category`: `architecture-state`
+- `Codes`: `STATE_RACE_FLOCK, SYNTHETIC_DIFF_MASK, SHIP_GATE_BYPASS`
+- `Keywords`: `flock, update_guard_status, _load_real_prior_texts, clear_verify_flags, cmd_ship, postflight, no_verify`
+- `RootCause`: Unsynchronized read-modify-write JSON updates across background watchers and CLI gates lose concurrent status flags; reconstructing `prior_texts` by stripping lines from current files masks regressions instead of diffing real prior blobs; and allowing `--no-verify` or unwired verification flags silently bypasses postflight ship checks.
+- `TimelessRule`: Serialize all shared guard-state JSON writes through `fcntl.flock` + atomic replace (`update_guard_status`); reconstruct pre-turn text from real snapshot or GitHub-HEAD blobs (`_load_real_prior_texts`); wire `clear_verify_flags` post-ship; and keep `cmd_ship` Stage 2b postflight non-bypassable absent an auditable `--force-bypass-reason`.
+- `DynamicLookup`: Inspect `aistudio_guard_core.py`, `hookless_compat.py`, `omni_agent_client.py`, and `live_sync_watcher.py` before modifying guard or ship pipelines.
+- `RemediationHint`: Use `flock`-protected `update_guard_status`, `_load_real_prior_texts`, `clear_verify_flags`, and non-bypassable Stage 2b postflight (`REG-W66-*`).
+- `AutoGuard`: `regression_contracts` (`REG-W66-GUARD-FLOCK-SSOT`, `REG-W66-POSTFLIGHT-REAL-DIFF`, `REG-W66-SHIP-NONBYPASSABLE`, `REG-W66-WATCHER-FLOCK-STATUS`) + `run_plugin_tests`
+
 ### `DSP-001` | Zero-GC Real-Time Audio Hot-Path & Discrete-Stem Routing Purity
 - `Category`: `realtime-dsp`
 - `Codes`: `DSP_RT_ALLOC, DSP_STEM_DEDUP, DSP_DISCRETE_KARAOKE`
@@ -244,6 +282,16 @@
 - `DynamicLookup`: Validate any DSP change against `.agents/docs/AUDIO_GROUND_TRUTH_PROTOCOL.md`, `run_w46_unit_tests.py`, and `run_audio_ground_truth.py`.
 - `RemediationHint`: Pre-allocate buffers outside RT callback, deduplicate combined stems, and prove invariants via `run_w46_unit_tests.py` (`T50`/`GT-*`).
 - `AutoGuard`: `fitness_rules` (`FIT-DSP-RT-BLOCKING-CALL`) + `diff_rules` (`VocalChain`/`cavernize_proaudio`) + `run_w46_unit_tests` (`T50`) + `run_audio_ground_truth`
+
+### `DSP-002` | Lock-Free SPSC Audio Ringbuffers, Seek vs Load Continuity & BS.1770 Downmix Parity
+- `Category`: `realtime-dsp`
+- `Codes`: `DSP_SEEK_CLICK, DSP_SPSC_RACE, DSP_BS1770_PARITY, DSP_FFT_ALLOC`
+- `Keywords`: `TransientSeekReset, FullLoadReset, HotSwap, COLA, ForwardRealPairFft, SPSC, BS.1770, InvSqrt2`
+- `RootCause`: Performing full load resets on seek/HotSwap wipes primed loudness and micro-lag anchors causing `>3 dB` jumps; unprimed standby delays or per-hop complex FFT allocations cause glitches and xruns; and incomplete surround downmixes skew Atmos vs FLAC BS.1770 loudness parity.
+- `TimelessRule`: Separate `TransientSeekReset` from `FullLoadReset` preserving loudness and micro-lag anchors; prime sample-0 forward-tail crossfades and zero-FFT COLA standby delays; use real-pair FFT packing and lock-free SPSC peek/commit ringbuffers on RT threads; and evaluate ITU-R BS.1770 across full surround channels (`InvSqrt2`, LFE excluded, `-drc_scale 0`).
+- `DynamicLookup`: Verify DSP invariants against `.agents/docs/AUDIO_GROUND_TRUTH_PROTOCOL.md`, `run_w46_unit_tests.py`, and `run_audio_ground_truth.py`.
+- `RemediationHint`: Preserve loudness/micro-lag anchors across seeks/HotSwaps, use COLA/real-pair FFT, and keep SPSC paths lock-free (`REG-W61-*`, `REG-W62-*`, `REG-W63-*`).
+- `AutoGuard`: `regression_contracts` (`REG-W61-ZERO-GC-JOC-AND-TRACKB-DSP`, `REG-W62-HOTSWAP-XFADE-AND-COLA-STANDBY`, `REG-W63-REALPAIR-FFT-BS1770-AND-COLD-ALBUMS`) + `run_w46_unit_tests` + `run_audio_ground_truth`
 
 ### `AI-001` | Deterministic Mobile ONNX Memory Ceiling, Quantized Gate & Manual/Cloud Isolation
 - `Category`: `neural-runtime`
@@ -259,5 +307,5 @@
 
 ## 3. Dynamically Learned Lessons (Auto-Managed by `error_learner.py`)
 <!-- AUTO-LEARNED-LESSONS:START -->
-(No new uncatalogued structural lessons pending beyond `BL-001`..`BL-017`, `UI-001`..`UI-005`, `ARCH-001`..`ARCH-002`, `DSP-001`, `AI-001`.)
+(No new uncatalogued structural lessons pending beyond `BL-001`..`BL-019`, `UI-001`..`UI-006`, `ARCH-001`..`ARCH-003`, `DSP-001`..`DSP-002`, `AI-001`.)
 <!-- AUTO-LEARNED-LESSONS:END -->

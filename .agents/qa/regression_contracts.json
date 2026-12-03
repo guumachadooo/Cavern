@@ -1295,6 +1295,308 @@
           "message": "Deleting a saved bug recording must require 2-step ConfirmDestructiveAction"
         }
       ]
+    },
+    {
+      "id": "REG-W61-ZERO-GC-JOC-AND-TRACKB-DSP",
+      "bug_ref": "W61/v2.9.107-v2.9.110",
+      "title": "Preserve zero-GC E-AC-3 JOC BlockBuffer.ReadInto/BitExtractor.SetSourceSlice/GetMixingMatrices reuse",
+      "domain": "dsp-format",
+      "severity": "CRITICAL",
+      "status": "frozen",
+      "immutable": true,
+      "mode": "offline",
+      "test_ref": "run_w46_unit_tests.py:T63 + PY_T23",
+      "added_date": "2026-12-03",
+      "offline_checks": [
+        {
+          "kind": "file_contains_regex",
+          "path": "Cavern.Format/Utilities/BlockBuffer.cs",
+          "pattern": "public\\s+int\\s+ReadInto\\s*\\(",
+          "message": "BlockBuffer.ReadInto must remain intact for zero-GC E-AC-3 frame reads"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "Cavern.Format/Utilities/BitExtractor.cs",
+          "pattern": "public\\s+void\\s+SetSourceSlice\\s*\\(",
+          "message": "BitExtractor.SetSourceSlice must remain intact for zero-GC bitstream parsing"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "Cavern.Format/Decoders/EnhancedAC3/JointObjectCodingDecoder.cs",
+          "pattern": "GetMixingMatrices",
+          "message": "JointObjectCodingDecoder.GetMixingMatrices inline zero-alloc path must remain intact"
+        }
+      ]
+    },
+    {
+      "id": "REG-W62-HOTSWAP-XFADE-AND-COLA-STANDBY",
+      "bug_ref": "W62/v2.9.111-v2.9.114",
+      "title": "Preserve 32ms forward HotSwap crossfade, zero-FFT COLA standby delay, and multi-candidate GCC-PHAT sync",
+      "domain": "dsp-format",
+      "severity": "CRITICAL",
+      "status": "frozen",
+      "immutable": true,
+      "mode": "offline",
+      "test_ref": "run_w46_unit_tests.py:T71-T73 + PY_T26",
+      "added_date": "2026-12-03",
+      "offline_checks": [
+        {
+          "kind": "file_contains_regex",
+          "path": "Cavern/Restoration/LgsrSpectralFusionEngine.cs",
+          "pattern": "ProcessStandbyDelayInPlace[\\s\\S]*?TransitionFromStandbyToActive",
+          "message": "LgsrSpectralFusionEngine must preserve zero-FFT COLA standby delay and seamless active handoff"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/Reusable/Cavernize.Logic/Rendering/RealtimePlayerEngine.Streaming.cs",
+          "pattern": "forwardTailScratch",
+          "message": "RealtimePlayerEngine.Streaming must preserve forwardTailScratch zero-GC HotSwap buffer"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/Reusable/Cavernize.Logic/Rendering/RealtimePlayerEngine.Streaming.cs",
+          "pattern": "ArmForwardCrossfadeLocked",
+          "message": "RealtimePlayerEngine.Streaming must preserve ArmForwardCrossfadeLocked forward HotSwap crossfade"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "Cavern/Restoration/SubSampleSyncEngine.cs",
+          "pattern": "EstimateMacroOffsetCandidates",
+          "message": "SubSampleSyncEngine must preserve multi-candidate macro offset consensus"
+        }
+      ]
+    },
+    {
+      "id": "REG-W63-REALPAIR-FFT-BS1770-AND-COLD-ALBUMS",
+      "bug_ref": "W63/v2.9.115-v2.9.116",
+      "title": "Preserve real-pair LGSR FFT packing, full 5.1/7.1 BS.1770 downmix (-drc_scale 0), and cached NoAudioTracks cold Albums scan",
+      "domain": "dsp-ui",
+      "severity": "HIGH",
+      "status": "frozen",
+      "immutable": true,
+      "mode": "offline",
+      "test_ref": "run_w46_unit_tests.py:T75-T76 + PY_T27",
+      "added_date": "2026-12-03",
+      "offline_checks": [
+        {
+          "kind": "file_contains_regex",
+          "path": "Cavern/Restoration/LgsrSpectralFusionEngine.cs",
+          "pattern": "ForwardRealPairFft[\\s\\S]*?InverseRealPairFftAndOla",
+          "message": "LgsrSpectralFusionEngine must preserve real-pair FFT packing for RT CPU headroom"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Services/AudioQualityAnalyzer.Loudness.cs",
+          "pattern": "InvSqrt2[\\s\\S]*?drc_scale",
+          "message": "AudioQualityAnalyzer.Loudness must preserve full BS.1770 surround downmix and -drc_scale 0"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Services/MediaLibraryService.cs",
+          "pattern": "NoAudioTracks[\\s\\S]*?library_cache_v5",
+          "message": "MediaLibraryService must preserve v5 cache with persisted NoAudioTracks skip"
+        }
+      ]
+    },
+    {
+      "id": "REG-W64-CLOUDFLARE-MESH-COORDINATOR",
+      "bug_ref": "W64/BP_AISTUDIO_STRUCTURAL_PARITY_V2",
+      "title": "Enforce atomic HubCoordinator DO CAS locks and cooperative mesh/subagent orchestration",
+      "domain": "infra-ops",
+      "severity": "HIGH",
+      "status": "frozen",
+      "immutable": true,
+      "mode": "offline",
+      "test_ref": "test_worker_v4.mjs + test_omni_agent.py",
+      "added_date": "2026-12-03",
+      "offline_checks": [
+        {
+          "kind": "file_contains_regex",
+          "path": ".agents/docs/cloudflare_live_relay_worker.js",
+          "pattern": "export\\s+class\\s+HubCoordinator",
+          "message": "Cloudflare Worker must export HubCoordinator Durable Object"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": ".agents/docs/cloudflare_live_relay_worker.js",
+          "pattern": "blockConcurrencyWhile[\\s\\S]*?runMeshCasLock|runMeshCasLock[\\s\\S]*?blockConcurrencyWhile",
+          "message": "Cloudflare Worker HubCoordinator must preserve blockConcurrencyWhile and runMeshCasLock CAS locking"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": ".agents/agent/mesh_coordinator.py",
+          "pattern": "def\\s+spawn_subagent[\\s\\S]*?def\\s+init_mesh_plan[\\s\\S]*?def\\s+integrate_mesh_wave",
+          "message": "mesh_coordinator.py must preserve subagent spawn and DAG mesh integration entrypoints"
+        }
+      ]
+    },
+    {
+      "id": "REG-W65-QUAD-AUTH-COOKIE-AND-DOM-PROBES",
+      "bug_ref": "W65.11-W65.15/BP_QUAD_AUTH_COOKIE_AND_ANTISTALL",
+      "title": "Enforce strict HttpOnly/HSID/LSID/OSID cookie validation and least-privilege Edge MV3 permissions without <all_urls>",
+      "domain": "infra-ops",
+      "severity": "CRITICAL",
+      "status": "frozen",
+      "immutable": true,
+      "mode": "offline",
+      "test_ref": "test_worker_v4.mjs + test_omni_agent.py",
+      "added_date": "2026-12-03",
+      "offline_checks": [
+        {
+          "kind": "file_contains_regex",
+          "path": ".agents/agent/aistudio_cloud_mirror.user.js",
+          "pattern": "hasStrictGoogleSid[\\s\\S]*?hasStrictAccountsLsid[\\s\\S]*?hasAiStudioAuth",
+          "message": "aistudio_cloud_mirror.user.js must enforce strict HSID/LSID/OSID auth validation"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": ".agents/agent/edge_unframe_ext/popup.js",
+          "pattern": "chrome\\.cookies\\.getAll[\\s\\S]*?hasStrictGoogleSid[\\s\\S]*?hasStrictAccountsLsid[\\s\\S]*?hasAiStudioAuth",
+          "message": "edge_unframe_ext/popup.js must use 1-shot chrome.cookies.getAll with strict HSID/LSID/OSID checks"
+        },
+        {
+          "kind": "file_forbids_regex",
+          "path": ".agents/agent/edge_unframe_ext/manifest.json",
+          "pattern": "<all_urls>",
+          "message": "edge_unframe_ext/manifest.json must keep least-privilege host allowlist without <all_urls>"
+        }
+      ]
+    },
+    {
+      "id": "REG-W66-SHIMS-NO-SET-ARGS",
+      "bug_ref": "W66/Wave1-P0",
+      "title": "Preserve shell shim parent ancestry check without POSIX set -- mutating wrapper $@ arguments",
+      "domain": "infra-ops",
+      "severity": "CRITICAL",
+      "status": "frozen",
+      "immutable": true,
+      "mode": "offline",
+      "test_ref": "run_plugin_tests.py:TestW66AiStudioAutoHooksAndPostflight",
+      "added_date": "2026-12-03",
+      "offline_checks": [
+        {
+          "kind": "file_contains_regex",
+          "path": ".agents/plugins/dynamic-fractal-planner/scripts/aistudio_shell_shims.py",
+          "pattern": "_dfp_is_agent_parent",
+          "message": "aistudio_shell_shims.py must preserve _dfp_is_agent_parent ancestry guard"
+        },
+        {
+          "kind": "file_forbids_regex",
+          "path": ".agents/plugins/dynamic-fractal-planner/scripts/aistudio_shell_shims.py",
+          "pattern": "set\\s+--\\s+\\$_st",
+          "message": "aistudio_shell_shims.py must NEVER invoke 'set -- $_st' which overwrites wrapper $@"
+        }
+      ]
+    },
+    {
+      "id": "REG-W66-GUARD-FLOCK-SSOT",
+      "bug_ref": "W66/Wave1-P0",
+      "title": "Serialize /tmp/.dfp_guard_status.json updates through flock-protected update_guard_status SSOT",
+      "domain": "infra-ops",
+      "severity": "CRITICAL",
+      "status": "frozen",
+      "immutable": true,
+      "mode": "offline",
+      "test_ref": "run_plugin_tests.py:TestW66AiStudioAutoHooksAndPostflight",
+      "added_date": "2026-12-03",
+      "offline_checks": [
+        {
+          "kind": "file_contains_regex",
+          "path": ".agents/plugins/dynamic-fractal-planner/scripts/aistudio_guard_core.py",
+          "pattern": "def\\s+update_guard_status\\(",
+          "message": "aistudio_guard_core.py must expose flock-protected update_guard_status"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": ".agents/plugins/dynamic-fractal-planner/scripts/aistudio_guard_core.py",
+          "pattern": "fcntl\\.flock",
+          "message": "aistudio_guard_core.py must serialize shared guard state updates via fcntl.flock"
+        }
+      ]
+    },
+    {
+      "id": "REG-W66-POSTFLIGHT-REAL-DIFF",
+      "bug_ref": "W66/Wave1-P0",
+      "title": "Use real snapshot/HEAD prior blobs (_load_real_prior_texts), clear_verify_flags, and flock update_guard_status in hookless_compat",
+      "domain": "infra-ops",
+      "severity": "CRITICAL",
+      "status": "frozen",
+      "immutable": true,
+      "mode": "offline",
+      "test_ref": "run_plugin_tests.py:TestW66AiStudioAutoHooksAndPostflight",
+      "added_date": "2026-12-03",
+      "offline_checks": [
+        {
+          "kind": "file_contains_regex",
+          "path": ".agents/plugins/dynamic-fractal-planner/scripts/hookless_compat.py",
+          "pattern": "def\\s+_load_real_prior_texts\\(",
+          "message": "hookless_compat.py must reconstruct prior_texts from real snapshot/HEAD blobs via _load_real_prior_texts"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": ".agents/plugins/dynamic-fractal-planner/scripts/hookless_compat.py",
+          "pattern": "clear_verify_flags",
+          "message": "hookless_compat.py must wire clear_verify_flags"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": ".agents/plugins/dynamic-fractal-planner/scripts/hookless_compat.py",
+          "pattern": "update_guard_status",
+          "message": "hookless_compat.py must update guard status via flock-protected update_guard_status"
+        }
+      ]
+    },
+    {
+      "id": "REG-W66-SHIP-NONBYPASSABLE",
+      "bug_ref": "W66/Wave1-P0",
+      "title": "Keep cmd_ship Stage 2b automatic postflight gate non-bypassable without auditable --force-bypass-reason",
+      "domain": "infra-ops",
+      "severity": "CRITICAL",
+      "status": "frozen",
+      "immutable": true,
+      "mode": "offline",
+      "test_ref": "test_omni_agent.py",
+      "added_date": "2026-12-03",
+      "offline_checks": [
+        {
+          "kind": "file_contains_regex",
+          "path": ".agents/agent/omni_agent_client.py",
+          "pattern": "def\\s+cmd_ship\\([\\s\\S]*?run_postflight",
+          "message": "omni_agent_client.py cmd_ship must enforce automatic run_postflight"
+        },
+        {
+          "kind": "file_forbids_regex",
+          "path": ".agents/agent/omni_agent_client.py",
+          "pattern": "Stage 2b[\\s\\S]{0,120}if\\s+not\\s+force_bypass_reason\\s+and\\s+not\\s+args\\.no_verify",
+          "message": "cmd_ship Stage 2b postflight must NEVER be bypassed by --no-verify"
+        }
+      ]
+    },
+    {
+      "id": "REG-W66-WATCHER-FLOCK-STATUS",
+      "bug_ref": "W66/Wave1-P0",
+      "title": "Serialize live_sync_watcher guard status updates through update_guard_status",
+      "domain": "infra-ops",
+      "severity": "HIGH",
+      "status": "frozen",
+      "immutable": true,
+      "mode": "offline",
+      "test_ref": "test_omni_agent.py",
+      "added_date": "2026-12-03",
+      "offline_checks": [
+        {
+          "kind": "file_contains_regex",
+          "path": ".agents/agent/live_sync_watcher.py",
+          "pattern": "update_guard_status",
+          "message": "live_sync_watcher.py must update guard status via flock-protected update_guard_status"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": ".agents/agent/live_sync_watcher.py",
+          "pattern": "def\\s+sync_once\\(",
+          "message": "live_sync_watcher.py must retain sync_once"
+        }
+      ]
     }
   ]
 }

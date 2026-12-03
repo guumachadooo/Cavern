@@ -36,7 +36,7 @@ from pathlib import Path
 from typing import Any
 
 AGENT_DIR = Path(__file__).resolve().parent
-REPO_ROOT = AGENT_DIR.parent.parent
+REPO_ROOT = AGENT_DIR.parents[1] if AGENT_DIR.parent.name == ".agents" else AGENT_DIR.parent
 if str(AGENT_DIR) not in sys.path:
     sys.path.insert(0, str(AGENT_DIR))
 
@@ -2803,9 +2803,6 @@ def build_parser() -> argparse.ArgumentParser:
     p_rsm.add_argument("--skip-github", action="store_true", help="Skip GitHub HEAD diff probe")
     p_rsm.add_argument("--skip-termux-diff", action="store_true", help="Skip Termux uncommitted-vs-origin diff probe")
 
-    p_rec = sub.add_parser("recover", help="Probe all 3 tiers, detect workspace rollback, and print recovery brief")
-    p_rec.add_argument("--json", action="store_true", help="Output machine-readable JSON instead of compact brief")
-
     p_res = sub.add_parser("restore", help="Restore rolled-back workspace edits from verified omni-delta-v1 snapshot or Termux repo")
     p_res.add_argument("--source", choices=("auto", "local", "cloud", "termux", "termux-repo"), default="auto")
     p_res.add_argument("--dry-run", action="store_true")
@@ -2921,42 +2918,6 @@ def main(argv: list[str] | None = None) -> int:
         else:
             print(render_resume_packet(res, compact=bool(args.compact)))
         return 0 if res.get("ok") else 1
-
-    if args.action == "recover":
-        res = recover_session(
-            workspace=workspace,
-            local_dir=local_dir,
-            use_remote=use_remote,
-            url_arg=args.url,
-            pair_secret_arg=args.pair_secret,
-            admin_key_arg=args.admin_key,
-        )
-        if args.json:
-            print(json.dumps(res, indent=2, ensure_ascii=False))
-        else:
-            if not res.get("found"):
-                print("[FLIGHT_RECORDER] No active or prior checkpoint found across reachable tiers.")
-                if res.get("errors"):
-                    print(f"[FLIGHT_RECORDER] Tier notes: {json.dumps(res['errors'])}")
-            else:
-                cp = res["checkpoint"]
-                rb = res["rollback"]
-                print(f"[FLIGHT_RECORDER] Freshest tier={res['freshestTier']} | session={cp.get('sessionId')} | seq=#{cp.get('seq')} | status={cp.get('status')} | tiers={list(res['tiers'].keys())}")
-                if rb.get("rollbackDetected"):
-                    print(
-                        f"[ROLLBACK_DETECTED] reverted={len(rb['reverted'])} missing={len(rb['missing'])} reappeared={len(rb['reappeared'])}"
-                    )
-                    for r in rb["reverted"][:10]:
-                        print(f"  - REVERTED: {r['path']} (expected {r['expected']}, disk {r['actual']})")
-                    for m in rb["missing"][:10]:
-                        print(f"  - MISSING:  {m}")
-                    if res.get("restoreCommand"):
-                        print(f"[RESTORE_CMD] {res['restoreCommand']}")
-                else:
-                    print(f"[WORKSPACE_SYNC] OK (intact={rb.get('intactCount', 0)}/{rb.get('trackedCount', 0)})")
-                print("")
-                print(res["diaryMarkdown"].rstrip())
-        return 0
 
     if args.action == "restore":
         res = restore_session(

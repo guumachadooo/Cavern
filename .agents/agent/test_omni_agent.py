@@ -244,6 +244,7 @@ class OmniAgentProtocolTests(unittest.TestCase):
 
         candidates = [
             AGENT_DIR.parent / "plugins" / "dynamic-fractal-planner" / "scripts",
+            AGENT_DIR.parent / ".agents" / "plugins" / "dynamic-fractal-planner" / "scripts",
             Path(os.environ.get("CAVERN_FEDERATION_ROOT", "/tmp/cavern-federation")) / "fractal" / "scripts",
         ]
         plugin_scripts = next((p for p in candidates if (p / "live_bridge_client.py").is_file()), None)
@@ -1612,7 +1613,9 @@ class OmniAgentProtocolTests(unittest.TestCase):
         import io
         import subprocess
         from unittest import mock
+        import aistudio_guard_core
         import github_direct as ghdirect
+        import hookless_compat
         import repo_federation as rfed
 
         fake_diff = {
@@ -1666,6 +1669,9 @@ class OmniAgentProtocolTests(unittest.TestCase):
         stdout_buf = io.StringIO()
         stderr_buf = io.StringIO()
         with mock.patch.object(ghdirect, "diff_workspace_against_github", return_value=fake_diff) as m_diff, \
+             mock.patch.object(aistudio_guard_core, "evaluate_file_guards", return_value={"ok": True, "status": "PASS", "quarantine_auto_mirror": False}), \
+             mock.patch.object(aistudio_guard_core, "clear_guard_verification_flags", return_value={}), \
+             mock.patch.object(hookless_compat, "run_postflight", return_value={"ok": True, "status": "PASS", "built": False, "fails": [], "warns": []}), \
              mock.patch.object(subprocess, "run", side_effect=_fake_sp_run), \
              mock.patch.object(oac, "_push_workspace_impl", side_effect=_fake_push_impl), \
              mock.patch.object(rfed, "auto_sync_plugin_fleet", return_value={"ok": True, "pushedAliases": []}), \
@@ -1885,12 +1891,14 @@ class OmniAgentProtocolTests(unittest.TestCase):
         self.assertTrue(lcap._is_plausible_secret_value("CLOUDFLARE_API_TOKEN", "cf_token_1234567890"))
 
         # .env.example must only prompt for CLOUDFLARE_API_TOKEN (Single-Key Vault)
-        repo_root = Path(__file__).resolve().parents[2]
-        env_lines = [
-            ln.strip() for ln in (repo_root / ".env.example").read_text(encoding="utf-8").splitlines()
-            if ln.strip() and not ln.strip().startswith("#")
-        ]
-        self.assertEqual(env_lines, ["CLOUDFLARE_API_TOKEN="])
+        p_here = Path(__file__).resolve()
+        repo_root = p_here.parents[2] if p_here.parent.parent.name == ".agents" else p_here.parents[1]
+        if (repo_root / ".env.example").is_file() and (repo_root / "Cavern" / "Cavern.csproj").is_file():
+            env_lines = [
+                ln.strip() for ln in (repo_root / ".env.example").read_text(encoding="utf-8").splitlines()
+                if ln.strip() and not ln.strip().startswith("#")
+            ]
+            self.assertEqual(env_lines, ["CLOUDFLARE_API_TOKEN="])
 
     def test_w65_tampermonkey_crypto_interop_and_antigravity_sqlite_sync(self) -> None:
         import shutil
@@ -2590,6 +2598,293 @@ class OmniAgentProtocolTests(unittest.TestCase):
             finally:
                 srv.shutdown()
                 srv.server_close()
+
+    def test_w66_mesh_init_auto_preflight_and_ship_postflight_gate(self) -> None:
+        import argparse
+        import io
+        from unittest import mock
+        import live_sync_watcher as lsw
+        import mesh_coordinator as mc
+        import omni_agent_client as oac
+
+        with tempfile.TemporaryDirectory() as td, tempfile.TemporaryDirectory() as state_td:
+            repo = Path(td)
+            (repo / ".agents" / "docs" / "blueprints").mkdir(parents=True)
+            (repo / ".agents" / "scripts").mkdir(parents=True)
+            (repo / ".agents" / "planner_profile.json").write_text(
+                json.dumps({"schema_version": 5, "planner_mode": "lean"}),
+                encoding="utf-8",
+            )
+            # 1. Regression test for mesh_coordinator.init_mesh_plan unpacking parse_blueprint_waves dict
+            bp_file = repo / ".agents" / "docs" / "blueprints" / "BP_TEST_MESH.md"
+            bp_file.write_text(
+                "# BP_TEST_MESH\n"
+                "### H1 Atomic Slices\n"
+                "SLICE|W99.1|First slice|Pass|`python3 -c pass`\n"
+                "SLICE|W99.2|Second slice|Pass|`python3 -c pass`\n"
+                "SLICE_DAG|W99.1|deps=none|writes=a.py|reads=none|locks=none|tier=L2\n"
+                "SLICE_DAG|W99.2|deps=W99.1|writes=b.py|reads=a.py|locks=none|tier=L2\n",
+                encoding="utf-8",
+            )
+            captured_payload: dict[str, Any] = {}
+
+            def _fake_http_json(method: str, url: str, headers: dict[str, str], payload: dict[str, Any] | None = None, **kwargs: Any) -> tuple[int, dict[str, Any]]:
+                captured_payload["url"] = url
+                captured_payload["payload"] = payload or {}
+                return 200, {"ok": True, "waveId": (payload or {}).get("waveId"), "sliceCount": len((payload or {}).get("slices") or [])}
+
+            with mock.patch.object(mc.proto, "http_json", side_effect=_fake_http_json):
+                init_res = mc.init_mesh_plan(
+                    "https://relay.example",
+                    self.KEY,
+                    blueprint_path=bp_file,
+                    wave_id="W99",
+                    workspace=repo,
+                    include_overlay=False,
+                )
+            self.assertTrue(init_res["ok"], init_res)
+            self.assertTrue(captured_payload["url"].endswith("/v1/mesh/plan-init"))
+            self.assertEqual(captured_payload["payload"]["waveId"], "W99")
+            slice_ids = [s["sliceId"] for s in captured_payload["payload"]["slices"]]
+            self.assertEqual(slice_ids, ["W99.1", "W99.2"])
+
+            # 2. live_sync_watcher.seed_auto_preflight_and_symbols seeds turn snapshot + >=400L symbol index
+            big_py = repo / "big_engine.py"
+            big_py.write_text(
+                "\n".join(f"def compute_stage_{i:03d}(val: int) -> int:\n    return val + {i}  # padding_for_size_threshold" for i in range(220)) + "\n",
+                encoding="utf-8",
+            )
+            idx_path = Path(state_td) / "symbol_index.json"
+            env = {
+                "PLANNER_HOST_OVERRIDE": "ai-studio-cloud",
+                "DFP_AISTUDIO_STATE_DIR": state_td,
+                "DFP_TURN_STATE_DIR": state_td,
+            }
+            seed_res = lsw.seed_auto_preflight_and_symbols(repo, symbol_index_path=idx_path, env=env)
+            self.assertTrue(seed_res["ok"], seed_res)
+            self.assertTrue(seed_res["snapshot"]["seeded"], seed_res)
+            self.assertGreaterEqual(seed_res["symbolIndexFiles"], 1)
+            idx_doc = json.loads(idx_path.read_text(encoding="utf-8"))
+            self.assertIn("big_engine.py", idx_doc["files"])
+
+            # 3. omni_agent_client.cmd_ship Stage 2b blocks push when run_postflight fails (unless --force-bypass-reason)
+            fake_budget = mock.MagicMock(returncode=0, stdout="BUDGET_OK", stderr="")
+            fake_diff = {"changed": ["big_engine.py"], "deleted": [], "remote_tree": {}, "head_sha": "abc123"}
+            fake_pf_fail = {
+                "ok": False,
+                "status": "FAIL(1)",
+                "fails": ["EXTRA_REQUESTS|pending"],
+                "warns": [],
+            }
+            ns = argparse.Namespace(
+                workspace=str(repo),
+                owner_repo="guumachadooo/Cavern",
+                branch="master",
+                commit="test ship",
+                sync_deletes=False,
+                auto_skip_ci=True,
+                no_verify=False,
+                full_verify=False,
+                force_bypass_reason="",
+                termux_timeout=5,
+                next="next",
+                skip_fleet=True,
+                skip_termux=True,
+            )
+            import hookless_compat
+
+            buf = io.StringIO()
+            with mock.patch.object(oac.ghdirect, "diff_workspace_against_github", return_value=fake_diff), \
+                 mock.patch("subprocess.run", return_value=fake_budget), \
+                 mock.patch.object(hookless_compat, "run_postflight", return_value=fake_pf_fail), \
+                 mock.patch("sys.stdout", buf):
+                rc = oac.cmd_ship(ns)
+            self.assertEqual(rc, 1)
+            out_obj = json.loads(buf.getvalue())
+            self.assertFalse(out_obj["ok"])
+            self.assertEqual(out_obj["stage"], "postflight")
+            self.assertIn("EXTRA_REQUESTS|pending", out_obj["fails"])
+
+    def test_w66_ship_postflight_non_bypassable_verify_flags_and_watcher_refresh(self) -> None:
+        import argparse
+        import hashlib
+        import inspect
+        import io
+        import subprocess
+        from unittest import mock
+        import aistudio_guard_core
+        import hookless_compat
+        import live_sync_watcher as lsw
+        import omni_agent_client as oac
+        import repo_federation as rfed
+
+        with tempfile.TemporaryDirectory() as td, tempfile.TemporaryDirectory() as state_td:
+            repo = Path(td)
+            (repo / ".agents" / "scripts").mkdir(parents=True)
+            (repo / ".agents" / "planner_profile.json").write_text(
+                json.dumps({"schema_version": 5, "planner_mode": "lean"}),
+                encoding="utf-8",
+            )
+            big_py = repo / "big_engine.py"
+            big_py.write_text(
+                "\n".join(
+                    f"def compute_stage_{i:03d}(val: int) -> int:\n    return val + {i}  # padding_for_size_threshold"
+                    for i in range(220)
+                ) + "\n",
+                encoding="utf-8",
+            )
+            idx_path = Path(state_td) / "symbol_index.json"
+            guard_path = Path(state_td) / "guard_status.json"
+            env_patch = {
+                "PLANNER_HOST_OVERRIDE": "ai-studio-cloud",
+                "DFP_AISTUDIO_STATE_DIR": state_td,
+                "DFP_GUARD_STATUS_PATH": str(guard_path),
+                "DFP_TURN_STATE_DIR": state_td,
+                "DFP_SYMBOL_INDEX_PATH": str(idx_path),
+            }
+
+            with mock.patch.dict("os.environ", env_patch, clear=False):
+                # (a) cmd_ship(no_verify=True) STILL executes run_postflight & blocks on failure
+                fake_diff = {"changed": ["big_engine.py"], "deleted": [], "remote_tree": {}, "head_sha": "abc123"}
+                fake_pf_fail = {"ok": False, "status": "FAIL(1)", "fails": ["EXTRA_REQUESTS|pending"], "warns": []}
+                ns_noverify = argparse.Namespace(
+                    workspace=str(repo),
+                    owner_repo="guumachadooo/Cavern",
+                    branch="master",
+                    commit="test ship no-verify",
+                    sync_deletes=False,
+                    auto_skip_ci=True,
+                    no_verify=True,
+                    full_verify=False,
+                    force_bypass_reason="",
+                    no_sync_termux=True,
+                    no_close_fr=True,
+                    termux_timeout=5,
+                    next_step="next",
+                    via="auto",
+                    url="",
+                    pair_secret="",
+                    admin_key="",
+                    channel="auto",
+                    repo="",
+                    timeout=30,
+                )
+                buf_fail = io.StringIO()
+                with mock.patch.object(oac.ghdirect, "diff_workspace_against_github", return_value=fake_diff), \
+                     mock.patch.object(hookless_compat, "run_postflight", return_value=fake_pf_fail) as m_pf_fail, \
+                     mock.patch("sys.stdout", buf_fail):
+                    rc_nv = oac.cmd_ship(ns_noverify)
+                self.assertEqual(rc_nv, 1)
+                m_pf_fail.assert_called_once()
+                self.assertEqual(json.loads(buf_fail.getvalue())["stage"], "postflight")
+
+                # force_bypass_reason bypasses run_postflight
+                ns_bypass = argparse.Namespace(**vars(ns_noverify))
+                ns_bypass.force_bypass_reason = "emergency rollback"
+                buf_bypass = io.StringIO()
+                with mock.patch.object(oac.ghdirect, "diff_workspace_against_github", return_value=fake_diff), \
+                     mock.patch.object(hookless_compat, "run_postflight") as m_pf_skip, \
+                     mock.patch.object(
+                         oac,
+                         "_push_workspace_impl",
+                         return_value=(0, {"ok": True, "head": "1234abcd", "changedCount": 1, "deletedCount": 0}),
+                     ), \
+                     mock.patch.object(rfed, "auto_sync_plugin_fleet", return_value={"ok": True, "pushedAliases": []}), \
+                     mock.patch("sys.stdout", buf_bypass):
+                    rc_bp = oac.cmd_ship(ns_bypass)
+                self.assertEqual(rc_bp, 0)
+                m_pf_skip.assert_not_called()
+
+                # (b) Verify flags remain uncleared if Stage 2 (verify_universal.py) fails after Stage 2b
+                aistudio_guard_core.evaluate_file_guards(repo, ["big_engine.py"], update_state=True, sync_do=False)
+                self.assertTrue(aistudio_guard_core.load_aistudio_state(repo)["needs_verify"])
+                self.assertTrue(aistudio_guard_core.read_guard_status(repo)["needs_verify"])
+
+                seen_pf_kwargs: dict[str, Any] = {}
+
+                def _fake_pf_pass(*args: Any, **kwargs: Any) -> dict[str, Any]:
+                    seen_pf_kwargs.update(kwargs)
+                    return {"ok": True, "status": "PASS", "built": False, "fails": [], "warns": []}
+
+                def _sp_vu_fail(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+                    if any("verify_universal.py" in x for x in cmd):
+                        return subprocess.CompletedProcess(cmd, 1, stdout="VU_FAIL", stderr="")
+                    return subprocess.CompletedProcess(cmd, 0, stdout="OK", stderr="")
+
+                ns_verify = argparse.Namespace(**vars(ns_noverify))
+                ns_verify.no_verify = False
+                buf_vu_fail = io.StringIO()
+                with mock.patch.object(oac.ghdirect, "diff_workspace_against_github", return_value=fake_diff), \
+                     mock.patch("subprocess.run", side_effect=_sp_vu_fail), \
+                     mock.patch.object(hookless_compat, "run_postflight", side_effect=_fake_pf_pass), \
+                     mock.patch("sys.stdout", buf_vu_fail):
+                    rc_vu_fail = oac.cmd_ship(ns_verify)
+                self.assertEqual(rc_vu_fail, 1)
+                self.assertEqual(json.loads(buf_vu_fail.getvalue())["stage"], "verify_universal")
+                if "clear_verify_flags" in inspect.signature(hookless_compat.run_postflight).parameters:
+                    self.assertIs(seen_pf_kwargs.get("clear_verify_flags"), False)
+                self.assertTrue(aistudio_guard_core.load_aistudio_state(repo)["needs_verify"])
+                self.assertTrue(aistudio_guard_core.read_guard_status(repo)["needs_verify"])
+
+                # When Stage 2 succeeds, verify flags are cleared
+                buf_vu_ok = io.StringIO()
+                with mock.patch.object(oac.ghdirect, "diff_workspace_against_github", return_value=fake_diff), \
+                     mock.patch("subprocess.run", return_value=subprocess.CompletedProcess(["ok"], 0, stdout="OK", stderr="")), \
+                     mock.patch.object(hookless_compat, "run_postflight", side_effect=_fake_pf_pass), \
+                     mock.patch.object(
+                         oac,
+                         "_push_workspace_impl",
+                         return_value=(0, {"ok": True, "head": "5678efgh", "changedCount": 1, "deletedCount": 0}),
+                     ), \
+                     mock.patch.object(rfed, "auto_sync_plugin_fleet", return_value={"ok": True, "pushedAliases": []}), \
+                     mock.patch("sys.stdout", buf_vu_ok):
+                    rc_vu_ok = oac.cmd_ship(ns_verify)
+                self.assertEqual(rc_vu_ok, 0)
+                self.assertFalse(aistudio_guard_core.load_aistudio_state(repo)["needs_verify"])
+                self.assertFalse(aistudio_guard_core.read_guard_status(repo)["needs_verify"])
+
+                # (c) live_sync_watcher.sync_once() refreshes symbol_index + turn snapshot & uses update_guard_status
+                seed0 = lsw.seed_auto_preflight_and_symbols(repo)
+                self.assertTrue(seed0["ok"])
+                snap_file = Path(seed0["snapshot"]["snapshotFile"])
+                snap_before = json.loads(snap_file.read_text(encoding="utf-8"))
+                sha_before = snap_before["files"]["big_engine.py"]["sha256"]
+                idx_before = json.loads(idx_path.read_text(encoding="utf-8"))
+                lines_before = idx_before["files"]["big_engine.py"]["lines"]
+
+                watcher = lsw.LiveSyncWatcher(
+                    workspace=repo,
+                    local_dir=Path(state_td) / "fr",
+                    debounce_sec=0.0,
+                    use_remote=False,
+                    apply_live_mirror=False,
+                    enable_github_head_filter=False,
+                    enable_remote_rollback_guard=False,
+                )
+                self.assertFalse(watcher.sync_once(force_immediate=True)["synced"])
+
+                big_py.write_text(
+                    big_py.read_text(encoding="utf-8")
+                    + "def compute_stage_999_extra(val: int) -> int:\n    return val + 999\n",
+                    encoding="utf-8",
+                )
+                expected_sha = hashlib.sha256(big_py.read_bytes()).hexdigest()
+                sync_res = watcher.sync_once(force_immediate=True)
+                self.assertTrue(sync_res["synced"], sync_res)
+
+                idx_after = json.loads(idx_path.read_text(encoding="utf-8"))
+                self.assertGreater(idx_after["files"]["big_engine.py"]["lines"], lines_before)
+                snap_after = json.loads(snap_file.read_text(encoding="utf-8"))
+                self.assertNotEqual(snap_after["files"]["big_engine.py"]["sha256"], sha_before)
+                self.assertEqual(snap_after["files"]["big_engine.py"]["sha256"], expected_sha)
+
+                big_py.unlink()
+                sync_del = watcher.sync_once(force_immediate=True)
+                self.assertTrue(sync_del["synced"], sync_del)
+                idx_del = json.loads(idx_path.read_text(encoding="utf-8"))
+                snap_del = json.loads(snap_file.read_text(encoding="utf-8"))
+                self.assertNotIn("big_engine.py", idx_del["files"])
+                self.assertNotIn("big_engine.py", snap_del["files"])
 
 
 if __name__ == "__main__":

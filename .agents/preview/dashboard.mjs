@@ -545,6 +545,8 @@ export function renderDashboardHtml(snapshot, initialDoc) {
         <div class="guard-detail" id="guardDetail">Zero secret leaks · C# 8.0 / W^X / Monolith Ratchet clean · Ready for ship</div>
       </div>
       <div class="guard-badges">
+        <span class="guard-chip" id="guardShimsChip" data-testid="guard-shims-chip">Auto-Hooks: Checking...</span>
+        <span class="guard-chip" id="guardPostflightChip" data-testid="guard-postflight-chip">Auto-Postflight: Wired</span>
         <span class="guard-chip" id="guardSyncChip">Live Sync: Ready</span>
         <span class="guard-chip" id="guardSubagentChip">Subagent Mesh: Idle</span>
       </div>
@@ -616,6 +618,8 @@ export function renderDashboardHtml(snapshot, initialDoc) {
     const guardDetail = document.getElementById('guardDetail');
     const guardSyncChip = document.getElementById('guardSyncChip');
     const guardSubagentChip = document.getElementById('guardSubagentChip');
+    const guardShimsChip = document.getElementById('guardShimsChip');
+    const guardPostflightChip = document.getElementById('guardPostflightChip');
     let activeDocId = 'handoff';
 
     async function refreshGuardAndSync() {
@@ -652,6 +656,13 @@ export function renderDashboardHtml(snapshot, initialDoc) {
           } else {
             guardSubagentChip.textContent = 'Subagent Mesh: Idle';
           }
+          const shims = Array.isArray(g.installedShims) ? g.installedShims : [];
+          guardShimsChip.textContent = g.shimsActive
+            ? 'Auto-Hooks: ' + shims.length + ' Shims Active'
+            : 'Auto-Hooks: Host Native';
+          const pfSt = g.last_auto_postflight_status || (g.autoPostflightWired ? 'Wired' : 'Idle');
+          const pfMode = g.last_auto_postflight_mode ? ' (' + g.last_auto_postflight_mode + ')' : '';
+          guardPostflightChip.textContent = 'Auto-Postflight: ' + pfSt + pfMode;
         }
         if (sRes.ok) {
           const s = await sRes.json();
