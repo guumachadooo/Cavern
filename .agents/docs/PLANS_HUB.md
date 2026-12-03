@@ -14,11 +14,11 @@
 
 ## 2. Prioritized Pending Work Queue (Structural Track A FIRST -> HW Track B -> App Reform Track C LAST)
 
-### TRACK A | P0 — Structural, Coherence & Bug-Hunting Foundations (W56.1-W56.5 & W58-W60 ALL DONE -> Track B NEXT)
-1. **`W56.1–W56.3` (`[DONE | DFP v2.21.1–v2.22.5]` — `BP_ECOSYSTEM_COHERENCE_AND_SELF_GOVERNANCE.md`):** `PLANNER_REEXEC=1`, Triad `(semver,tree_sha256)` parity, `shlex` cmd guard, `<1,500L` engine split, machine-generated `COHERENCE_HUB.md` + `domains.json` + `@verify_check`, & Reflexive Meta-Governance (`T0/T1/T2` + `T0` canary + Living `CODE_ANCHORS` + Plane-2 `pro [L3]` `<=4/wk`).
-2. **`W56.4` (`[DONE]` — `BP_ECOSYSTEM_COHERENCE_AND_SELF_GOVERNANCE.md`):** App Zero-Static Foundation (`co_evolve.py` `~40ms`, `0 B` RT GC): `BridgeCmd` `54/54` explicit opcodes + `Packaging` SSOT (`federation.json`), pure `MemoryBudgetGovernor` (`<=2600 MB` `REG-001`), generated `AppSettingsStore.Schema.cs` (`213` descriptors, `206` zero-reflection resets), & `RPE<->SBE` DSP parity ledger.
-3. **`W55.1b` & `W56.5` (`[DONE | DFP v2.23.0–v2.24.0]`):** Zero-Accumulation Monolith Ratchet (`+1L` on `>2,000L` = `FAIL`), 5-domain Compounding Learner (`BL|UI|ARCH|DSP|AI`), & Token-Tax Auto-Governor (`token_governor.py`, `SessionStart` diet, `PreInv` session dedup, doc token ratchet, `token-audit`, 1-shot `closeout`). *(H2+ stubs `W56.6–W56.8` integrate w/ `W55.3–W55.6`.)*
-4. **`W58` (`[DONE | DFP v2.25.0]` — `BP_HORIZONTAL_FINE_GRAIN_ORCHESTRATION.md`):** Horizontal Fine-Grain Subagent Orchestration — flat zero-coord `run_workflow` cubicles (`wave {schedule|fanout|stage1-3}`), `_WorkflowAstAuditor` (`model=`/`shell=False`/Termux `<=2`/multi-hop heavy), `is_termux_proot`, dead-PID reaper, HMAC `probes_sig` + sibling rollback, `domains.json` fix, & `8/8` `T0` canary (`116/116 --fast`).
+### TRACK A | P0 — Structural, Coherence & Bug-Hunting Foundations (W56.1-W56.5, W58-W60 & W67 DONE -> Track B NEXT)
+1. **`W56.1–W56.3` (`[DONE | DFP v2.21.1–v2.22.5]` — `BP_ECOSYSTEM_COHERENCE_AND_SELF_GOVERNANCE.md`):** `PLANNER_REEXEC=1`, Triad parity, `shlex` guard, `<1,500L` split, `COHERENCE_HUB.md` + `domains.json` + `@verify_check`, & Meta-Gov (`T0-T2` + canary + Living `CODE_ANCHORS` + Plane-2 `<=4/wk`).
+2. **`W56.4` (`[DONE]`):** App Zero-Static Foundation (`co_evolve.py` `~40ms`, `0 B` RT GC): `BridgeCmd` `54/54` opcodes + `Packaging` SSOT, `MemoryBudgetGovernor` (`<=2600 MB` `REG-001`), generated `AppSettingsStore.Schema.cs` (`213` descriptors, `206` resets), & `RPE<->SBE` parity ledger.
+3. **`W55.1b` & `W56.5` (`[DONE | DFP v2.23.0–v2.24.0]`):** Monolith Ratchet (`+1L` on `>2,000L` = `FAIL`), 5-domain Learner (`BL|UI|ARCH|DSP|AI`), & Token-Tax Governor (`token_governor.py`, session dedup, doc ratchet, `token-audit`, `closeout`). *(Stubs `W56.6–W56.8` in `W55.3–W55.6`.)*
+4. **`W58` & `W67` (`[DONE | DFP v2.25.0, v2.28.2]`):** Horizontal `run_workflow` cubicles (`wave {schedule|fanout|stage1-3}`), `_WorkflowAstAuditor`, unlimited DAG width + `sid`-pinned receipts, sealed `epoch_barrier`, & Capability Activation Ratchet (`capability_governor.py`, state cue, `use_wave_workflow` redirect, `adoption_obs`).
 5. **`W59` (`[DONE]` | `BP_QA_V3_CHAOS_HEADROOM_AND_SCARLETT_DELTA.md` `DONE [100/100]`):** Bug Hunter v3 Chaos Simulator (`chaos_user_simulator.py`) — deterministic `--seed`, fixed demo tracks (`1 FLAC + 1 Atmos`), atomic `mutex_snapshot` (`55`), awaitable `OpenFileAsync`, && crash-safe `QaFailClosedHttpHandler` + `QaMvsepBlockUntilUtcMs` lease (`0` MVSEP credits).
 6. **`W60` (`[DONE]` | `BP_QA_V3_CHAOS_HEADROOM_AND_SCARLETT_DELTA.md` `DONE [100/100]`):** 50% Headroom Gate (`headroom_gate.py`, 4-site RT CPU + C++ ABI `101` callback timer/`hold_capture_no_discard`, `ui.headroom_50pct` `totalFrames>=15`/`<=4.16ms`, `<=550/1280MB` PSS) && Scarlett Gen4 delta (`scarlett_loopback_delta.py` `--compare-cables`, `0.005 dB` error).
 
@@ -50,7 +50,7 @@
 
 ## 4. Live Machine-Synced Inventory
 <!-- HUB:AUTO_START -->
-HUB_STATS|blueprints=12 (done=0, partial=9, active=1, deferred=1, superseded=1)|archived_done=19|min_score=100/100|open_conflicts=0|monoliths_gt2000=0
+HUB_STATS|blueprints=12 (done=0, partial=9, active=1, deferred=1, superseded=1)|archived_done=20|min_score=100/100|open_conflicts=0|monoliths_gt2000=0
 
 | Blueprint ID | Status | Score | Tier | H2+ Stubs | Hygiene / Lineage Note |
 | :--- | :---: | :---: | :---: | :---: | :--- |
@@ -67,7 +67,7 @@ HUB_STATS|blueprints=12 (done=0, partial=9, active=1, deferred=1, superseded=1)|
 | `BP_V3_AI_SPATIAL_MODULAR_UX_ROADMAP` | `PARTIAL` | `100/100` | `T3` | `1` | ALL H1 slices (`W53.0`, `W53.Q1–Q4`, `W53.1`, `W53.1b`, `W53.2`, `W53.3`, `W53.4`, `W53.5`, `W53.6`) DONE & CI |
 | `BP_VOCAL_STABILITY_CACHE_UX_LOUDNESS` | `PARTIAL` | `100/100` | `T3` | `1` | W51.1-W51.7 (v2.9.81) + W62.1-W62.6 (v2.9.114) DONE; W63 resolves 5 live v2.9.114 S25U defects verified via re |
 
-ARCHIVED_DONE|count=19|ledger=`.agents/docs/archive/BLUEPRINTS_DONE_LEDGER.md`|tarball=`.agents/docs/archive/blueprints_done.tar.gz`|ids=`BP_AISTUDIO_ANTIGRAVITY_COMPAT_LAYER`, `BP_AISTUDIO_AUTO_HOOKS_AND_POSTFLIGHT`, `BP_AISTUDIO_STRUCTURAL_PARITY_V2`, `BP_AUDIO_AI_SEPARATION_ENSEMBLE_AND_MVSEP`, `BP_BLUEPRINT_ARCHITECTURE_V2`, `BP_CORE_RUNTIME_STABILITY_AND_SCHEDULING`, `BP_DEVICE_LOG_REMEDIATION`, `BP_FRACTAL_PARALLEL_WAVE_ORCHESTRATION`, `BP_HORIZONTAL_FINE_GRAIN_ORCHESTRATION`, `BP_INSTANT_ZERO_WASTE_RESUME`, `BP_LEGACY_CAVERN_CORE_AND_SUITE_PARITY`, `BP_LIVE_QA_BUG_HUNTER_SOTA`, `BP_ONEUI9_UX_MOTION_DISCOVERY_AND_LYRICS`, `BP_PLAN_GOVERNANCE_AND_CENTRAL_HUB`, `BP_QA_V3_CHAOS_HEADROOM_AND_SCARLETT_DELTA`, `BP_STUDIO_EXPORT_METADATA_AND_DYNAMIC_ATMOS`, `BP_STUDIO_SPATIAL_EXPORT_COMPRESSION`, `BP_UI_AI_ORGANIZATION_MOTION_AND_STABILITY`, `BP_V4_REFORM_SPATIAL_AI_ONEUI9`
+ARCHIVED_DONE|count=20|ledger=`.agents/docs/archive/BLUEPRINTS_DONE_LEDGER.md`|tarball=`.agents/docs/archive/blueprints_done.tar.gz`|ids=`BP_AISTUDIO_ANTIGRAVITY_COMPAT_LAYER`, `BP_AISTUDIO_AUTO_HOOKS_AND_POSTFLIGHT`, `BP_AISTUDIO_STRUCTURAL_PARITY_V2`, `BP_AUDIO_AI_SEPARATION_ENSEMBLE_AND_MVSEP`, `BP_BLUEPRINT_ARCHITECTURE_V2`, `BP_CAPABILITY_ACTIVATION_RATCHET`, `BP_CORE_RUNTIME_STABILITY_AND_SCHEDULING`, `BP_DEVICE_LOG_REMEDIATION`, `BP_FRACTAL_PARALLEL_WAVE_ORCHESTRATION`, `BP_HORIZONTAL_FINE_GRAIN_ORCHESTRATION`, `BP_INSTANT_ZERO_WASTE_RESUME`, `BP_LEGACY_CAVERN_CORE_AND_SUITE_PARITY`, `BP_LIVE_QA_BUG_HUNTER_SOTA`, `BP_ONEUI9_UX_MOTION_DISCOVERY_AND_LYRICS`, `BP_PLAN_GOVERNANCE_AND_CENTRAL_HUB`, `BP_QA_V3_CHAOS_HEADROOM_AND_SCARLETT_DELTA`, `BP_STUDIO_EXPORT_METADATA_AND_DYNAMIC_ATMOS`, `BP_STUDIO_SPATIAL_EXPORT_COMPRESSION`, `BP_UI_AI_ORGANIZATION_MOTION_AND_STABILITY`, `BP_V4_REFORM_SPATIAL_AI_ONEUI9`
 COHERENCE_HUB|.agents/docs/COHERENCE_HUB.md
 <!-- HUB:AUTO_END -->
 

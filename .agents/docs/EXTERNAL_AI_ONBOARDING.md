@@ -24,8 +24,8 @@
 - Token diet -> if shell/Python available, run `python3 .agents/plugins/dynamic-fractal-planner/scripts/log_digest.py .agents/device_logs/cavernize_log.txt` (`--errors-only` if large) BEFORE reading raw slices; otherwise search/read targeted slices (`ERROR`, `Exception`, `FATAL`, `FFmpeg`, `AAudio`, `AudioTrack`, `Matrix`, `FLAC`) & tail per `.agents/skills/cavernize-device-debug/SKILL.md`.
 
 ## 3. Code & Manual Static Audit Gates
-<!--AUTO:START:cavern-ecosystem-ssot:sha256=f0d742d6eaf4-->
-AUTO_SSOT|plugin=v2.28.1|schema=v5|host_matrix_strict=true|entries=13|fed_repos=cavern,fractal,omniagent
+<!--AUTO:START:cavern-ecosystem-ssot:sha256=1430605561f2-->
+AUTO_SSOT|plugin=v2.28.2|schema=v5|host_matrix_strict=true|entries=13|fed_repos=cavern,fractal,omniagent
 AUTO_CANONICAL_CLI|resume=`flight_recorder.py resume`|learn=`plan_tool.py learn`|coherence=`plan_tool.py coherence check --local`|hub=`.agents/docs/COHERENCE_HUB.md`
 <!--AUTO:END:cavern-ecosystem-ssot-->
 
