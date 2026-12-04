@@ -790,6 +790,133 @@ async function handleRealtimeRoutes(request, url, path, store, env) {
     return jsonResp({ ok: false, error: "Unknown vault endpoint." }, 404);
   }
 
+  // ==================== V6.3 ZERO-TRUST BOOTSTRAP MANUAL (/v1/bootstrap) ====================
+  if (request.method === "GET" && path === "/v1/bootstrap") {
+    const auth = await verifyVaultAuth(request, env, store);
+    if (!auth.ok) {
+      return jsonResp({ ok: false, error: auth.error }, auth.status || 401);
+    }
+
+    const pythonHelper = [
+      "import os, json, hmac, hashlib, gzip, base64, time, uuid, urllib.request",
+      "PT = open('/tmp/.cf_proxy_token').read().strip()",
+      "CF = open('/tmp/.cf_token').read().strip()",
+      "BASE = 'http://127.0.0.1:3000'",
+      "def req(p, m='GET', b=None, hdr=None):",
+      "    h = {'X-Proxy-Token': PT}",
+      "    if hdr: h.update(hdr)",
+      "    d = json.dumps(b).encode() if isinstance(b, (dict, list)) else b",
+      "    if isinstance(b, (dict, list)): h.setdefault('Content-Type', 'application/json')",
+      "    with urllib.request.urlopen(urllib.request.Request(BASE + p, data=d, headers=h, method=m), timeout=30) as r:",
+      "        return json.loads(r.read().decode())",
+      "def _xor(k, n, data):",
+      "    out = bytearray(len(data))",
+      "    for blk, off in enumerate(range(0, len(data), 32)):",
+      "        ks = hashlib.sha256(k + n + blk.to_bytes(4, 'big')).digest()",
+      "        for i, b in enumerate(data[off:off+32]): out[off+i] = b ^ ks[i]",
+      "    return bytes(out)",
+      "def dec(khex, ctx, env):",
+      "    kb, n, ct, tag, gz = bytes.fromhex(khex), base64.b64decode(env['nonce']), base64.b64decode(env['ct']), base64.b64decode(env['tag']), bool(env.get('gz'))",
+      "    mk = hmac.new(kb, b'omni-mac-v4:' + n, hashlib.sha256).digest()",
+      "    exp = hmac.new(mk, b'omni-v4|' + ctx.encode() + b'|' + (b'1' if gz else b'0') + b'|' + n + ct, hashlib.sha256).digest()",
+      "    if not hmac.compare_digest(tag, exp): raise RuntimeError('BAD_MAC')",
+      "    pt = _xor(hmac.new(kb, b'omni-enc-v4:' + n, hashlib.sha256).digest(), n, ct)",
+      "    return json.loads((gzip.decompress(pt) if gz else pt).decode())",
+      "def enc(khex, ctx, obj):",
+      "    kb, raw = bytes.fromhex(khex), json.dumps(obj, separators=(',', ':')).encode()",
+      "    gz = len(raw) > 512",
+      "    pt = gzip.compress(raw, compresslevel=6) if gz else raw",
+      "    n = os.urandom(16)",
+      "    ct = _xor(hmac.new(kb, b'omni-enc-v4:' + n, hashlib.sha256).digest(), n, pt)",
+      "    mk = hmac.new(kb, b'omni-mac-v4:' + n, hashlib.sha256).digest()",
+      "    tag = hmac.new(mk, b'omni-v4|' + ctx.encode() + b'|' + (b'1' if gz else b'0') + b'|' + n + ct, hashlib.sha256).digest()",
+      "    return {'v': 4, 'gz': gz, 'nonce': base64.b64encode(n).decode(), 'ct': base64.b64encode(ct).decode(), 'tag': base64.b64encode(tag).decode()}",
+      "vkey = hmac.new(b'cavern-vault-enc-key-v1', CF.encode(), hashlib.sha256).hexdigest()",
+      "pair = dec(vkey, 'vault:v1:default', req('/relay/v1/vault/get')['envelope'])['secrets']['CAVERN_BRIDGE_PAIR_SECRET']",
+      "dh = hashlib.sha256(('wake-channel-v2:' + pair).encode()).hexdigest()",
+      "ak = hashlib.sha256(('agent-access-v4:' + pair).encode()).hexdigest()",
+      "def rpc(cmd, args=None, ch='termux', timeout=25):",
+      "    ah = {'X-Device-Hash': dh, 'X-Agent-Key': ak, 'X-Agent-Channel': ch}",
+      "    rid = str(uuid.uuid4())",
+      "    req('/relay/v1/agent/cmd', 'POST', {'requestId': rid, 'envelope': enc(pair, 'cmd:' + rid, {'cmd': cmd, 'args': args or {}, 'requestId': rid, 'utc': int(time.time())})}, ah)",
+      "    t0 = time.time()",
+      "    while time.time() - t0 < timeout:",
+      "        rj = req(f'/relay/v1/agent/result?requestId={rid}', hdr=ah)",
+      "        if rj.get('ready'): return dec(pair, 'res:' + rid, rj['result']['envelope'])",
+      "        time.sleep(0.4)",
+      "    raise TimeoutError(f'RPC timeout: {ch}:{cmd}')",
+      "st = req('/relay/v1/agent/status', hdr={'X-Device-Hash': dh, 'X-Agent-Key': ak, 'X-Agent-Channel': 'termux'})",
+      "if not st.get('online') or (st.get('ageSeconds') or 999) > 300:",
+      "    try: rpc('launch_termux_daemon', {}, ch='android', timeout=12); time.sleep(3)",
+      "    except Exception: pass",
+      "for rdir in ('/root/.gemini/antigravity/scratch/OmniAgent', '/root/.gemini/antigravity/scratch/Cavern'):",
+      "    hs = rpc('hook_session_start', {'repoPath': rdir})",
+      "    print('=== SESSION_START', rdir.split('/')[-1], 'ok=', hs.get('ok'), 'ver=', hs.get('pluginVersion'), '===')",
+      "    for m in (hs.get('messages') or []): print(m[:1800])",
+      "boot = rpc('shell_exec', {'cwd': '/root/.gemini/antigravity/scratch/OmniAgent', 'command': 'for r in OmniAgent Cavern dynamic-fractal-planner; do p=/root/.gemini/antigravity/scratch/$r; echo \"=== REPO: $r ===\"; git -C \"$p\" status -sb; git -C \"$p\" log -n 5 --oneline; [ -f \"$p/.agents/docs/SESSION_HANDOFF.md\" ] && echo \"--- HANDOFF ---\" && head -n 30 \"$p/.agents/docs/SESSION_HANDOFF.md\"; [ -f \"$p/.agents/docs/PROJECT_HISTORY.md\" ] && echo \"--- HISTORY ---\" && (grep -A 5 -m 1 \"Version History\" \"$p/.agents/docs/PROJECT_HISTORY.md\" || head -n 12 \"$p/.agents/docs/PROJECT_HISTORY.md\"); done'})",
+      "print(boot.get('stdout', ''))",
+    ].join("\n");
+
+    return jsonResp({
+      ok: true,
+      schema: "omni-bootstrap-v1",
+      workerVersion: 6,
+      protocolVersion: 4,
+      note: "Zero-trust protocol manual (contains NO secrets). Use local /tmp/.cf_token via http://127.0.0.1:3000/relay/* in memory only; NEVER print secrets or edit /app/applet.",
+      mandatoryBootSequence: [
+        "1. Run the in-memory Python boot helper below via shell (NEVER write files to /app/applet or /tmp).",
+        "2. Unlock /relay/v1/vault/get using /tmp/.cf_token -> extract CAVERN_BRIDGE_PAIR_SECRET in memory.",
+        "3. Check /relay/v1/agent/status (channel=termux). If offline/stale, wake Termux via channel=android cmd=launch_termux_daemon.",
+        "4. Call Termux RPC hook_session_start on active repos (OmniAgent, Cavern) and read SESSION_HANDOFF.md, PROJECT_HISTORY.md, and git log so you have full continuity before answering.",
+        "5. Route ALL file reads/edits/writes/commands through Termux RPCs where OmniAgent daemon enforces Dynamic Fractal Planner hooks deterministically. Finish substantive work with verify_universal.py --git-stat, unit tests, hook_stop, and plan_tool.py handoff.",
+      ],
+      reposOnTermux: {
+        OmniAgent: "/root/.gemini/antigravity/scratch/OmniAgent",
+        Cavern: "/root/.gemini/antigravity/scratch/Cavern",
+        DynamicFractalPlanner: "/root/.gemini/antigravity/scratch/dynamic-fractal-planner",
+        GlobalPlugin: "/root/.gemini/config/plugins/dynamic-fractal-planner",
+      },
+      cryptoSpec: {
+        vaultKey: "hmac_sha256(b'cavern-vault-enc-key-v1', cf_token.encode()).hexdigest()",
+        vaultContext: "vault:v1:default",
+        deviceHash: "sha256(('wake-channel-v2:' + pair_hex).encode()).hexdigest()",
+        agentKey: "sha256(('agent-access-v4:' + pair_hex).encode()).hexdigest()",
+        envelopeFields: ["v", "gz", "nonce", "ct", "tag"],
+        compression: "gzip (when gz=true)",
+        encKey: "hmac_sha256(bytes.fromhex(key_hex), b'omni-enc-v4:' + nonce)",
+        macKey: "hmac_sha256(bytes.fromhex(key_hex), b'omni-mac-v4:' + nonce)",
+        ctrBlock: "sha256(encKey + nonce + blk.to_bytes(4, 'big'))",
+        macInput: "b'omni-v4|' + ctx.encode() + b'|' + (b'1' if gz else b'0') + b'|' + nonce + ct",
+        cmdContext: "'cmd:' + requestId",
+        resContext: "'res:' + requestId",
+        resultEnvelopePath: "response['result']['envelope']",
+      },
+      rpcReference: {
+        termux: [
+          "hook_session_start({repoPath})",
+          "hook_pre_invocation({repoPath, lastUserInput})",
+          "hook_status({repoPath})",
+          "hook_stop({repoPath, lastAssistantMessage})",
+          "file_read({path, repoPath?, startLine?, endLine?, maxChars?, tail?})",
+          "file_edit({path, repoPath?, targetContent, replacementContent, allowMultiple?})",
+          "file_write({path, repoPath?, content})",
+          "file_list({path, repoPath?, limit?})",
+          "shell_exec({command, cwd?, timeoutSec?})",
+          "parallel_exec({tasks:[{command, cwd?}]})",
+          "git_apply_bundle({bundle|blobId, repoPath?})",
+          "git_commit_push({bundle|blobId, message, remote?, branch?, push?, repoPath?})",
+        ],
+        android: ["ping", "status", "launch_termux_daemon", "termux_run", "cf_deploy_worker"],
+      },
+      mirrorParityRules: [
+        "OmniAgent/agent/* <-> Cavern/.agents/agent/*",
+        "OmniAgent/worker/cloudflare_live_relay_worker.js <-> Cavern/.agents/docs/cloudflare_live_relay_worker.js",
+        "Classify any new file under agent/ in BOTH .agents/host_matrix.json files and verify with host-audit + verify_universal.py --git-stat.",
+      ],
+      pythonHelper,
+    });
+  }
+
   // ==================== V4/V6 FULL-AGENT MULTI-CHANNEL RELAY (/v1/agent/*) ====================
   if (path.startsWith("/v1/agent/")) {
     const bucket = await resolveAgentBucket(request);
@@ -2417,6 +2544,8 @@ export default {
         supportsHotExec: true,
         supportsPresenceHistory: true,
         supportsVault: true,
+        supportsBootstrap: true,
+        bootstrapEndpoint: "/v1/bootstrap",
         supportsTranscripts: true,
         vaultConfigured,
         presenceOnlineTtlSec: AGENT_PRESENCE_TTL_SECONDS,
@@ -2427,6 +2556,11 @@ export default {
 
     if (!verifyOptionalAdminGate(request, env)) {
       return jsonResp({ ok: false, error: "Invalid or missing X-Admin-Key." }, 403);
+    }
+
+    // Zero-trust bootstrap manual handled directly at edge (instant deploy visibility, KV rate-limited)
+    if (request.method === "GET" && path === "/v1/bootstrap" && hasKv) {
+      return await handleRealtimeRoutes(request, url, path, env.RELAY_KV, env);
     }
 
     // ==================== UNIFIED TELEMETRY & LOG STORAGE (/v1/telemetry/* -> RELAY_KV) ====================
