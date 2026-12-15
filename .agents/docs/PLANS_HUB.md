@@ -13,7 +13,7 @@
 - **Anti-Regression & Live S25U Discipline:** Never regress verified `v2.9.80–v2.9.82` fixes (`EnableFullScreenRenderEffectBlur=false`, Scarlett dual-watermark RT `<10 ms` duplex & bit-exact bypass, low-RAM/`:worker` ONNX isolation, `W51.1–W51.6` vocal/cache/loudness/volume guards). Verify C# probes in RAM via `omni_agent.py hot-exec` (`<3s`) before 6-min APK builds.
 
 ## 2. Prioritized Pending Work Queue (Structural Track A FIRST -> HW Track B -> App Reform Track C LAST)
-- **NEXT-CHAT PRIORITY (`FEATURE FREEZE` | `Antigravity-only`, !AI Studio | `BP_SOTA_OSS_AND_FORENSIC_ARCH_REFORM.md` `W1->W3`):** (`v2.9.122` `W1-W4`/`W64.8`/`QA R1-R6` `DONE`): **W1** DFP `v2.30.0` (`bp_schema=2` `OSS_REFS|`+license, `partial` ratchet, `W1-D` Sharded QA) -> **W2** 4-axis Checkup -> **W3** `full` arch BP -> Track B S25U/Scarlett -> Stage 2 UX/HW -> Stage 3 Atmos AI -> Phase 3 `W31`.
+- **NEXT-CHAT PRIORITY (`FEATURE FREEZE` | `Antigravity-only` | `BP_CAVERNIZE_TARGET_ARCHITECTURE.md` `DRAFT 100/100`):** `BP_SOTA_OSS_AND_FORENSIC_ARCH_REFORM` `W1-W3` DONE (999-cap off, DFP `v2.30.0` + `!hydrogen-xhigh->neon-medium`, 4-axis checkup, `BP_CAVERNIZE_TARGET_ARCHITECTURE.md` `100/100`). **Next:** user approves BP -> `SPIKE|S1..S3` -> `W1..W5` (or S25U/Scarlett live verify).
 
 ### TRACK A | P0 — Structural, Coherence & Bug-Hunting Foundations (W56.1-W56.5, W58-W60 & W67 DONE -> Track B NEXT)
 1. **`W56.1–W56.3` (`[DONE | DFP v2.21.1–v2.22.5]` — `BP_ECOSYSTEM_COHERENCE_AND_SELF_GOVERNANCE.md`):** `PLANNER_REEXEC=1`, Triad parity, `shlex` guard, `<1,500L` split, `COHERENCE_HUB.md` + `domains.json` + `@verify_check`, & Meta-Gov (`T0-T2` + canary + Living `CODE_ANCHORS` + Plane-2 `<=4/wk`).
@@ -23,10 +23,10 @@
 5. **`W59` (`[DONE]` | `BP_QA_V3_CHAOS_HEADROOM_AND_SCARLETT_DELTA.md` `DONE [100/100]`):** Bug Hunter v3 Chaos Simulator (`chaos_user_simulator.py`) — deterministic `--seed`, fixed demo tracks (`1 FLAC + 1 Atmos`), atomic `mutex_snapshot` (`55`), awaitable `OpenFileAsync`, && crash-safe `QaFailClosedHttpHandler` + `QaMvsepBlockUntilUtcMs` lease (`0` MVSEP credits).
 6. **`W60` (`[DONE]` | `BP_QA_V3_CHAOS_HEADROOM_AND_SCARLETT_DELTA.md` `DONE [100/100]`):** 50% Headroom Gate (`headroom_gate.py`, 4-site RT CPU + C++ ABI `101` callback timer/`hold_capture_no_discard`, `ui.headroom_50pct` `totalFrames>=15`/`<=4.16ms`, `<=550/1280MB` PSS) && Scarlett Gen4 delta (`scarlett_loopback_delta.py` `--compare-cables`, `0.005 dB` error).
 
-### TRACK B | P0-HW — Stage 1 Bug-Fix, 50% Headroom & S25U Live Validation (`[STAGE 1 CODED & LOCALLY VERIFIED -> v2.9.107 CI APK & LIVE RE-VERIFY NEXT]`)
-1. `TrackB-Baseline-v2.9.106` (`[DONE]`): Executed live on S25U `v2.9.106` w/ Scarlett 2i2 Gen4 Path B (`libusb-1.0` UAC2 24-bit, `FD=185`, `0` drops) + real 24-bit FLAC (`02. The Tortured Poets Department.flac`) + Atmos (`E-AC3-JOC.m4a`): Path B audio PASS (`0` XRuns steady/duplex, `12.62ms`/`606smp` RTT, `88.3/89.3 dB` isolation, `0.0086%` THD, `PeakingEQ<=0.016 dB`), Chaos logic PASS (`mvsep=0`, `openRaces=0`, `mutex=0`, `pss=572.9MB`).
-2. `Stage1-Remediation` (`[CODED & LOCALLY VERIFIED — W61]`): Fixed all **7 live defects** (`D1–D7`, `BP_TRACKB_LIVE_QA_REMEDIATION.md`, zero threshold weakening, zero fake DSP): Gen4 FCP `CmdInit1` `seq=0` 16B ACK + `84B` Step0/Init2 + `>=1.8s` Path B warmup; Zero-GC `Parallelizer` + unrolled BS.1770-5 `TruePeakDetector` + unity-skip `TruePeakLimiter` + observer-gated `FilterStudio` + SIMD/tail-safe `IsmRoomEngine`/`VirtualizerFilter`; playback-safe GC guard + true `LastRenderLockWaitMs` + Path B flush re-prime; deterministic `AudioFile`/`ContainerReader` disposal + off-UI metadata + clean `SelfAudit` FrameMetrics scoping (`7/7` CI-parity `0E/0W`, `62/62` C# + `23/23` py, `16/16+3` Audio GT, `8/8` C11).
-3. `Post-Fix Re-Verify` (`[NEXT #0]`): Build & install `v2.9.107` CI APK on S25U -> confirm `0` findings + 50% Headroom PASS + Gen4 FCP/Path B loopback (w/ Scarlett 2i2 Gen4 connected) + `W54-LiveVerify`/`W52`/`W2-LiveReverify` -> **Stage 2:** UX/HW Unification -> **Stage 3:** `FLAC->Dolby Atmos` AI Cortex.
+### TRACK B | P0-HW — Stage 1 Bug-Fix, 50% Headroom & S25U Live Validation (`[STAGE 1 VERIFIED -> S25U LIVE RE-VERIFY]`)
+1. `TrackB-Baseline-v2.9.106` (`[DONE]`): S25U `v2.9.106` w/ Scarlett 2i2 Gen4 Path B (`libusb-1.0` UAC2 24-bit, `0` drops) + FLAC/Atmos: `0` XRuns, `12.62ms` RTT, `88.3/89.3 dB` iso, `0.0086%` THD, Chaos PASS (`mvsep=0`, `pss=572.9MB`).
+2. `Stage1-Remediation` (`[DONE — W61]`): Fixed `D1–D7` (`BP_TRACKB_LIVE_QA_REMEDIATION.md`): Gen4 FCP `CmdInit1`+`>=1.8s` warmup, Zero-GC `Parallelizer`/`TruePeakDetector`/`FilterStudio`/`VirtualizerFilter`, `LastRenderLockWaitMs`, Path B flush re-prime, `AudioFile` disposal (`62/62` C#, `23/23` py, `16/16+3` GT, `8/8` C11).
+3. `Post-Fix Re-Verify` (`[NEXT]`): S25U + Scarlett 2i2 Gen4 live verify -> Stage 2 UX/HW -> Stage 3 Atmos AI.
 
 ### TRACK C | P1–P3 — CavernizeAndroid App Reform & Feature Waves (`W55.1–W55.6` & `W57.1–W57.4` ALL H1 DONE)
 - **P1 | V4 Master App Reform (`BP_V4_REFORM_SPATIAL_AI_ONEUI9.md`, `[DONE]` — Epoch 1–5):** `W55.1` (`V4.1` P0 fixes) -> `W55.2` (`V4.2` 3D motion/lyrics FX/ear-candy/off-UI) -> `W55.3` (`V4.3` `UiStateCoordinator`/XTC bypass/dedup) -> `W55.4` (`V4.4` 3-tab `Library|Sound|Export` + Mini-Player/NowPlaying + Gear, ALL 8 monoliths `<1,800L`) -> `W55.5` (`V4.5` `SecQSDetail` glass/gestures/drag) -> `W55.6` (`V4.6` Listening/Workspace Presets, JSON portability, SAF Remote Cache, audited MVSEP recipes, Hexagon V79 NPU + Adreno 830 WebGPU + ARM64 KleidiAI CPU Symbiosis).
@@ -51,10 +51,11 @@
 
 ## 4. Live Machine-Synced Inventory
 <!-- HUB:AUTO_START -->
-HUB_STATS|blueprints=12 (done=0, partial=9, active=1, deferred=1, superseded=1)|archived_done=21|min_score=100/100|open_conflicts=0|monoliths_gt2000=0
+HUB_STATS|blueprints=13 (done=0, partial=10, active=1, deferred=1, superseded=1)|archived_done=21|min_score=100/100|open_conflicts=0|monoliths_gt2000=0
 
 | Blueprint ID | Status | Score | Tier | H2+ Stubs | Hygiene / Lineage Note |
 | :--- | :---: | :---: | :---: | :---: | :--- |
+| `BP_CAVERNIZE_TARGET_ARCHITECTURE` | `DRAFT` | `100/100` | `T3` | `1` | - |
 | `BP_CLOUDFLARE_MULTI_AGENT_MESH` | `SUPERSEDED` | `100/100` | `T3` | `2` | superseded_by=BP_AISTUDIO_STRUCTURAL_PARITY_V2 ; Subsumed into unified BP_AISTUDIO_STRUCTURAL_PARITY_V2 W64 Multi-Account Subagent+Mesh Engine (0 Antigravity d |
 | `BP_ECOSYSTEM_COHERENCE_AND_SELF_GOVERNANCE` | `PARTIAL` | `100/100` | `T3` | `3` | ALL H1 Track A slices (`W56.1->W56.5`, `DFP v2.24.0`) DONE & verified: Zero-Accumulation Token-Tax & Side-Effe |
 | `BP_FLOATING_DIAGNOSTIC_FLIGHT_RECORDER` | `PARTIAL` | `100/100` | `T3` | `2` | W64.1-W64.5 implemented + W64.5b S25U v2.9.117 ApplicationSubPanel ViewRootImpl detach crash fixed; pending po |
@@ -63,7 +64,7 @@ HUB_STATS|blueprints=12 (done=0, partial=9, active=1, deferred=1, superseded=1)|
 | `BP_QUAD_AUTH_COOKIE_AND_ANTISTALL` | `PARTIAL` | `100/100` | `T1` | `0` | W1=v2.3.27; W2 shipped userscript v1.4.6 + Edge ext v1.0.3 (18/18, 45/45, 8/8) + OmniAgent v2.3.29 (982b82e7,  |
 | `BP_QUAD_NEW_CHAT_AND_DOM_INSPECT` | `PARTIAL` | `100/100` | `T2` | `1` | W1 shipped OmniAgent v2.3.30 (a950f7f3); W2 shipped v2.3.31-v2.3.33 (59561227, 6be4170a); W3 shipped v2.3.34 ( |
 | `BP_SCARLETT_PROAUDIO_STABILITY_AND_LIVE_QA` | `PARTIAL` | `100/100` | `T2` | `1` | W1 native/C# code DONE (v2.9.80); W2-LiveReverify physical Scarlett 2i2 Gen4 S25U test pending. |
-| `BP_SOTA_OSS_AND_FORENSIC_ARCH_REFORM` | `ACTIVE` | `100/100` | `T2` | `2` | - |
+| `BP_SOTA_OSS_AND_FORENSIC_ARCH_REFORM` | `PARTIAL` | `100/100` | `T2` | `2` | W1-W3 COMPLETE (2026-12-15): 999-file cap removed; DFP v2.30.0 shipped+synced (w/ !hydrogen-xhigh->gemini-4-ne |
 | `BP_TRACKB_LIVE_QA_REMEDIATION` | `PARTIAL` | `100/100` | `T2` | `0` | v2.9.111 live S25U verified PASS on SmartCleanInspector=22ms, ui.tabs_and_settings PASS, ui.modals_smoke PASS  |
 | `BP_V3_AI_SPATIAL_MODULAR_UX_ROADMAP` | `PARTIAL` | `100/100` | `T3` | `1` | ALL H1 slices (`W53.0`, `W53.Q1–Q4`, `W53.1`, `W53.1b`, `W53.2`, `W53.3`, `W53.4`, `W53.5`, `W53.6`) DONE & CI |
 | `BP_VOCAL_STABILITY_CACHE_UX_LOUDNESS` | `PARTIAL` | `100/100` | `T3` | `1` | W51.1-W51.7 (v2.9.81) + W62.1-W62.6 (v2.9.114) DONE; W63 resolves 5 live v2.9.114 S25U defects verified via re |

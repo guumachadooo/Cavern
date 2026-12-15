@@ -57,14 +57,19 @@ def _utc_now() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
+def _runtime_tmp_dir() -> Path:
+    import tempfile
+    return Path("/tmp") if os.access("/tmp", os.W_OK) else Path(tempfile.gettempdir())
+
+
 def _active_subagent_state_path(workspace: Path) -> Path:
     ws_hash = hashlib.sha256(str(Path(workspace).resolve()).encode("utf-8")).hexdigest()[:12]
-    return Path("/tmp") / f".dfp_active_subagent_{ws_hash}.json"
+    return _runtime_tmp_dir() / f".dfp_active_subagent_{ws_hash}.json"
 
 
 def _active_mesh_claim_path(workspace: Path) -> Path:
     ws_hash = hashlib.sha256(str(Path(workspace).resolve()).encode("utf-8")).hexdigest()[:12]
-    return Path("/tmp") / f".dfp_active_mesh_claim_{ws_hash}.json"
+    return _runtime_tmp_dir() / f".dfp_active_mesh_claim_{ws_hash}.json"
 
 
 def _manifest_to_hashes(manifest: Mapping[str, Any]) -> dict[str, str]:

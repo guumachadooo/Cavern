@@ -1058,7 +1058,7 @@ def cmd_wave(args: argparse.Namespace, ws_root: Path) -> int:
 
 
 def cmd_qa(args: argparse.Namespace, ws_root: Path) -> int:
-    """Delegate to Universal Adversarial QA Gate & Regression Contracts Engine (`qa_gate.py`)."""
+    """Delegate to Universal Adversarial QA Gate (`qa_gate.py`: status|verify-contracts|gate|shards|prompt|fix-prompt|emit-loop|add-contract)."""
     import qa_gate  # noqa: E402
 
     sub_argv = ["--workspace", str(ws_root), *(args.extra_args or [])]
@@ -1576,7 +1576,11 @@ def main() -> None:
 
     p_qa = sub.add_parser(
         "qa",
-        help="Universal Adversarial QA Gate & Frozen Regression Contracts (status|verify-contracts|gate|prompt|fix-prompt|emit-loop|add-contract).",
+        help=(
+            "Universal Adversarial QA Gate & Frozen Regression Contracts "
+            "(status|verify-contracts|gate|shards|prompt|fix-prompt|emit-loop|add-contract; "
+            "supports --sharded, --round, --callers-json, --files, --verify-receipt)."
+        ),
     )
     p_qa.add_argument("extra_args", nargs=argparse.REMAINDER)
 

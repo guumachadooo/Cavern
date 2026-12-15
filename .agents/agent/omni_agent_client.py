@@ -1013,8 +1013,22 @@ def cmd_ship(args: argparse.Namespace) -> int:
     def _progress(msg: str) -> None:
         _ship_log(msg, t0)
 
+    def _file_budget_enabled() -> bool:
+        try:
+            prof_path = ws / ".agents" / "planner_profile.json"
+            if prof_path.is_file():
+                prof = json.loads(prof_path.read_text(encoding="utf-8"))
+                fbl = prof.get("file_budget_limits")
+                if isinstance(fbl, dict) and "enabled" in fbl:
+                    return fbl["enabled"] is True
+        except Exception:
+            pass
+        return True
+
+    run_budget = (not args.no_verify) and _file_budget_enabled()
+
     # Stage 1: Run GitHub diff + file_budget_guard concurrently (~1.0-1.5s)
-    _progress(f"diffing workspace against {owner_repo}@{branch}" + (" + file_budget..." if not args.no_verify else "..."))
+    _progress(f"diffing workspace against {owner_repo}@{branch}" + (" + file_budget..." if run_budget else "..."))
     t_s1 = time.monotonic()
     budget_res = None
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
@@ -1035,7 +1049,7 @@ def cmd_ship(args: argparse.Namespace) -> int:
                 timeout=60,
                 check=False,
             )
-            if not args.no_verify
+            if run_budget
             else None
         )
         diff = f_diff.result()

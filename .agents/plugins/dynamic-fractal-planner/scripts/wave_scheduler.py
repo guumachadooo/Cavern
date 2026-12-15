@@ -532,7 +532,8 @@ def _git_common_dir(repo: Path) -> Path:
                 return gd if gd.is_absolute() else (r / gd).resolve()
         except Exception:
             pass
-    fallback = Path(f"/tmp/.agy_leases_{hashlib.sha256(str(r).encode('utf-8', errors='ignore')).hexdigest()[:12]}")
+    import tempfile
+    fallback = Path(tempfile.gettempdir()) / f".agy_leases_{hashlib.sha256(str(r).encode('utf-8', errors='ignore')).hexdigest()[:12]}"
     fallback.mkdir(parents=True, exist_ok=True)
     return fallback
 

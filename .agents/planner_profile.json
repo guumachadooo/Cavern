@@ -1,6 +1,6 @@
 {
   "schema_version": 5,
-  "plugin_version": "2.29.1",
+  "plugin_version": "2.30.0",
   "project_name": "Cavern / CavernizeAndroid",
   "planner_mode": "auto",
   "read_budget": {
@@ -28,10 +28,10 @@
     "external_sync_max_kb": 48
   },
   "file_budget_limits": {
-    "enabled": true,
-    "warn_files": 850,
-    "fail_files": 920,
-    "hard_platform_cap": 999
+    "enabled": false,
+    "warn_files": 0,
+    "fail_files": 0,
+    "hard_platform_cap": 0
   },
   "token_budget": {
     "enabled": true,

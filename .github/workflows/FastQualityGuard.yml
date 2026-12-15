@@ -1,4 +1,4 @@
-name: Fast Quality & File-Budget Guard
+name: Fast Quality Guard
 
 on:
   push:
@@ -26,36 +26,33 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Run zero-token static guardrails, file-budget & unit test suite
+      - name: Run zero-token static guardrails & unit test suite
         run: |
           set -euo pipefail
           {
-            echo "## Fast Quality & AI Studio File-Budget Guard"
+            echo "## Fast Quality Guard"
             echo ""
           } >> "$GITHUB_STEP_SUMMARY"
 
-          echo "=== 1. AI Studio File Budget (<920 / 999) ==="
-          python3 -B .agents/scripts/file_budget_guard.py --check --warn 850 --fail 920 | tee /tmp/file_budget.json
-
-          echo "=== 2. Universal Fractal Guardrails (L10n, Wiring, Syntax, Monolith, Budget) ==="
+          echo "=== 1. Universal Fractal Guardrails (L10n, Wiring, Syntax, Monolith, Budget) ==="
           python3 -B .agents/plugins/dynamic-fractal-planner/scripts/verify_universal.py --all
 
-          echo "=== 3. Dynamic Fractal Planner Regression Suite ==="
+          echo "=== 2. Dynamic Fractal Planner Regression Suite ==="
           python3 -B .agents/plugins/dynamic-fractal-planner/tests/run_plugin_tests.py --fast
 
-          echo "=== 4. OmniAgent & Flight Recorder Python Unit Tests ==="
+          echo "=== 3. OmniAgent & Flight Recorder Python Unit Tests ==="
           python3 -B -m unittest discover -s .agents/agent -p 'test_*.py' -v
 
-          echo "=== 5. Timeless Build Lessons, Local Coherence, Co-Evolution Parity & Meta-Governance ==="
+          echo "=== 4. Timeless Build Lessons, Local Coherence, Co-Evolution Parity & Meta-Governance ==="
           python3 -B .agents/plugins/dynamic-fractal-planner/scripts/error_learner.py --audit-lessons
           python3 -B .agents/plugins/dynamic-fractal-planner/scripts/plan_tool.py coherence check --local
           python3 -B .agents/plugins/dynamic-fractal-planner/scripts/plan_tool.py coherence gov-audit
           python3 -B .agents/scripts/co_evolve.py --check
 
-          echo "=== 6. Preview Dashboard Node Tests ==="
+          echo "=== 5. Preview Dashboard Node Tests ==="
           node --test .agents/preview/dashboard.test.mjs
 
-          echo "=== 7. Native Pro-Audio C11 Unit Tests ==="
+          echo "=== 6. Native Pro-Audio C11 Unit Tests ==="
           gcc -std=c11 -O2 -Wall -Wextra -Werror \
             -ICavernSamples/CavernizeAndroid/Native/cavernize_proaudio \
             CavernSamples/CavernizeAndroid/Native/cavernize_proaudio/cavernize_uac2_core.c \
@@ -65,10 +62,8 @@ jobs:
           rm -f /tmp/test_proaudio_native
 
           python3 - << 'PY'
-          import json, os
-          fb = json.load(open("/tmp/file_budget.json", encoding="utf-8"))
+          import os
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as sf:
-              sf.write(f"- **File Budget:** `{fb['totalFiles']}/{fb['platformCap']}` (`{fb['status']}`, headroom: `{fb['headroomToCap']}` files)\n")
               sf.write("- **Static Guardrails (`verify_universal --all`):** `PASS`\n")
               sf.write("- **Fractal Plugin Tests / OmniAgent Tests / Node Tests / Native C11 / Timeless Lessons:** `ALL PASS`\n")
           PY

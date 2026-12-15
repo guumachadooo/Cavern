@@ -162,12 +162,17 @@ def _find_blocked_vendor(model: str, blocked_patterns: list[str]) -> str:
     return ""
 
 
+def _is_hydrogen_xhigh(model: str) -> bool:
+    ml = (model or "").strip().lower()
+    return "hydrogen" in ml and "xhigh" in ml
+
+
 def _is_google_medium_model(model: str, sub_cfg: dict[str, Any]) -> bool:
     ml = (model or "").strip().lower()
     if not ml:
         return False
     swarm_med = str(sub_cfg.get("swarm_medium_model") or "gemini-4-hydrogen-medium").strip().lower()
-    return ml == swarm_med or (ml.startswith("gemini-") and ml.endswith("-medium"))
+    return ml == swarm_med or ml == "gemini-4-neon-medium" or (ml.startswith("gemini-") and ml.endswith("-medium"))
 
 
 def _check_invoke_subagent(
@@ -189,6 +194,11 @@ def _check_invoke_subagent(
         return None
 
     model = str(args.get("Model") or args.get("model") or "").strip()
+    if model and _is_hydrogen_xhigh(model):
+        return (
+            f"DENY|no_hydrogen_xhigh: `{model}` is forbidden across all stages -> substitute `gemini-4-neon-medium`.",
+            "DENY:no_hydrogen_xhigh",
+        )
     blocked_patterns = list(cfg.get("blocked_model_patterns") or [])
     if cfg.get("enforce_google_only", True) and model:
         hit = _find_blocked_vendor(model, blocked_patterns)
@@ -282,6 +292,11 @@ def _check_swarm(
         return None
 
     model = str(args.get("model") or args.get("Model") or "").strip()
+    if model and _is_hydrogen_xhigh(model):
+        return (
+            f"DENY|no_hydrogen_xhigh: `{model}` is forbidden across all stages -> substitute `gemini-4-neon-medium`.",
+            "DENY:no_hydrogen_xhigh",
+        )
     blocked_patterns = list(cfg.get("blocked_model_patterns") or [])
     if cfg.get("enforce_google_only", True) and model:
         hit = _find_blocked_vendor(model, blocked_patterns)
@@ -329,15 +344,26 @@ def _check_define_subagent(args: dict[str, Any], cfg: dict[str, Any]) -> tuple[s
             "DENY|sub_subagent: `define_subagent(EnableSubagentTools=true)` disabled (`allow_nesting=false`).",
             "DENY:define_sub_disabled",
         )
+    model = str(args.get("Model") or args.get("model") or "").strip()
+    if model and _is_hydrogen_xhigh(model):
+        return (
+            f"DENY|no_hydrogen_xhigh: `{model}` is forbidden across all stages -> substitute `gemini-4-neon-medium`.",
+            "DENY:no_hydrogen_xhigh",
+        )
+    sys_txt = str(args.get("SystemPrompt") or args.get("systemPrompt") or "")
+    for m in WORKFLOW_MODEL_RE.findall(sys_txt):
+        if _is_hydrogen_xhigh(m):
+            return (
+                f"DENY|no_hydrogen_xhigh: `{m}` is forbidden across all stages -> substitute `gemini-4-neon-medium`.",
+                "DENY:no_hydrogen_xhigh",
+            )
     blocked_patterns = list(cfg.get("blocked_model_patterns") or [])
     if cfg.get("enforce_google_only", True):
-        model = str(args.get("Model") or args.get("model") or "").strip()
         if model and (hit := _find_blocked_vendor(model, blocked_patterns)):
             return (
                 f"DENY|google_only: blocked non-Google model `{model}` (matched `{hit}`).",
                 f"DENY:define_google_only:{hit}",
             )
-        sys_txt = str(args.get("SystemPrompt") or args.get("systemPrompt") or "")
         for m in WORKFLOW_MODEL_RE.findall(sys_txt):
             if (hit := _find_blocked_vendor(m, blocked_patterns)):
                 return (
@@ -356,7 +382,7 @@ _WORKFLOW_HEAVY_RE = re.compile(
     r"git\s+(?:-C\s+\S+\s+)?(?:push|commit)\b)",
     re.IGNORECASE,
 )
-_ALLOWED_GOOGLE_MODELS = frozenset({"flash_lite", "flash", "pro", "inherit"})
+_ALLOWED_GOOGLE_MODELS = frozenset({"flash_lite", "flash", "pro", "inherit", "gemini-4-neon-medium"})
 _ALLOWED_SUBPROCESS_SCRIPTS = frozenset({"plan_tool.py", "repo_map.py", "file_budget_guard.py"})
 _ALLOWED_GIT_SUBCMDS = frozenset({"status", "diff", "log", "rev-parse"})
 _DANGEROUS_BUILTINS = frozenset({"eval", "exec", "__import__"})
@@ -946,6 +972,11 @@ class _WorkflowAstAuditor(ast.NodeVisitor):
             )
         model = val.strip()
         ml = model.lower()
+        if _is_hydrogen_xhigh(model):
+            return (
+                f"DENY|no_hydrogen_xhigh: `{model}` is forbidden across all stages -> substitute `gemini-4-neon-medium`.",
+                "DENY:no_hydrogen_xhigh",
+            )
         blocked_patterns = list(self.cfg.get("blocked_model_patterns") or [])
         if self.cfg.get("enforce_google_only", True):
             hit = _find_blocked_vendor(model, blocked_patterns)
@@ -1032,10 +1063,18 @@ class _WorkflowAstAuditor(ast.NodeVisitor):
                     f"DENY|workflow_explicit_model: forbidden dynamic execution builtin `{short}(...)` in workflow.",
                     "DENY:workflow_explicit_model",
                 )
-            # 2. agent(...) enforcement
+            # 2. agent(...) enforcement + any AST model= string literal guard
             if cname == "agent" or (isinstance(call.func, ast.Attribute) and call.func.attr == "agent"):
                 if (hit := self._audit_agent_call(call, fn_name)):
                     return hit
+            else:
+                for kw in call.keywords:
+                    if kw.arg == "model" and isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str):
+                        if _is_hydrogen_xhigh(kw.value.value):
+                            return (
+                                f"DENY|no_hydrogen_xhigh: `{kw.value.value.strip()}` is forbidden across all stages -> substitute `gemini-4-neon-medium`.",
+                                "DENY:no_hydrogen_xhigh",
+                            )
             # 3. Strict subprocess / os / asyncio process allowlist
             if (hit := self._audit_subprocess_call(call, cname, fn_name)):
                 return hit

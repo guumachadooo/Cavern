@@ -679,6 +679,20 @@ def check_code_weight(
     fitness_ratchet.check_code_weight_ratchet(repo, files, profile, fail_sink, warns, scan_all=scan_all)
 
 
+def check_partial_class_ratchet(
+    repo: Path,
+    profile: dict[str, Any],
+    fails: list[str],
+    warns: list[str],
+) -> None:
+    """Enforce aggregated `partial` God-Class ratchet when enabled in `code_weight_limits`."""
+    try:
+        import fitness_ratchet  # noqa: E402
+    except Exception:
+        return
+    fitness_ratchet.check_partial_class_ratchet(repo, profile, fails, warns)
+
+
 def check_fitness_rules(
     repo: Path,
     files: list[str],
@@ -942,7 +956,7 @@ def check_file_budget(
         return
     warn_files = int(fb.get("warn_files") or 850)
     fail_files = int(fb.get("fail_files") or 950)
-    cap_label = int(fb.get("hard_platform_cap") or 999)
+    cap_label = int(fb.get("hard_platform_cap") or fb.get("hard_cap_files") or 999)
     extra_ignore = {str(d).strip() for d in (fb.get("ignore_dirs") or []) if str(d).strip()}
     skip_dirs = set(SKIP_DISCOVERY_DIRS) | {".playwright-cli", ".aistudio"} | extra_ignore
 
@@ -1211,6 +1225,13 @@ def _vc_memory_weight(ctx: dict[str, Any]) -> None:
 @verify_check("code_weight", scope="static", cost_ms=15)
 def _vc_code_weight(ctx: dict[str, Any]) -> None:
     check_code_weight(ctx["repo"], ctx["files"], ctx["profile"], ctx["warns"], fails=ctx["fails"], scan_all=ctx["scan_all"])
+
+
+@verify_check("partial_class_ratchet", scope="static", cost_ms=40)
+def _vc_partial_class_ratchet(ctx: dict[str, Any]) -> None:
+    import fitness_ratchet  # noqa: E402
+
+    fitness_ratchet.check_partial_class_ratchet(ctx["repo"], ctx["profile"], ctx["fails"], ctx["warns"])
 
 
 @verify_check("fitness_rules", scope="static", cost_ms=20)

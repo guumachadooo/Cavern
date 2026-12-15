@@ -85,6 +85,7 @@ VERIFY_CHECK_TIERS: dict[str, str] = {
     "orphan_calls": "T2",
     "memory_weight": "T2",
     "code_weight": "T2",
+    "partial_class_ratchet": "T2",
 }
 
 GUARD_RULE_TIERS: dict[str, str] = {
@@ -847,8 +848,11 @@ def run_gov_audit(
     if not (int(bp_cfg.get("mini_max_lines") or 35) < int(bp_cfg.get("compact_max_lines") or 65) < int(bp_cfg.get("max_lines") or 350)):
         fails.append("META_GOV|Invalid blueprint format line caps (expected mini < compact < full).")
     fb = prof.get("file_budget_limits") if isinstance(prof.get("file_budget_limits"), dict) else {}
-    if fb and not (int(fb.get("warn_files", 850)) < int(fb.get("fail_files", 920)) <= int(fb.get("hard_cap_files", 999))):
-        fails.append("META_GOV|Invalid file_budget_limits thresholds (expected warn < fail <= cap).")
+    if fb and fb.get("enabled", True):
+        raw_cap = fb.get("hard_platform_cap") if fb.get("hard_platform_cap") is not None else fb.get("hard_cap_files")
+        hard_cap = int(raw_cap if raw_cap is not None else 999)
+        if not (int(fb.get("warn_files", 850)) < int(fb.get("fail_files", 920)) <= hard_cap):
+            fails.append("META_GOV|Invalid file_budget_limits thresholds (expected warn < fail <= cap).")
 
     # 6. Timed WONTFIX registry
     hub_path = repo / coherence_engine.COHERENCE_HUB_REL
