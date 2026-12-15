@@ -1503,10 +1503,20 @@ def main() -> None:
             return
 
         _ensure_paths()
-        from planner_state import load_project_profile, resolve_repo_root  # noqa: E402
+        from planner_state import load_project_profile, resolve_workspace_status  # noqa: E402
         from schema_migrations import resolve_delegation_config  # noqa: E402
 
-        repo = resolve_repo_root(payload)
+        repo, missing_ws, _ = resolve_workspace_status(payload)
+        if missing_ws:
+            _deny("DENY|JAIL:missing_workspace_root", payload=payload, repo=repo, rule_sig="DENY:workspace_jail_delegation")
+            return
+        import workspace_jail  # noqa: E402
+
+        ok_jail, jail_reason = workspace_jail.check_jailed_delegation(name, args, repo)
+        if not ok_jail:
+            _deny(jail_reason, payload=payload, repo=repo, rule_sig="DENY:workspace_jail_delegation")
+            return
+
         profile = load_project_profile(repo)
         cfg = resolve_delegation_config(profile)
         if not cfg.get("enabled", True):
@@ -1547,4 +1557,7 @@ if __name__ == "__main__":
             record_hook_exception("planner_guard_delegation.py", exc)
         except Exception:
             pass
-        _allow()
+        if os.environ.get("PLANNER_WORKSPACE_JAIL", "").strip().lower() in ("1", "true", "yes", "strict"):
+            print('{"decision":"deny","reason":"DENY|JAIL:hook_exception"}')
+        else:
+            _allow()

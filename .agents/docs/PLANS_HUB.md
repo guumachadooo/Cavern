@@ -13,7 +13,7 @@
 - **Anti-Regression & Live S25U Discipline:** Never regress verified `v2.9.80–v2.9.82` fixes (`EnableFullScreenRenderEffectBlur=false`, Scarlett dual-watermark RT `<10 ms` duplex & bit-exact bypass, low-RAM/`:worker` ONNX isolation, `W51.1–W51.6` vocal/cache/loudness/volume guards). Verify C# probes in RAM via `omni_agent.py hot-exec` (`<3s`) before 6-min APK builds.
 
 ## 2. Prioritized Pending Work Queue (Structural Track A FIRST -> HW Track B -> App Reform Track C LAST)
-- **NEXT-CHAT PRIORITY (`FEATURE FREEZE` | `BP_SOTA_OSS_AND_FORENSIC_ARCH_REFORM.md` `W1->W3`):** (`BP_STRUCTURAL_REVITALIZATION_4WAVE` `DONE`+archived; `W64.8`+QA R1-R6 verified): **W1** DFP `v2.29.0` (`bp_schema=2` `OSS_REFS|`+license, `partial` ratchet, `W1-D` Domain-Sharded/Incremental QA, `rules/AGENTS.md<=14868B`) -> **W2** read-only 4-axis Checkup on clean `master` (0 git reconcile) -> **W3** `full` arch BP (`<850/999` files).
+- **NEXT-CHAT PRIORITY (`FEATURE FREEZE` | `Antigravity-only`, !AI Studio | `BP_SOTA_OSS_AND_FORENSIC_ARCH_REFORM.md` `W1->W3`):** (`v2.9.122` `W1-W4`/`W64.8`/`QA R1-R6` `DONE`): **W1** DFP `v2.30.0` (`bp_schema=2` `OSS_REFS|`+license, `partial` ratchet, `W1-D` Sharded QA) -> **W2** 4-axis Checkup -> **W3** `full` arch BP -> Track B S25U/Scarlett -> Stage 2 UX/HW -> Stage 3 Atmos AI -> Phase 3 `W31`.
 
 ### TRACK A | P0 — Structural, Coherence & Bug-Hunting Foundations (W56.1-W56.5, W58-W60 & W67 DONE -> Track B NEXT)
 1. **`W56.1–W56.3` (`[DONE | DFP v2.21.1–v2.22.5]` — `BP_ECOSYSTEM_COHERENCE_AND_SELF_GOVERNANCE.md`):** `PLANNER_REEXEC=1`, Triad parity, `shlex` guard, `<1,500L` split, `COHERENCE_HUB.md` + `domains.json` + `@verify_check`, & Meta-Gov (`T0-T2` + canary + Living `CODE_ANCHORS` + Plane-2 `<=4/wk`).
