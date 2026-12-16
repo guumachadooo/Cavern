@@ -6,8 +6,10 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstring>
 #include <ctime>
+#include <memory>
 #include <mutex>
 #include <thread>
 #include <unistd.h>
@@ -51,6 +53,7 @@ struct UsbTransferToken {
     PathBLibUsbEngine* engine = nullptr;
     std::atomic<bool> detached{false};
     std::atomic<int32_t> active_xfers{0};
+    std::atomic<int32_t> active_ctrl_xfers{0};
 };
 
 struct QuarantinedUsbSession {
@@ -62,12 +65,27 @@ struct QuarantinedUsbSession {
     UsbTransferToken* token = nullptr;
 };
 
+struct CtrlTransferState {
+    PathBLibUsbEngine* engine = nullptr;
+    UsbTransferToken* token = nullptr;
+    std::mutex mtx;
+    std::condition_variable cv;
+    bool done = false;
+    int status = LIBUSB_TRANSFER_ERROR;
+    int actual_length = 0;
+    std::vector<uint8_t> buf;
+};
+
 struct PathBLibUsbEngine {
     std::mutex lifecycle_mtx;
     std::mutex ctrl_mtx;
+    std::mutex ctrl_cancel_mtx;
 
     libusb_context* ctx = nullptr;
     libusb_device_handle* devh = nullptr;
+    libusb_transfer* inflight_ctrl_xfer = nullptr;
+    bool inflight_ctrl_submitted{false};
+    bool inflight_ctrl_cancel_requested{false};
     int owned_usb_fd = -1;
     UsbTransferToken* current_token = nullptr;
     std::vector<QuarantinedUsbSession> quarantined_sessions;
@@ -669,11 +687,16 @@ struct PathBLibUsbEngine {
             struct timeval tv;
             bool draining = false;
             std::chrono::steady_clock::time_point drain_start{};
-            while (running.load(std::memory_order_acquire) || tok->active_xfers.load(std::memory_order_acquire) > 0) {
+            while (running.load(std::memory_order_acquire) ||
+                   tok->active_xfers.load(std::memory_order_acquire) > 0 ||
+                   tok->active_ctrl_xfers.load(std::memory_order_acquire) > 0) {
                 tv.tv_sec = 0;
                 tv.tv_usec = 10000; /* 10 ms poll ceiling */
                 int rc = libusb_handle_events_timeout_completed(loop_ctx, &tv, nullptr);
                 if (rc < 0 && rc != LIBUSB_ERROR_INTERRUPTED) {
+                    device_gone.store(true, std::memory_order_release);
+                    running.store(false, std::memory_order_release);
+                    cancel_inflight_ctrl_locked();
                     break;
                 }
                 if (!running.load(std::memory_order_acquire)) {
@@ -700,6 +723,197 @@ struct PathBLibUsbEngine {
         CAV_USBLOGI("Path B libusb UAC2 started: SR=%u bits=%d duplex=%d sync=%d pkts/s=%.1f",
                     target_sr, active_bits.load(), has_cap ? 1 : 0, active_sync_mode.load(), pb_pkts_per_sec);
         return 0;
+    }
+
+    static void LIBUSB_CALL on_ctrl_complete(libusb_transfer* xfer) {
+        if (!xfer) return;
+        auto* holder = static_cast<std::shared_ptr<CtrlTransferState>*>(xfer->user_data);
+        UsbTransferToken* tok = nullptr;
+        if (holder && *holder) {
+            auto st = *holder;
+            PathBLibUsbEngine* eng = st->engine;
+            tok = st->token;
+            if (eng) {
+                std::lock_guard<std::mutex> clk(eng->ctrl_cancel_mtx);
+                if (eng->inflight_ctrl_xfer == xfer) {
+                    eng->inflight_ctrl_xfer = nullptr;
+                    eng->inflight_ctrl_submitted = false;
+                    eng->inflight_ctrl_cancel_requested = false;
+                }
+            }
+            {
+                std::lock_guard<std::mutex> lk(st->mtx);
+                st->status = static_cast<int>(xfer->status);
+                st->actual_length = xfer->actual_length;
+                st->done = true;
+            }
+            st->cv.notify_all();
+        }
+        delete holder;
+        libusb_free_transfer(xfer);
+        if (tok) {
+            tok->active_ctrl_xfers.fetch_sub(1, std::memory_order_acq_rel);
+        }
+    }
+
+    void cancel_inflight_ctrl_locked() {
+        std::lock_guard<std::mutex> lk(ctrl_cancel_mtx);
+        if (inflight_ctrl_xfer && !inflight_ctrl_cancel_requested) {
+            inflight_ctrl_cancel_requested = true;
+            if (inflight_ctrl_submitted) {
+                libusb_cancel_transfer(inflight_ctrl_xfer);
+            }
+        }
+    }
+
+    int submit_cancellable_control_transfer(
+        uint8_t bmRequestType,
+        uint8_t bRequest,
+        uint16_t wValue,
+        uint16_t wIndex,
+        uint8_t* data,
+        uint16_t wLength,
+        int timeout_ms) {
+        if (!devh || !ctx) return LIBUSB_ERROR_NO_DEVICE;
+        if (stopping.load(std::memory_order_acquire) || device_gone.load(std::memory_order_acquire)) {
+            return LIBUSB_ERROR_NO_DEVICE;
+        }
+
+        auto st = std::make_shared<CtrlTransferState>();
+        st->engine = this;
+        st->buf.assign(LIBUSB_CONTROL_SETUP_SIZE + static_cast<size_t>(wLength), 0);
+        const bool is_out = (bmRequestType & LIBUSB_ENDPOINT_DIR_MASK) == LIBUSB_ENDPOINT_OUT;
+        if (is_out && data && wLength > 0) {
+            memcpy(st->buf.data() + LIBUSB_CONTROL_SETUP_SIZE, data, wLength);
+        }
+
+        libusb_transfer* xfer = libusb_alloc_transfer(0);
+        if (!xfer) return LIBUSB_ERROR_NO_MEM;
+
+        auto* holder = new std::shared_ptr<CtrlTransferState>(st);
+        libusb_fill_control_setup(st->buf.data(), bmRequestType, bRequest, wValue, wIndex, wLength);
+        libusb_fill_control_transfer(
+            xfer,
+            devh,
+            st->buf.data(),
+            &PathBLibUsbEngine::on_ctrl_complete,
+            holder,
+            static_cast<unsigned int>(timeout_ms > 0 ? timeout_ms : kScarlettControlTimeoutMs));
+
+        UsbTransferToken* tok = nullptr;
+        {
+            std::lock_guard<std::mutex> lk(ctrl_cancel_mtx);
+            tok = current_token;
+            if (stopping.load(std::memory_order_acquire) ||
+                device_gone.load(std::memory_order_acquire) ||
+                !tok ||
+                tok->detached.load(std::memory_order_acquire)) {
+                delete holder;
+                libusb_free_transfer(xfer);
+                return LIBUSB_ERROR_NO_DEVICE;
+            }
+            if (inflight_ctrl_xfer != nullptr) {
+                delete holder;
+                libusb_free_transfer(xfer);
+                return LIBUSB_ERROR_BUSY;
+            }
+            st->token = tok;
+            tok->active_ctrl_xfers.fetch_add(1, std::memory_order_acq_rel);
+            inflight_ctrl_xfer = xfer;
+            inflight_ctrl_submitted = false;
+            inflight_ctrl_cancel_requested = false;
+        }
+
+        int rc = libusb_submit_transfer(xfer);
+        if (rc != 0) {
+            {
+                std::lock_guard<std::mutex> lk(ctrl_cancel_mtx);
+                if (inflight_ctrl_xfer == xfer) {
+                    inflight_ctrl_xfer = nullptr;
+                    inflight_ctrl_submitted = false;
+                    inflight_ctrl_cancel_requested = false;
+                }
+            }
+            delete holder;
+            libusb_free_transfer(xfer);
+            tok->active_ctrl_xfers.fetch_sub(1, std::memory_order_acq_rel);
+            return rc;
+        }
+        {
+            std::lock_guard<std::mutex> lk(ctrl_cancel_mtx);
+            if (inflight_ctrl_xfer == xfer) {
+                inflight_ctrl_submitted = true;
+                if (!inflight_ctrl_cancel_requested &&
+                    (stopping.load(std::memory_order_acquire) ||
+                     device_gone.load(std::memory_order_acquire))) {
+                    inflight_ctrl_cancel_requested = true;
+                }
+                if (inflight_ctrl_cancel_requested) {
+                    libusb_cancel_transfer(xfer);
+                }
+            }
+        }
+
+        const int effective_timeout = timeout_ms > 0 ? timeout_ms : kScarlettControlTimeoutMs;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(effective_timeout);
+        bool cancel_sent = false;
+        std::chrono::steady_clock::time_point abandon_deadline{};
+
+        while (true) {
+            {
+                std::unique_lock<std::mutex> lk(st->mtx);
+                if (st->done) {
+                    if (st->status == LIBUSB_TRANSFER_COMPLETED) {
+                        int n = st->actual_length;
+                        if (!is_out && data && n > 0) {
+                            int copy_n = n < static_cast<int>(wLength) ? n : static_cast<int>(wLength);
+                            memcpy(data, st->buf.data() + LIBUSB_CONTROL_SETUP_SIZE, static_cast<size_t>(copy_n));
+                            return copy_n;
+                        }
+                        return n;
+                    }
+                    if (st->status == LIBUSB_TRANSFER_NO_DEVICE) return LIBUSB_ERROR_NO_DEVICE;
+                    if (st->status == LIBUSB_TRANSFER_CANCELLED) return LIBUSB_ERROR_INTERRUPTED;
+                    if (st->status == LIBUSB_TRANSFER_TIMED_OUT) return LIBUSB_ERROR_TIMEOUT;
+                    if (st->status == LIBUSB_TRANSFER_STALL) return LIBUSB_ERROR_PIPE;
+                    return LIBUSB_ERROR_IO;
+                }
+                st->cv.wait_for(lk, std::chrono::milliseconds(5), [&]() { return st->done; });
+                if (st->done) {
+                    continue;
+                }
+            }
+
+            if (stopping.load(std::memory_order_acquire) || device_gone.load(std::memory_order_acquire)) {
+                if (!cancel_sent) {
+                    cancel_inflight_ctrl_locked();
+                    cancel_sent = true;
+                    abandon_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(15);
+                } else if (std::chrono::steady_clock::now() >= abandon_deadline) {
+                    std::lock_guard<std::mutex> lk(ctrl_cancel_mtx);
+                    if (inflight_ctrl_xfer == xfer) {
+                        inflight_ctrl_xfer = nullptr;
+                        inflight_ctrl_submitted = false;
+                        inflight_ctrl_cancel_requested = false;
+                    }
+                    return LIBUSB_ERROR_NO_DEVICE;
+                }
+            } else if (std::chrono::steady_clock::now() >= deadline) {
+                if (!cancel_sent) {
+                    cancel_inflight_ctrl_locked();
+                    cancel_sent = true;
+                    abandon_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(15);
+                } else if (std::chrono::steady_clock::now() >= abandon_deadline) {
+                    std::lock_guard<std::mutex> lk(ctrl_cancel_mtx);
+                    if (inflight_ctrl_xfer == xfer) {
+                        inflight_ctrl_xfer = nullptr;
+                        inflight_ctrl_submitted = false;
+                        inflight_ctrl_cancel_requested = false;
+                    }
+                    return LIBUSB_ERROR_TIMEOUT;
+                }
+            }
+        }
     }
 
     int32_t scarlett2_init_step0(int32_t vendor_if, uint8_t* rx, int32_t rx_cap) {
@@ -730,8 +944,9 @@ struct PathBLibUsbEngine {
         }
         uint16_t wIndex = static_cast<uint16_t>(target_if);
         uint8_t step0_buf[84] = {0};
-        int recvd = libusb_control_transfer(devh, 0xA1, kScarlettUsbCmdInit, 0, wIndex,
-                                            step0_buf, static_cast<uint16_t>(sizeof(step0_buf)), kScarlettControlTimeoutMs);
+        int recvd = submit_cancellable_control_transfer(
+            0xA1, kScarlettUsbCmdInit, 0, wIndex,
+            step0_buf, static_cast<uint16_t>(sizeof(step0_buf)), kScarlettControlTimeoutMs);
         if (recvd == LIBUSB_ERROR_NO_DEVICE) {
             device_gone.store(true, std::memory_order_release);
             running.store(false, std::memory_order_release);
@@ -775,16 +990,22 @@ struct PathBLibUsbEngine {
             if (stopping.load(std::memory_order_acquire) || device_gone.load(std::memory_order_acquire)) {
                 return -1;
             }
-            sent = libusb_control_transfer(devh, 0x21, CAV_SCARLETT_USB_REQ_SEND, 0, wIndex,
-                                           const_cast<uint8_t*>(tx), static_cast<uint16_t>(tx_len), kScarlettControlTimeoutMs);
+            sent = submit_cancellable_control_transfer(
+                0x21, CAV_SCARLETT_USB_REQ_SEND, 0, wIndex,
+                const_cast<uint8_t*>(tx), static_cast<uint16_t>(tx_len), kScarlettControlTimeoutMs);
             if (sent == LIBUSB_ERROR_NO_DEVICE) {
                 device_gone.store(true, std::memory_order_release);
                 running.store(false, std::memory_order_release);
                 return sent;
             }
             if (sent >= 0) break;
-            /* Linux mixer_scarlett2.c parity: retry transient -EPROTO / -EPIPE / -EIO with 10ms backoff */
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            /* Linux mixer_scarlett2.c parity: retry transient -EPROTO / -EPIPE / -EIO with interruptible backoff */
+            for (int s = 0; s < 5; ++s) {
+                if (stopping.load(std::memory_order_acquire) || device_gone.load(std::memory_order_acquire)) {
+                    return -1;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            }
         }
         if (sent < 0) return sent;
         if (!rx || rx_cap < CAV_SCARLETT_PKT_HDR_SIZE) return sent;
@@ -794,15 +1015,21 @@ struct PathBLibUsbEngine {
             if (stopping.load(std::memory_order_acquire) || device_gone.load(std::memory_order_acquire)) {
                 return -1;
             }
-            recvd = libusb_control_transfer(devh, 0xA1, CAV_SCARLETT_USB_REQ_RECV, 0, wIndex,
-                                            rx, static_cast<uint16_t>(rx_cap), kScarlettControlTimeoutMs);
+            recvd = submit_cancellable_control_transfer(
+                0xA1, CAV_SCARLETT_USB_REQ_RECV, 0, wIndex,
+                rx, static_cast<uint16_t>(rx_cap), kScarlettControlTimeoutMs);
             if (recvd == LIBUSB_ERROR_NO_DEVICE) {
                 device_gone.store(true, std::memory_order_release);
                 running.store(false, std::memory_order_release);
                 return recvd;
             }
             if (recvd >= 0) break;
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            for (int s = 0; s < 5; ++s) {
+                if (stopping.load(std::memory_order_acquire) || device_gone.load(std::memory_order_acquire)) {
+                    return -1;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            }
         }
         return recvd;
     }
@@ -811,6 +1038,7 @@ struct PathBLibUsbEngine {
         usb_detach_seq.fetch_add(1, std::memory_order_seq_cst);
         device_gone.store(true, std::memory_order_seq_cst);
         running.store(false, std::memory_order_seq_cst);
+        cancel_inflight_ctrl_locked();
     }
 
     void stop() {
@@ -821,17 +1049,26 @@ struct PathBLibUsbEngine {
     void reap_quarantined_locked() {
         for (size_t idx = 0; idx < quarantined_sessions.size();) {
             auto& q = quarantined_sessions[idx];
-            if (q.token && q.token->active_xfers.load(std::memory_order_acquire) > 0 && q.ctx) {
+            if (q.token &&
+                (q.token->active_xfers.load(std::memory_order_acquire) > 0 ||
+                 q.token->active_ctrl_xfers.load(std::memory_order_acquire) > 0) &&
+                q.ctx) {
                 struct timeval tv{0, 0};
-                for (int i = 0; i < 16 && q.token->active_xfers.load(std::memory_order_acquire) > 0; ++i) {
-                    int32_t before = q.token->active_xfers.load(std::memory_order_acquire);
+                for (int i = 0; i < 16; ++i) {
+                    int32_t before = q.token->active_xfers.load(std::memory_order_acquire) +
+                                     q.token->active_ctrl_xfers.load(std::memory_order_acquire);
+                    if (before <= 0) break;
                     int rc = libusb_handle_events_timeout_completed(q.ctx, &tv, nullptr);
-                    if (rc < 0 || q.token->active_xfers.load(std::memory_order_acquire) == before) {
+                    int32_t after = q.token->active_xfers.load(std::memory_order_acquire) +
+                                    q.token->active_ctrl_xfers.load(std::memory_order_acquire);
+                    if (rc < 0 || after == before) {
                         break;
                     }
                 }
             }
-            if (!q.token || q.token->active_xfers.load(std::memory_order_acquire) <= 0) {
+            if (!q.token ||
+                (q.token->active_xfers.load(std::memory_order_acquire) <= 0 &&
+                 q.token->active_ctrl_xfers.load(std::memory_order_acquire) <= 0)) {
                 for (auto* x : q.xfers) {
                     if (x) libusb_free_transfer(x);
                 }
@@ -866,6 +1103,7 @@ struct PathBLibUsbEngine {
         if (current_token) {
             current_token->detached.store(true, std::memory_order_release);
         }
+        cancel_inflight_ctrl_locked();
 
         bool gone = device_gone.load(std::memory_order_acquire);
         const int drain_ceiling_ms = gone ? kUsbDetachedDrainCeilingMs : kUsbDrainCeilingMs;
@@ -894,10 +1132,13 @@ struct PathBLibUsbEngine {
         /* Drain all cancelled URBs up to bounded ceiling (150ms on USB_DETACHED, 1200ms normal) until active_xfers <= 0 */
         if (event_thread.joinable()) {
             event_thread.join();
-        } else if (ctx && current_token && current_token->active_xfers.load(std::memory_order_acquire) > 0) {
+        } else if (ctx && current_token &&
+                   (current_token->active_xfers.load(std::memory_order_acquire) > 0 ||
+                    current_token->active_ctrl_xfers.load(std::memory_order_acquire) > 0)) {
             auto drain_start = std::chrono::steady_clock::now();
             struct timeval tv;
-            while (current_token->active_xfers.load(std::memory_order_acquire) > 0) {
+            while (current_token->active_xfers.load(std::memory_order_acquire) > 0 ||
+                   current_token->active_ctrl_xfers.load(std::memory_order_acquire) > 0) {
                 auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                     std::chrono::steady_clock::now() - drain_start).count();
                 if (elapsed_ms >= drain_ceiling_ms) {
@@ -915,7 +1156,10 @@ struct PathBLibUsbEngine {
         const int32_t remaining_xfers = current_token
             ? current_token->active_xfers.load(std::memory_order_acquire)
             : 0;
-        const bool safe_to_free = (remaining_xfers <= 0);
+        const int32_t remaining_ctrl = current_token
+            ? current_token->active_ctrl_xfers.load(std::memory_order_acquire)
+            : 0;
+        const bool safe_to_free = (remaining_xfers <= 0 && remaining_ctrl <= 0);
 
         if (safe_to_free) {
             for (auto* x : out_xfers) {
@@ -982,6 +1226,12 @@ struct PathBLibUsbEngine {
             q.buffers = std::move(xfer_buffers);
             quarantined_sessions.push_back(std::move(q));
 
+            {
+                std::lock_guard<std::mutex> clk(ctrl_cancel_mtx);
+                inflight_ctrl_xfer = nullptr;
+                inflight_ctrl_submitted = false;
+                inflight_ctrl_cancel_requested = false;
+            }
             std::lock_guard<std::mutex> ctrl_lock(ctrl_mtx);
             claimed_vendor_if = -1;
             devh = nullptr;

@@ -63,6 +63,7 @@ DEFAULT_DELEGATION_CONFIG: dict[str, Any] = {
     "require_explicit_model": True,
     "prefer_cheap_models": True,
     "enforce_google_only": True,
+    "ban_pro_xhigh_alias": True,
     "exempt_subagent_types": ["image-generator"],
     "model_tiers": {
         "trivial": "flash_lite",

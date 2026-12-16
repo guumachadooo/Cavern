@@ -7261,6 +7261,57 @@ RunTest("T87_QA6_NeuralOrchestrator_BuildPreviewPlan_PlayerStudioParity", () => 
         "T87: BuildPreviewPlan with empty InstalledModelPaths must stay non-runnable without disk fallback");
 });
 
+RunTest("T88_W1_PoseSeqlock_MultithreadedZeroTear", () => {
+    PoseSeqlock seqlock = new();
+    seqlock.SetPose(new Vector3(1f, 2f, 3f), new Vector3(0.5f, 1.5f, 2.5f));
+    seqlock.SetEnvironmentSize(new Vector3(5f, 6f, 7f));
+    using CancellationTokenSource cts = new();
+    int tornCount = 0;
+    long totalReads = 0;
+
+    Task writer1 = Task.Run(() => {
+        int step = 1;
+        while (!cts.IsCancellationRequested) {
+            float v = (step % 10000) + 1f;
+            seqlock.SetPose(new Vector3(v, v * 2f, v * 3f), new Vector3(v * 0.5f, v * 1.5f, v * 2.5f));
+            step++;
+        }
+    });
+    Task writer2 = Task.Run(() => {
+        int step = 1;
+        while (!cts.IsCancellationRequested) {
+            float e = 5f + (step % 500);
+            seqlock.SetEnvironmentSize(new Vector3(e, e + 1f, e + 2f));
+            step++;
+        }
+    });
+
+    Task[] readers = new Task[4];
+    for (int r = 0; r < readers.Length; r++) {
+        readers[r] = Task.Run(() => {
+            for (int i = 0; i < 30000; i++) {
+                SpatialGeometrySnapshot snap = seqlock.ReadSnapshot();
+                Vector3 p = snap.ListenerPosition;
+                Vector3 rot = snap.ListenerRotation;
+                Vector3 env = snap.EnvironmentSize;
+                if (MathF.Abs(p.Y - p.X * 2f) > 1e-4f || MathF.Abs(p.Z - p.X * 3f) > 1e-4f ||
+                    MathF.Abs(rot.Y - rot.X * 3f) > 1e-4f || MathF.Abs(rot.Z - rot.X * 5f) > 1e-4f ||
+                    MathF.Abs(env.Y - (env.X + 1f)) > 1e-4f || MathF.Abs(env.Z - (env.X + 2f)) > 1e-4f) {
+                    Interlocked.Increment(ref tornCount);
+                }
+                Interlocked.Increment(ref totalReads);
+            }
+        });
+    }
+
+    Task.WaitAll(readers);
+    cts.Cancel();
+    Task.WaitAll(writer1, writer2);
+
+    Assert(totalReads == 120000, $"T88: expected 120000 reads, got {totalReads}");
+    Assert(tornCount == 0, $"T88: PoseSeqlock observed {tornCount} torn Vector3 snapshots!");
+});
+
 if (!string.IsNullOrEmpty(testFilter) && passed == 0) {
     Console.WriteLine($"NO_CS_TESTS_MATCHED filter='{testFilter}'");
     return 0;
@@ -10154,10 +10205,17 @@ def _py_stage40_qa4_resampler_ui_disk_io_subtitle_cache_and_docs() -> None:
         assert "committed clean on master" not in txt and "0 git reconcile" not in txt and "shipped clean; 0 git reconcile" not in txt, (
             f"QA4: {rel} still contains stale committed-clean / 0-git-reconcile claims"
         )
-    bp4_txt = (REPO_ROOT / ".agents/docs/blueprints/BP_STRUCTURAL_REVITALIZATION_4WAVE.md").read_text(encoding="utf-8")
-    assert "status=PARTIAL" in bp4_txt and "completed_waves=W1,W2,W3,W4" in bp4_txt, (
-        "QA4: BP_STRUCTURAL_REVITALIZATION_4WAVE.md must reflect status=PARTIAL & completed_waves=W1,W2,W3,W4"
-    )
+    bp4_path = REPO_ROOT / ".agents/docs/blueprints/BP_STRUCTURAL_REVITALIZATION_4WAVE.md"
+    if bp4_path.is_file():
+        bp4_txt = bp4_path.read_text(encoding="utf-8")
+        assert "status=PARTIAL" in bp4_txt and "completed_waves=W1,W2,W3,W4" in bp4_txt, (
+            "QA4: BP_STRUCTURAL_REVITALIZATION_4WAVE.md must reflect status=PARTIAL & completed_waves=W1,W2,W3,W4"
+        )
+    else:
+        ledger_txt = (REPO_ROOT / ".agents/docs/archive/BLUEPRINTS_DONE_LEDGER.md").read_text(encoding="utf-8")
+        assert "BP_ARCHIVED|id=BP_STRUCTURAL_REVITALIZATION_4WAVE|status=DONE" in ledger_txt, (
+            "QA4: BP_STRUCTURAL_REVITALIZATION_4WAVE must be archived as DONE in BLUEPRINTS_DONE_LEDGER.md"
+        )
 
 
 def _py_stage41_qa5_extractor_buildplan_offui_and_cache_warmed_unsubscribe() -> None:
@@ -10286,6 +10344,443 @@ def _py_stage42_qa6_offui_neural_prep_studio_soundhub_sync_and_cache_lock() -> N
     )
 
 
+def _py_stage43_w1_rt_snapshot_stop_order_and_async_scarlett_xfer() -> None:
+    """Verify W1 fixes: AudioBackendSnapshot, Stop()->Join->Reset order, PoseSeqlock, and C++17 async cancellable scarlett2_xfer (<25ms teardown)."""
+    import tempfile
+    android_audio = REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Audio"
+    snap_cs = _strip_cs_comments_and_strings((android_audio / "AudioBackendSnapshot.cs").read_text(encoding="utf-8"))
+    for tok in ("internal sealed class AudioBackendSnapshot", "ActiveProAudioBackendKind Backend", "int HwSampleRate", "int DspSampleRate", "bool Matches("):
+        assert tok in snap_cs, f"W1: AudioBackendSnapshot.cs missing '{tok}'"
+
+    ao_cs = _strip_cs_comments_and_strings((android_audio / "AndroidAudioOutput.cs").read_text(encoding="utf-8"))
+    for tok in (
+        "AudioBackendSnapshot backendSnapshot = AudioBackendSnapshot.Default;",
+        "volatile ActiveProAudioBackendKind activeBackend",
+        "long lifecycleGeneration;",
+        "volatile bool renderThreadActive;",
+        "int activeRenderThreadId;",
+        "Volatile.Read(ref backendSnapshot)",
+        "Volatile.Write(ref backendSnapshot,",
+        "if (!running && !renderThreadActive)",
+        "if (!renderThreadActive)",
+    ):
+        assert tok in ao_cs, f"W1: AndroidAudioOutput.cs missing '{tok}'"
+    assert "SyncBackendSnapshotRatesIfChanged" not in ao_cs, (
+        "W1: AudioLoop/Telemetry must NOT lock lifecycleLock/alloc via SyncBackendSnapshotRatesIfChanged"
+    )
+    assert "snap.DspSampleRate" not in ao_cs, (
+        "W1: RT WriteBlockZeroGc must read Volatile.Read(ref dspSampleRate), never stale snap.DspSampleRate"
+    )
+    assert "Volatile.Read(ref dspSampleRate)" in ao_cs and "Volatile.Read(ref activeHalBurstFrames)" in ao_cs, (
+        "W1: AndroidAudioOutput must read dspSampleRate and activeHalBurstFrames via Volatile.Read"
+    )
+    assert "Volatile.Write(ref dspSampleRate," in ao_cs, "W1: dspSampleRate must publish via Volatile.Write"
+    m_start = re.search(r"public\s+void\s+Start\s*\(\s*\)\s*\{([\s\S]*?)^    \}", ao_cs, re.M)
+    assert m_start and "renderThreadActive ||" in m_start.group(1) and "activeRenderThreadId" in m_start.group(1) and "lifecycleGeneration++" in m_start.group(1), (
+        "W1: Start() must guard against renderThreadActive, increment lifecycleGeneration, and stamp activeRenderThreadId"
+    )
+    m_stop = re.search(r"public\s+void\s+Stop\s*\(\s*\)\s*\{([\s\S]*?)^    \}", ao_cs, re.M)
+    assert m_stop, "W1: Stop() missing in AndroidAudioOutput.cs"
+    stop_body = m_stop.group(1)
+    assert "lifecycleGeneration != stopGen || running" in stop_body, (
+        "W1: Stop() phase-2 must bail when concurrent Start() incremented lifecycleGeneration"
+    )
+    idx_native = stop_body.find("StopNativeBackendLocked()")
+    idx_join = stop_body.find("threadToJoin.Join(1000)")
+    idx_reset = stop_body.find("spscRingHandoff.Reset()")
+    assert 0 <= idx_native < idx_join < idx_reset, (
+        f"W1: Stop() must execute StopNativeBackendLocked() -> threadToJoin.Join(1000) -> spscRingHandoff.Reset(), got {idx_native}, {idx_join}, {idx_reset}"
+    )
+
+    rpe_cs = _strip_cs_comments_and_strings((REPO_ROOT / "CavernSamples" / "Reusable" / "Cavernize.Logic" / "Rendering" / "RealtimePlayerEngine.cs").read_text(encoding="utf-8"))
+    pipe_cs = _strip_cs_comments_and_strings((REPO_ROOT / "CavernSamples" / "Reusable" / "Cavernize.Logic" / "Rendering" / "RealtimePlayerEngine.SpatialPipeline.cs").read_text(encoding="utf-8"))
+    assert "readonly PoseSeqlock poseSeqlock = new();" in rpe_cs, "W1: RealtimePlayerEngine must own PoseSeqlock"
+    assert "SpatialGeometrySnapshot geom = poseSeqlock.ReadSnapshot();" in pipe_cs, "W1: ApplyLiveParameters must read SpatialGeometrySnapshot atomically"
+    assert "void SetupOutputLayout(Vector3? envSizeOverride = null)" in pipe_cs and "void SyncExternalizationLocked(Vector3? envSizeOverride = null)" in pipe_cs, (
+        "W1: SetupOutputLayout and SyncExternalizationLocked must accept envSizeOverride"
+    )
+
+    cxx = shutil.which("g++") or shutil.which("clang++")
+    if cxx is None:
+        return
+    nat_dir = REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Native" / "cavernize_proaudio"
+    with tempfile.TemporaryDirectory(prefix="cavern_w1_libusb_") as td:
+        tdir = Path(td)
+        mock_h = tdir / "libusb.h"
+        mock_h.write_text(r'''#pragma once
+#include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+#define LIBUSB_CALL
+#define LIBUSB_CONTROL_SETUP_SIZE 8
+#define LIBUSB_DT_CONFIG 0x02
+#define LIBUSB_ENDPOINT_DIR_MASK 0x80
+#define LIBUSB_ENDPOINT_OUT 0x00
+#define LIBUSB_OPTION_NO_DEVICE_DISCOVERY 2
+#define LIBUSB_SPEED_HIGH 3
+enum libusb_error {
+    LIBUSB_SUCCESS = 0,
+    LIBUSB_ERROR_IO = -1,
+    LIBUSB_ERROR_INVALID_PARAM = -2,
+    LIBUSB_ERROR_ACCESS = -3,
+    LIBUSB_ERROR_NO_DEVICE = -4,
+    LIBUSB_ERROR_NOT_FOUND = -5,
+    LIBUSB_ERROR_BUSY = -6,
+    LIBUSB_ERROR_TIMEOUT = -7,
+    LIBUSB_ERROR_OVERFLOW = -8,
+    LIBUSB_ERROR_PIPE = -9,
+    LIBUSB_ERROR_INTERRUPTED = -10,
+    LIBUSB_ERROR_NO_MEM = -11,
+    LIBUSB_ERROR_NOT_SUPPORTED = -12
+};
+enum libusb_transfer_status {
+    LIBUSB_TRANSFER_COMPLETED = 0,
+    LIBUSB_TRANSFER_ERROR = 1,
+    LIBUSB_TRANSFER_TIMED_OUT = 2,
+    LIBUSB_TRANSFER_CANCELLED = 3,
+    LIBUSB_TRANSFER_STALL = 4,
+    LIBUSB_TRANSFER_NO_DEVICE = 5
+};
+struct libusb_context;
+struct libusb_device;
+struct libusb_device_handle;
+struct libusb_iso_packet_descriptor {
+    unsigned int length;
+    unsigned int actual_length;
+    enum libusb_transfer_status status;
+};
+struct libusb_transfer;
+typedef void (LIBUSB_CALL *libusb_transfer_cb_fn)(struct libusb_transfer* transfer);
+struct libusb_transfer {
+    struct libusb_device_handle* dev_handle;
+    uint8_t flags;
+    unsigned char endpoint;
+    unsigned char type;
+    unsigned int timeout;
+    enum libusb_transfer_status status;
+    int length;
+    int actual_length;
+    libusb_transfer_cb_fn callback;
+    void* user_data;
+    unsigned char* buffer;
+    int num_iso_packets;
+    struct libusb_iso_packet_descriptor iso_packet_desc[1];
+};
+struct libusb_interface_descriptor { uint8_t bInterfaceNumber; };
+struct libusb_interface { const struct libusb_interface_descriptor* altsetting; int num_altsetting; };
+struct libusb_config_descriptor { uint8_t bNumInterfaces; uint16_t wTotalLength; const struct libusb_interface* interface; };
+int libusb_set_option(struct libusb_context* ctx, int option, ...);
+int libusb_init(struct libusb_context** ctx);
+void libusb_exit(struct libusb_context* ctx);
+int libusb_wrap_sys_device(struct libusb_context* ctx, intptr_t sys_dev, struct libusb_device_handle** dev_handle);
+void libusb_close(struct libusb_device_handle* dev_handle);
+struct libusb_device* libusb_get_device(struct libusb_device_handle* dev_handle);
+int libusb_get_device_speed(struct libusb_device* dev);
+int libusb_get_descriptor(struct libusb_device_handle* dev, uint8_t desc_type, uint8_t desc_index, unsigned char* data, int length);
+int libusb_get_active_config_descriptor(struct libusb_device* dev, struct libusb_config_descriptor** config);
+void libusb_free_config_descriptor(struct libusb_config_descriptor* config);
+int libusb_set_auto_detach_kernel_driver(struct libusb_device_handle* dev, int enable);
+int libusb_claim_interface(struct libusb_device_handle* dev, int iface);
+int libusb_release_interface(struct libusb_device_handle* dev, int iface);
+int libusb_set_interface_alt_setting(struct libusb_device_handle* dev, int iface, int alt);
+int libusb_control_transfer(struct libusb_device_handle* dev_handle, uint8_t bmRequestType, uint8_t bRequest, uint16_t wValue, uint16_t wIndex, unsigned char* data, uint16_t wLength, unsigned int timeout);
+struct libusb_transfer* libusb_alloc_transfer(int iso_packets);
+void libusb_free_transfer(struct libusb_transfer* transfer);
+int libusb_submit_transfer(struct libusb_transfer* transfer);
+int libusb_cancel_transfer(struct libusb_transfer* transfer);
+int libusb_handle_events_timeout_completed(struct libusb_context* ctx, struct timeval* tv, int* completed);
+static inline void libusb_fill_control_setup(unsigned char* buffer, uint8_t bmRequestType, uint8_t bRequest, uint16_t wValue, uint16_t wIndex, uint16_t wLength) {
+    buffer[0] = bmRequestType; buffer[1] = bRequest;
+    buffer[2] = (uint8_t)(wValue & 0xFF); buffer[3] = (uint8_t)(wValue >> 8);
+    buffer[4] = (uint8_t)(wIndex & 0xFF); buffer[5] = (uint8_t)(wIndex >> 8);
+    buffer[6] = (uint8_t)(wLength & 0xFF); buffer[7] = (uint8_t)(wLength >> 8);
+}
+static inline void libusb_fill_control_transfer(struct libusb_transfer* transfer, struct libusb_device_handle* dev_handle, unsigned char* buffer, libusb_transfer_cb_fn callback, void* user_data, unsigned int timeout) {
+    transfer->dev_handle = dev_handle; transfer->buffer = buffer;
+    transfer->callback = callback; transfer->user_data = user_data;
+    transfer->timeout = timeout;
+    transfer->length = buffer ? (LIBUSB_CONTROL_SETUP_SIZE + (int)(buffer[6] | (buffer[7] << 8))) : 0;
+}
+static inline void libusb_fill_iso_transfer(struct libusb_transfer* transfer, struct libusb_device_handle* dev_handle, unsigned char endpoint, unsigned char* buffer, int length, int num_iso_packets, libusb_transfer_cb_fn callback, void* user_data, unsigned int timeout) {
+    (void)endpoint; transfer->dev_handle = dev_handle; transfer->buffer = buffer; transfer->length = length;
+    transfer->num_iso_packets = num_iso_packets; transfer->callback = callback; transfer->user_data = user_data; transfer->timeout = timeout;
+}
+static inline void libusb_set_iso_packet_lengths(struct libusb_transfer* transfer, unsigned int length) { (void)transfer; (void)length; }
+static inline unsigned char* libusb_get_iso_packet_buffer_simple(struct libusb_transfer* transfer, unsigned int packet) {
+    (void)packet; return transfer ? transfer->buffer : nullptr;
+}
+#ifdef __cplusplus
+}
+#endif
+''', encoding="utf-8")
+
+        harness_cpp = tdir / "test_w1_libusb_ctrl.cpp"
+        harness_cpp.write_text(r'''#include "cavernize_proaudio_api.h"
+#include "cavernize_uac2_core.h"
+#include "libusb.h"
+
+#include <atomic>
+#include <cassert>
+#include <chrono>
+#include <cstdlib>
+#include <cstring>
+#include <mutex>
+#include <stdio.h>
+#include <sys/time.h>
+#include <thread>
+#include <unistd.h>
+#include <vector>
+
+namespace cavernize {
+int32_t path_b_start(int32_t usb_fd, int32_t sr, int32_t buf_frames, int32_t enable_in);
+void path_b_stop();
+void path_b_notify_usb_detached();
+int32_t path_b_scarlett2_xfer(int32_t vendor_if, const uint8_t* tx, int32_t tx_len, uint8_t* rx, int32_t rx_cap);
+}
+
+struct libusb_context { int dummy; };
+struct libusb_device { int dummy; };
+struct libusb_device_handle { libusb_device dev; };
+
+static std::atomic<int> g_mode{0}; /* 0=normal, 1=hang_until_cancel, 2=stuck_ignore_cancel */
+static std::atomic<int> g_short_out_bytes{-1};
+static std::atomic<bool> g_force_event_err{false};
+static std::mutex g_q_mtx;
+static std::vector<libusb_transfer*> g_pending_ctrl;
+static std::vector<libusb_transfer*> g_stuck_ctrl;
+
+static const uint8_t kScarlettGen4Cfg[] = {
+    9, 0x02, 114, 0, 4, 1, 0, 0x80, 250,
+    9, 0x04, 0, 0, 0, 0x01, 0x01, 0x20, 0,
+    8, 0x24, 0x0A, 41, 0x01, 0x03, 0, 0,
+    9, 0x04, 1, 1, 1, 0x01, 0x02, 0x20, 0,
+    16, 0x24, 0x01, 1, 0, 1, 1, 0, 0, 0, 2, 3, 0, 0, 0, 0,
+    6, 0x24, 0x02, 1, 4, 24,
+    7, 0x05, 0x01, 0x0D, 0xC8, 0x00, 1,
+    9, 0x04, 2, 1, 1, 0x01, 0x02, 0x20, 0,
+    16, 0x24, 0x01, 2, 0, 1, 1, 0, 0, 0, 4, 15, 0, 0, 0, 0,
+    6, 0x24, 0x02, 1, 4, 24,
+    7, 0x05, 0x81, 0x0D, 0x90, 0x01, 1,
+    9, 0x04, 3, 0, 1, 0xFF, 0x01, 0x20, 0,
+    7, 0x05, 0x83, 0x03, 0x40, 0x00, 1
+};
+
+extern "C" {
+int libusb_set_option(libusb_context*, int, ...) { return 0; }
+int libusb_init(libusb_context** ctx) { *ctx = new libusb_context{1}; return 0; }
+void libusb_exit(libusb_context* ctx) { delete ctx; }
+int libusb_wrap_sys_device(libusb_context*, intptr_t, libusb_device_handle** devh) { *devh = new libusb_device_handle{}; return 0; }
+void libusb_close(libusb_device_handle* devh) { delete devh; }
+libusb_device* libusb_get_device(libusb_device_handle* devh) { return &devh->dev; }
+int libusb_get_device_speed(libusb_device*) { return LIBUSB_SPEED_HIGH; }
+int libusb_get_descriptor(libusb_device_handle*, uint8_t desc_type, uint8_t, unsigned char* data, int length) {
+    if (desc_type == LIBUSB_DT_CONFIG && length >= (int)sizeof(kScarlettGen4Cfg)) {
+        memcpy(data, kScarlettGen4Cfg, sizeof(kScarlettGen4Cfg));
+        return (int)sizeof(kScarlettGen4Cfg);
+    }
+    return -1;
+}
+int libusb_get_active_config_descriptor(libusb_device*, libusb_config_descriptor** cfg) {
+    auto* c = new libusb_config_descriptor{};
+    c->bNumInterfaces = 4;
+    c->wTotalLength = sizeof(kScarlettGen4Cfg);
+    c->interface = nullptr;
+    *cfg = c;
+    return 0;
+}
+void libusb_free_config_descriptor(libusb_config_descriptor* cfg) { delete cfg; }
+int libusb_set_auto_detach_kernel_driver(libusb_device_handle*, int) { return 0; }
+int libusb_claim_interface(libusb_device_handle*, int) { return 0; }
+int libusb_release_interface(libusb_device_handle*, int) { return 0; }
+int libusb_set_interface_alt_setting(libusb_device_handle*, int, int) { return 0; }
+int libusb_control_transfer(libusb_device_handle*, uint8_t bmReq, uint8_t, uint16_t, uint16_t, unsigned char*, uint16_t wLen, unsigned int) {
+    return (bmReq & LIBUSB_ENDPOINT_DIR_MASK) == LIBUSB_ENDPOINT_OUT ? (int)wLen : 0;
+}
+libusb_transfer* libusb_alloc_transfer(int iso_packets) {
+    size_t extra = iso_packets > 1 ? static_cast<size_t>(iso_packets - 1) * sizeof(libusb_iso_packet_descriptor) : 0;
+    auto* x = static_cast<libusb_transfer*>(calloc(1, sizeof(libusb_transfer) + extra));
+    if (x) x->num_iso_packets = iso_packets;
+    return x;
+}
+void libusb_free_transfer(libusb_transfer* transfer) { free(transfer); }
+int libusb_submit_transfer(libusb_transfer* transfer) {
+    if (!transfer) return LIBUSB_ERROR_INVALID_PARAM;
+    if (transfer->num_iso_packets > 0) {
+        return 0; /* ISO stays queued cleanly without busy spin */
+    }
+    int m = g_mode.load();
+    if (m == 0) {
+        transfer->status = LIBUSB_TRANSFER_COMPLETED;
+        uint8_t bReq = transfer->buffer[1];
+        if (bReq == CAV_SCARLETT_USB_REQ_RECV) {
+            transfer->actual_length = 20;
+            uint8_t payload[4] = {1, 2, 3, 4};
+            cav_scarlett2_build_packet(CAV_SCARLETT_CMD_GET_METER, 1u, payload, 4u, transfer->buffer + LIBUSB_CONTROL_SETUP_SIZE, 20u);
+        } else {
+            int short_out = g_short_out_bytes.load();
+            int full_out = transfer->length - LIBUSB_CONTROL_SETUP_SIZE;
+            transfer->actual_length = (short_out >= 0 && short_out <= full_out) ? short_out : full_out;
+        }
+        std::lock_guard<std::mutex> lk(g_q_mtx);
+        g_pending_ctrl.push_back(transfer);
+    } else if (m == 1) {
+        /* Stay pending until libusb_cancel_transfer */
+    } else {
+        std::lock_guard<std::mutex> lk(g_q_mtx);
+        g_stuck_ctrl.push_back(transfer);
+    }
+    return 0;
+}
+int libusb_cancel_transfer(libusb_transfer* transfer) {
+    if (!transfer || transfer->num_iso_packets > 0) return 0;
+    if (g_mode.load() == 1) {
+        std::lock_guard<std::mutex> lk(g_q_mtx);
+        for (auto* px : g_pending_ctrl) {
+            if (px == transfer) return LIBUSB_ERROR_NOT_FOUND;
+        }
+        transfer->status = LIBUSB_TRANSFER_CANCELLED;
+        transfer->actual_length = 0;
+        g_pending_ctrl.push_back(transfer);
+    }
+    return 0;
+}
+int libusb_handle_events_timeout_completed(libusb_context*, struct timeval*, int*) {
+    if (g_force_event_err.load()) {
+        return LIBUSB_ERROR_IO;
+    }
+    std::vector<libusb_transfer*> ready;
+    {
+        std::lock_guard<std::mutex> lk(g_q_mtx);
+        ready.swap(g_pending_ctrl);
+    }
+    for (auto* x : ready) {
+        if (x && x->callback) x->callback(x);
+    }
+    if (ready.empty()) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    return 0;
+}
+}
+
+int main() {
+    int pfd[2];
+    assert(pipe(pfd) == 0);
+    uint8_t tx[20];
+    uint8_t payload[4] = {1, 2, 3, 4};
+    size_t tx_len = cav_scarlett2_build_packet(CAV_SCARLETT_CMD_GET_METER, 1u, payload, 4u, tx, sizeof(tx));
+    uint8_t rx[64] = {0};
+
+    /* 1. Normal async scarlett2_xfer */
+    g_mode.store(0);
+    assert(cavernize::path_b_start(pfd[0], 48000, 128, 1) == 0);
+    int r1 = cavernize::path_b_scarlett2_xfer(3, tx, static_cast<int32_t>(tx_len), rx, sizeof(rx));
+    assert(r1 == 20);
+    uint16_t out_len = 0;
+    assert(cav_scarlett2_validate_response(rx, static_cast<size_t>(r1), CAV_SCARLETT_CMD_GET_METER, 1u, &out_len) == 0);
+    assert(out_len == 4u);
+    cavernize::path_b_stop();
+
+    /* 1b. Short control OUT returns actual_length (< wLength), not fabricated wLength */
+    g_short_out_bytes.store(4);
+    assert(cavernize::path_b_start(pfd[0], 48000, 128, 1) == 0);
+    int r_short = cavernize::path_b_scarlett2_xfer(3, tx, static_cast<int32_t>(tx_len), nullptr, 0);
+    assert(r_short == 4);
+    g_short_out_bytes.store(-1);
+    cavernize::path_b_stop();
+
+    /* 2. Hung transfer cancelled on USB detach (< 25 ms teardown) */
+    g_mode.store(1);
+    assert(cavernize::path_b_start(pfd[0], 48000, 128, 1) == 0);
+    std::atomic<int> r2{999};
+    std::thread caller2([&]() {
+        r2.store(cavernize::path_b_scarlett2_xfer(3, tx, static_cast<int32_t>(tx_len), rx, sizeof(rx)));
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(8));
+    auto t0 = std::chrono::steady_clock::now();
+    cavernize::path_b_notify_usb_detached();
+    caller2.join();
+    auto cancel_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+    assert(r2.load() < 0);
+    assert(cancel_ms < 25);
+    cavernize::path_b_stop();
+
+    /* 3. Stuck callback (never invoked on cancel) abandons safely without UAF (< 25 ms),
+     *    quarantines cleanly without poisoning a new USB session, and gets reaped once callback retires */
+    g_mode.store(2);
+    assert(cavernize::path_b_start(pfd[0], 48000, 128, 1) == 0);
+    std::atomic<int> r3{999};
+    std::thread caller3([&]() {
+        r3.store(cavernize::path_b_scarlett2_xfer(3, tx, static_cast<int32_t>(tx_len), rx, sizeof(rx)));
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(8));
+    auto t1 = std::chrono::steady_clock::now();
+    cavernize::path_b_notify_usb_detached();
+    caller3.join();
+    auto abandon_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t1).count();
+    assert(r3.load() < 0);
+    assert(abandon_ms < 25);
+    cavernize::path_b_stop();
+
+    /* 4. New session starts & succeeds even while session #3 had a quarantined stuck control URB; then reap #3 */
+    g_mode.store(0);
+    assert(cavernize::path_b_start(pfd[0], 48000, 128, 1) == 0);
+    int r4 = cavernize::path_b_scarlett2_xfer(3, tx, static_cast<int32_t>(tx_len), rx, sizeof(rx));
+    assert(r4 == 20);
+    {
+        std::lock_guard<std::mutex> lk(g_q_mtx);
+        for (auto* x : g_stuck_ctrl) {
+            if (x && x->callback) {
+                x->status = LIBUSB_TRANSFER_CANCELLED;
+                x->callback(x);
+            }
+        }
+        g_stuck_ctrl.clear();
+    }
+    cavernize::path_b_stop();
+
+    /* 5. event_thread LIBUSB_ERROR_IO unblocks pending transfer quickly (< 25 ms) without wedge */
+    g_mode.store(1);
+    g_force_event_err.store(false);
+    assert(cavernize::path_b_start(pfd[0], 48000, 128, 1) == 0);
+    std::atomic<int> r5{999};
+    std::thread caller5([&]() {
+        r5.store(cavernize::path_b_scarlett2_xfer(3, tx, static_cast<int32_t>(tx_len), rx, sizeof(rx)));
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(8));
+    auto t2 = std::chrono::steady_clock::now();
+    g_force_event_err.store(true);
+    caller5.join();
+    auto err_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t2).count();
+    assert(r5.load() < 0 && err_ms < 25);
+    g_force_event_err.store(false);
+    cavernize::path_b_stop();
+    close(pfd[0]);
+    close(pfd[1]);
+    printf("PASS|async_rx=%d|cancel_ms=%lld|abandon_ms=%lld|reap_ok=%d\n", r1, (long long)cancel_ms, (long long)abandon_ms, r4);
+    return 0;
+}
+''', encoding="utf-8")
+
+        out_bin = tdir / "test_w1_libusb_ctrl"
+        cmd = [
+            cxx, "-std=c++17", "-O2", "-DCAVERNIZE_HAVE_LIBUSB",
+            "-Wall", "-Wextra", "-Werror",
+            f"-I{tdir}", f"-I{nat_dir}",
+            str(nat_dir / "cavernize_uac2_core.c"),
+            str(nat_dir / "cavernize_path_b_libusb.cpp"),
+            str(harness_cpp),
+            "-lpthread", "-o", str(out_bin),
+        ]
+        comp = subprocess.run(cmd, cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=60, check=False)
+        assert comp.returncode == 0, f"W1 C++17 mock-libusb compile failed:\n{comp.stderr}\n{comp.stdout}"
+        run_res = subprocess.run([str(out_bin)], capture_output=True, text=True, timeout=15, check=False)
+        assert run_res.returncode == 0 and "PASS|" in run_res.stdout, (
+            f"W1 C++17 mock-libusb test failed (rc={run_res.returncode}):\n{run_res.stdout}\n{run_res.stderr}"
+        )
+
+
 PYTHON_CHECKS = [
     ("PY_StudioExportLifecycle_StreamingExportSink_FlacVsLgsr", _py_studio_export_lifecycle_check),
     ("PY_SpatialChoreo_SpatialGovernor_CntcAndMoodDigest", _py_spatial_choreo_cntc_and_mood_check),
@@ -10331,6 +10826,7 @@ PYTHON_CHECKS = [
     ("PY_T40_QA4_ResamplerZeroOut_UiDiskIo_SubtitleCache_Docs", _py_stage40_qa4_resampler_ui_disk_io_subtitle_cache_and_docs),
     ("PY_T41_QA5_ExtractorBuildPlanOffUi_And_CacheWarmedUnsubscribe", _py_stage41_qa5_extractor_buildplan_offui_and_cache_warmed_unsubscribe),
     ("PY_T42_QA6_OffUiNeuralPrepStudio_SoundHubSync_And_CacheLock", _py_stage42_qa6_offui_neural_prep_studio_soundhub_sync_and_cache_lock),
+    ("PY_T43_W1_RtSnapshot_StopOrder_And_AsyncScarlett2Xfer", _py_stage43_w1_rt_snapshot_stop_order_and_async_scarlett_xfer),
 ]
 
 

@@ -628,7 +628,8 @@ public sealed partial class RealtimePlayerEngine {
     /// Configures the isolated <see cref="ListenerContext"/> layout and <see cref="VirtualizerFilter"/> state
     /// (mirrors <see cref="Listener.HeadphoneVirtualizer"/> per engine instance without mutating static globals).
     /// </summary>
-    void SetupOutputLayout() {
+    void SetupOutputLayout(Vector3? envSizeOverride = null) {
+        Vector3 effectiveEnv = envSizeOverride ?? poseSeqlock.ReadEnvironmentSize();
         using ListenerContext.Scope listenerScope = listenerContext.EnterScope();
         if (HeadphoneVirtualizer) {
             if (!listenerContext.HeadphoneVirtualizer) {
@@ -662,20 +663,21 @@ public sealed partial class RealtimePlayerEngine {
         }
         sceneHub.ConfigureStageProcessors(listener.SampleRate, sceneHub.ProgramMetadata);
         virtualizerRenderer.Bind(listener, HeadphoneVirtualizer, sceneHub.ActiveBinauralProfileName);
-        SyncExternalizationLocked();
+        SyncExternalizationLocked(effectiveEnv);
         sceneHub.ConfigurePostProcessingStages(listener.SampleRate, 2);
         if (proAudioConfig.Enabled || liveMicBridge.IsActive) {
-            liveMicBridge.ApplyConfig(proAudioConfig, OutputSampleRate, EnvironmentSize);
+            liveMicBridge.ApplyConfig(proAudioConfig, OutputSampleRate, effectiveEnv);
         }
         ResetSourceAccumulatorsLocked();
     }
 
-    void SyncExternalizationLocked() {
+    void SyncExternalizationLocked(Vector3? envSizeOverride = null) {
+        Vector3 effectiveEnv = envSizeOverride ?? poseSeqlock.ReadEnvironmentSize();
         bool speakerOrXtcBypass = !transauralXtcPostStage.IsHeadphoneRoute || transauralXtcPostStage.IsActivelyProcessing;
         bool brirActive = sceneHub.IsMeasuredBrirActive || VirtualizerFilter.IsMeasuredBrirActive;
         bool bypassBrirAndIsm = brirActive || speakerOrXtcBypass;
         lastExternalizationBrirState = bypassBrirAndIsm;
-        lastExternalizationEnvSize = EnvironmentSize;
+        lastExternalizationEnvSize = effectiveEnv;
         PhysicalExternalizationConfig effectiveConfig = speakerOrXtcBypass &&
             (externalizationConfig.IsmRoomEnabled || externalizationConfig.NearFieldEnabled)
             ? new PhysicalExternalizationConfig {
@@ -693,7 +695,7 @@ public sealed partial class RealtimePlayerEngine {
         sceneHub.ExternalizationDiagnostics = virtualizerRenderer.ApplyExternalization(
             effectiveConfig,
             bypassBrirAndIsm,
-            EnvironmentSize);
+            effectiveEnv);
     }
 
     int ResolveVirtualizerOutputSampleRate() {
@@ -731,12 +733,17 @@ public sealed partial class RealtimePlayerEngine {
     }
 
     void ApplyLiveParameters() {
+        SpatialGeometrySnapshot geom = poseSeqlock.ReadSnapshot();
+        Vector3 envSize = geom.EnvironmentSize;
+        Vector3 listenerPos = geom.ListenerPosition;
+        Vector3 listenerRot = geom.ListenerRotation;
+
         if (listenerContext.EnvironmentType != EnvironmentType) {
             listenerContext.EnvironmentType = EnvironmentType;
         }
-        if (EnvironmentSize.X > 0.1f && EnvironmentSize.Y > 0.1f && EnvironmentSize.Z > 0.1f &&
-            listenerContext.EnvironmentSize != EnvironmentSize) {
-            listenerContext.EnvironmentSize = EnvironmentSize;
+        if (envSize.X > 0.1f && envSize.Y > 0.1f && envSize.Z > 0.1f &&
+            listenerContext.EnvironmentSize != envSize) {
+            listenerContext.EnvironmentSize = envSize;
         }
 
         int desiredOutputRate = !HeadphoneVirtualizer ? ResolveDirectOutputSampleRate() : ResolveVirtualizerOutputSampleRate();
@@ -746,13 +753,13 @@ public sealed partial class RealtimePlayerEngine {
             if (hasRenderedAudio) {
                 ArmCrossfadeLocked();
             }
-            SetupOutputLayout();
+            SetupOutputLayout(envSize);
         } else if (lastExternalizationBrirState != (sceneHub.IsMeasuredBrirActive ||
                 VirtualizerFilter.IsMeasuredBrirActive ||
                 !transauralXtcPostStage.IsHeadphoneRoute ||
                 transauralXtcPostStage.IsActivelyProcessing) ||
-            Vector3.DistanceSquared(lastExternalizationEnvSize, EnvironmentSize) > 1e-4f) {
-            SyncExternalizationLocked();
+            Vector3.DistanceSquared(lastExternalizationEnvSize, envSize) > 1e-4f) {
+            SyncExternalizationLocked(envSize);
         }
 
         if (DynamicCeilingOnly != lastDynamicCeilingState) {
@@ -762,7 +769,7 @@ public sealed partial class RealtimePlayerEngine {
             lastDynamicCeilingState = DynamicCeilingOnly;
         }
 
-        manualHeadTracker.SetPose(ListenerPosition, ListenerRotation);
+        manualHeadTracker.SetPose(listenerPos, listenerRot);
         IHeadTrackerProvider activeTracker = sceneHub.ActiveHeadTracker ?? manualHeadTracker;
         bool externalLive = !ReferenceEquals(activeTracker, manualHeadTracker) && activeTracker.IsConnected;
         float horizonMs = Math.Clamp(HeadTrackingPredictionMs, 0f, 120f);
@@ -773,8 +780,8 @@ public sealed partial class RealtimePlayerEngine {
         if (externalLive) {
             // Preserve user's 3D Room translational offset if the hardware tracker is 3DoF-only
             Vector3 effectivePos = activeTracker.Supports6DoF && pose.Position.LengthSquared() > 1e-6f
-                ? ListenerPosition + pose.Position
-                : ListenerPosition;
+                ? listenerPos + pose.Position
+                : listenerPos;
             if (effectivePos != pose.Position) {
                 pose = new ListenerPose6DoF(
                     effectivePos,
@@ -786,7 +793,7 @@ public sealed partial class RealtimePlayerEngine {
                     isTrackingActive: true);
             }
             // Mirror live tracked Euler orientation so 3D Room canvas & telemetry follow smoothly
-            ListenerRotation = pose.EulerDegrees;
+            poseSeqlock.SetListenerRotation(pose.EulerDegrees);
         }
 
         sceneHub.IsHeadTrackingLive = externalLive;
@@ -796,7 +803,7 @@ public sealed partial class RealtimePlayerEngine {
         listener.Position = pose.Position;
         listener.Rotation = pose.EulerDegrees;
         listener.AudioQuality = AudioQuality;
-        listener.Range = Math.Max(50f, EnvironmentSize.Length() * 5f);
+        listener.Range = Math.Max(50f, envSize.Length() * 5f);
 
         // Avoid double -3 dB attenuation on E-AC-3 JOC (EnhancedAC3Renderer already scales objects by 0.707f)
         // and avoid unnecessary -3 dB height attenuation when headphone virtualization provides 8 overhead speakers.

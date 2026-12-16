@@ -7,6 +7,11 @@
 
 ## Plugin Sync Entries (Newest First)
 
+### 2026-12-15 | `pending-push` | `Antigravity` | Plugin v2.30.1 — Close `Model="pro"->xhigh` Alias Loophole (`ban_pro_xhigh_alias`)
+- `Scope`: `plugin-universal` (`plugin.json`, `CHANGELOG.md`, `hooks/planner_guard_delegation.py`, `scripts/{schema_migrations,wave_scheduler,qa_gate}.py`, `tests/run_plugin_tests.py`, `.agents/docs/EXTERNAL_AI_SYNC.md`)
+- `Summary`: Closed Antigravity `Model="pro"->xhigh` alias leak while preserving `gemini-4-hydrogen-medium`/`flash`/`flash_lite`: added `delegation.ban_pro_xhigh_alias=true` (`DENY|no_pro_xhigh` -> `inherit` `[L3]`/`[inherit]` in `invoke_subagent`/`run_workflow` or `gemini-4-neon-medium` in `/swarm`), updated `wave_scheduler.py` (`L3->inherit`) & `qa_gate.py`, & added `test_ban_pro_xhigh_alias_keeps_hydrogen_medium`.
+- `Files`: `plugin.json`, `CHANGELOG.md`, `hooks/planner_guard_delegation.py`, `scripts/{schema_migrations,wave_scheduler,qa_gate}.py`, `tests/run_plugin_tests.py`, `.agents/docs/EXTERNAL_AI_SYNC.md`
+
 ### 2026-12-15 | `pending-push` | `Antigravity` | Plugin v2.30.0 — `bp_schema=2` `OSS_REFS|`, `partial_class_ratchet`, Sharded Incremental QA & `file_budget_limits.enabled=false`
 - `Scope`: `plugin-universal` (`plugin.json`, `CHANGELOG.md`, `rules/AGENTS.md`, `scripts/{blueprint_engine,fitness_ratchet,schema_migrations,verify_universal,qa_gate,plan_tool,meta_governance}.py`, `tests/run_plugin_tests.py`, `.agents/docs/{EXTERNAL_AI_SYNC,PROJECT_HISTORY}.md`)
 - `Summary`: Implemented `v2.30.0`: (1) `blueprint_engine.py` adds `bp_schema=2` `OSS_REFS|<project>|<license>|<url_or_ref>|<pattern_adopted>` + approved-license gate for `compact|full` BPs (legacy `bp_schema<2` exempt); (2) `fitness_ratchet.py` + `schema_migrations.py` + `verify_universal.py` add `@verify_check("partial_class_ratchet")` (`T2`) aggregating multi-file C# `partial` LOC, partial count, & field count w/ baseline ratchet; (3) `qa_gate.py` + `plan_tool.py` add `build_qa_shards()` domain grouping, R2+ incremental delta+callers shard selection, & `--sharded` + `--verify-receipt` prompt/loop injection; (4) `meta_governance.py:run_gov_audit()` passes when `file_budget_limits.enabled=false`; (5) added `TestV2300SotaOssPartialRatchetShardedQa` in `tests/run_plugin_tests.py`.

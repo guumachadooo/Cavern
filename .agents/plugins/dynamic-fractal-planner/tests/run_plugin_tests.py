@@ -4022,10 +4022,11 @@ class TestDelegationGuardAndPreInvocation(unittest.TestCase):
             img_ok = self._guard(repo, art, "invoke_subagent", {"TypeName": "image-generator", "Role": "Icon", "Prompt": "make icon"})
             self.assertEqual(img_ok["decision"], "allow")
 
-            # 3) Trivial research+pro is denied vs [L3]/dsp allow; flash_lite/flash pass
+            # 3) pro alias is blocked (resolves to xhigh -> use inherit+[L3]); research w/ [L3]+inherit passes; flash_lite/flash pass
             triv_pro = self._guard(repo, art, "invoke_subagent", {"TypeName": "research", "Role": "File Finder", "Prompt": "list files in src", "Model": "pro"})
             self.assertEqual(triv_pro["decision"], "deny")
-            dsp_pro = self._guard(repo, art, "invoke_subagent", {"TypeName": "research", "Role": "DSP Auditor", "Prompt": "audit kalman dsp math", "Model": "pro"})
+            self.assertIn("no_pro_xhigh", triv_pro["reason"])
+            dsp_pro = self._guard(repo, art, "invoke_subagent", {"TypeName": "research", "Role": "DSP Auditor [L3]", "Prompt": "audit kalman dsp math", "Model": "inherit"})
             self.assertEqual(dsp_pro["decision"], "allow")
             self.assertEqual(
                 self._guard(repo, art, "invoke_subagent", {"TypeName": "research", "Role": "Finder", "Prompt": "grep foo", "Model": "flash_lite"})["decision"],
@@ -7987,7 +7988,7 @@ class TestW58HorizontalCubicleOrchestration(unittest.TestCase):
             pro_cubs = wave_scheduler.decompose_wave_to_cubicles(
                 {"id": "W_PRO", "scope": "[L3] security hardening", "io": "ok", "probe": ""}, pro_meta, repo,
             )
-            self.assertEqual(pro_cubs[0]["model"], "pro")
+            self.assertEqual(pro_cubs[0]["model"], "inherit")
 
             self.assertEqual(wave_scheduler.infer_legacy_wave_meta({"id": "W0", "scope": "Audit notes", "io": "", "probe": "", "bullets": []})["tier"], "L0")
             self.assertEqual(wave_scheduler.infer_legacy_wave_meta({"id": "W1", "scope": "Edit foo.py", "io": "", "probe": "", "bullets": []})["tier"], "L1")
@@ -8114,7 +8115,7 @@ class TestW58HorizontalCubicleOrchestration(unittest.TestCase):
                 over2_src = 'items=[1,2,3,4]\nawait parallel(items, lambda x: agent("hi", schema={"type":"string"}, model="flash"))'
                 bad_cases = {
                     "missing_model": 'await agent("hi", schema={"type":"string"})',
-                    "negated_pro": 'await agent("no security, FORBIDDEN: architecture", schema={"type":"string"}, model="pro")',
+                    "pro_xhigh_alias": 'await agent("[L3] architecture audit", schema={"type":"string"}, model="pro")',
                     "kwargs_agent": 'kw={"model":"flash"}; await agent("hi", schema={"type":"string"}, **kw)',
                     "eval_call": 'eval("1+1"); await agent("hi", schema={"type":"string"}, model="flash")',
                     "shell_true": 'import subprocess\nsubprocess.run("ls", shell=True)\nawait agent("hi", schema={"type":"string"}, model="flash")',
@@ -9401,7 +9402,7 @@ class TestV2283ConvergingQaLoop(unittest.TestCase):
             roles = [c["role"] for c in calls]
             self.assertEqual(roles, ["Verify Runner", "QA Destroyer R1 [L3]", "QA Fixer R1", "Verify Runner R1", "QA Destroyer R2 [L3]", "Final Verify Gate"])
             models = [c["model"] for c in calls]
-            self.assertEqual(models, ["flash", "pro", "flash", "flash", "pro", "flash"])
+            self.assertEqual(models, ["flash", "inherit", "flash", "flash", "inherit", "flash"])
 
             # Runtime simulation: Phase 1 abort after 2 failed repairs
             p1_calls: list[str] = []
@@ -9746,6 +9747,33 @@ class TestV2300SotaOssPartialRatchetShardedQa(unittest.TestCase):
         self.assertIsNone(gd._check_run_workflow({"Script": 'async def main():\n    await agent("sub", model="gemini-4-neon-medium", prompt="x")\n'}, cfg))
         self.assertTrue(gd._is_google_medium_model("gemini-4-neon-medium", cfg["sub_subagent"]))
         self.assertIn("gemini-4-neon-medium", gd._ALLOWED_GOOGLE_MODELS)
+
+    def test_ban_pro_xhigh_alias_keeps_hydrogen_medium(self) -> None:
+        import planner_guard_delegation as gd  # noqa: E402
+        import schema_migrations as sm  # noqa: E402
+
+        cfg = sm.resolve_delegation_config(None)
+        self.assertTrue(cfg.get("ban_pro_xhigh_alias"))
+        self.assertEqual(cfg["sub_subagent"]["swarm_medium_model"], "gemini-4-hydrogen-medium")
+
+        for fn, args in (
+            (gd._check_invoke_subagent, {"TypeName": "research", "Role": "Audit [L3]", "Prompt": "audit dsp math", "Model": "pro"}),
+            (gd._check_run_workflow, {"Script": 'async def main():\n    await agent("[L3] audit", schema={"type":"string"}, model="pro")\n'}),
+        ):
+            hit = fn(args, cfg)
+            self.assertIsNotNone(hit, (fn.__name__, args))
+            self.assertIn("DENY|no_pro_xhigh", hit[0])
+            self.assertEqual(hit[1], "DENY:no_pro_xhigh")
+
+        # hydrogen-medium, flash, flash_lite, and annotated inherit stay ALLOWED; hydrogen-xhigh still -> neon-medium
+        self.assertIsNone(gd._check_swarm({"action": "add", "name": "w1", "model": "gemini-4-hydrogen-medium", "brief": "work"}, cfg))
+        self.assertIsNone(gd._check_invoke_subagent({"TypeName": "self", "Role": "Worker", "Prompt": "work", "Model": "flash"}, cfg))
+        self.assertIsNone(gd._check_invoke_subagent({"TypeName": "research", "Role": "Scout", "Prompt": "scan", "Model": "flash_lite"}, cfg))
+        self.assertIsNone(gd._check_invoke_subagent({"TypeName": "research", "Role": "Audit [L3]", "Prompt": "audit dsp math", "Model": "inherit"}, cfg))
+        xh = gd._check_swarm({"action": "add", "name": "w2", "model": "gemini-4-hydrogen-xhigh", "brief": "work"}, cfg)
+        self.assertIsNotNone(xh)
+        self.assertEqual(xh[1], "DENY:no_hydrogen_xhigh")
+        self.assertIn("gemini-4-neon-medium", xh[0])
 
 
 def _stamp_plugin_tests_passed() -> None:

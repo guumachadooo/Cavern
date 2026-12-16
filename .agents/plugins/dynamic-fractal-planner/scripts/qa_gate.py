@@ -1142,7 +1142,7 @@ async def main():
                 role=f"QA Destroyer R{{r}} [L3]",
                 type_name="self",
                 workspace="inherit",
-                model="pro",
+                model="inherit",
             )
             verdict = str((d_res or {{}}).get("verdict") or "FAIL").strip().upper()
             crit = int((d_res or {{}}).get("crit") or 0)
@@ -1321,7 +1321,7 @@ async def run_shard_destroyer(shard, r_num, receipt_file_path):
         role=f"QA Destroyer R{{r_num}} {{sid}} [L3]",
         type_name="self",
         workspace="inherit",
-        model="pro",
+        model="inherit",
     )
     return sid, (res if isinstance(res, dict) else {{"verdict": "FAIL", "crit": 0, "high": 1, "med": 0, "findings": str(res), "scope_files": sfiles}})
 

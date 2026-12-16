@@ -174,7 +174,11 @@ public sealed partial class AndroidAudioOutput : IDisposable {
 
     Thread renderThread;
     volatile bool running;
+    volatile bool renderThreadActive;
+    int activeRenderThreadId;
+    long lifecycleGeneration;
     volatile bool disposed;
+    AudioBackendSnapshot backendSnapshot = AudioBackendSnapshot.Default;
     volatile bool lowLatencyMode = true;
     volatile bool usbDacNativeSampleRate = true;
     volatile bool trackRebuildRequested;
@@ -191,7 +195,7 @@ public sealed partial class AndroidAudioOutput : IDisposable {
     int preferredOutputDeviceId;
     int preferredInputDeviceId;
 
-    ActiveProAudioBackendKind activeBackend = ActiveProAudioBackendKind.LegacyAudioTrack;
+    volatile ActiveProAudioBackendKind activeBackend = ActiveProAudioBackendKind.LegacyAudioTrack;
     string lastProAudioStatusNote = string.Empty;
     volatile string resolvedInputSourceName = string.Empty;
     int activeSampleRate;
@@ -338,17 +342,18 @@ public sealed partial class AndroidAudioOutput : IDisposable {
     /// </summary>
     public void FlushOutputBuffer() {
         Interlocked.Increment(ref flushReqEpoch);
+        AudioBackendSnapshot snap = Volatile.Read(ref backendSnapshot);
         bool isRunning = running;
-        if (activeBackend != ActiveProAudioBackendKind.LegacyAudioTrack) {
+        if (snap.Backend != ActiveProAudioBackendKind.LegacyAudioTrack) {
             lock (sinkIoLock) {
                 if (activeBackend != ActiveProAudioBackendKind.LegacyAudioTrack) {
                     NativeProAudioBridge.FlushPlayback();
                 }
             }
         }
-        if (!isRunning) {
+        if (!isRunning && !renderThreadActive) {
             lock (lifecycleLock) {
-                if (!running) {
+                if (!running && !renderThreadActive) {
                     spscRingHandoff.Reset();
                     ResetOutputResamplerState();
                     legacyCarrySamples = 0;
@@ -369,7 +374,8 @@ public sealed partial class AndroidAudioOutput : IDisposable {
         spscRingHandoff.Reset();
         ResetOutputResamplerState();
         legacyCarrySamples = 0;
-        if (activeBackend != ActiveProAudioBackendKind.LegacyAudioTrack) {
+        AudioBackendSnapshot snap = Volatile.Read(ref backendSnapshot);
+        if (snap.Backend != ActiveProAudioBackendKind.LegacyAudioTrack) {
             lock (sinkIoLock) {
                 if (activeBackend != ActiveProAudioBackendKind.LegacyAudioTrack) {
                     NativeProAudioBridge.FlushPlayback();
@@ -503,7 +509,7 @@ public sealed partial class AndroidAudioOutput : IDisposable {
         }
         EnsureAudioDeviceCallbackRegistered();
         lock (lifecycleLock) {
-            if (disposed || (running && renderThread != null && renderThread.IsAlive)) {
+            if (disposed || renderThreadActive || (running && renderThread != null && renderThread.IsAlive)) {
                 return;
             }
             routeFsm.TryBeginStartup(out _);
@@ -514,13 +520,26 @@ public sealed partial class AndroidAudioOutput : IDisposable {
             lock (diagLock) {
                 Diagnostics = Diagnostics with { UnderrunCount = 0 };
             }
+            lifecycleGeneration++;
             running = true;
+            renderThreadActive = true;
             renderThread = new Thread(AudioLoop) {
                 Name = "CavernizeAudioOut",
                 IsBackground = true,
                 Priority = System.Threading.ThreadPriority.Highest
             };
-            renderThread.Start();
+            Volatile.Write(ref activeRenderThreadId, renderThread.ManagedThreadId);
+            PublishBackendSnapshotLocked();
+            try {
+                renderThread.Start();
+            } catch {
+                running = false;
+                renderThreadActive = false;
+                renderThread = null;
+                Volatile.Write(ref activeRenderThreadId, 0);
+                PublishBackendSnapshotLocked();
+                throw;
+            }
         }
     }
 
@@ -567,253 +586,313 @@ public sealed partial class AndroidAudioOutput : IDisposable {
     public void Stop() {
         StopFallbackMicCapture();
         Thread threadToJoin;
+        bool wasPathB;
+        UsbProAudioDeviceManager mgr;
+        long stopGen;
         lock (lifecycleLock) {
+            stopGen = ++lifecycleGeneration;
+            routeFsm.AdvanceEpoch(AudioRouteFsmState.Draining);
             running = false;
-            routeFsm.AdvanceEpoch(AudioRouteFsmState.Idle);
             threadToJoin = renderThread;
             renderThread = null;
+            wasPathB = StopNativeBackendLocked();
+            mgr = usbManager;
+            PublishBackendSnapshotLocked();
+        }
+        if (wasPathB) {
+            mgr?.NotifyPathBFileDescriptorState(ownedByPathB: false);
         }
 
         if (threadToJoin != null && threadToJoin.IsAlive && threadToJoin != Thread.CurrentThread) {
             threadToJoin.Join(1000);
         }
 
-        bool wasPathB;
-        UsbProAudioDeviceManager mgr;
+        bool wasPathBAfterJoin = false;
+        UsbProAudioDeviceManager mgrAfterJoin = null;
         lock (lifecycleLock) {
-            wasPathB = StopNativeBackendLocked();
-            mgr = usbManager;
+            if (lifecycleGeneration != stopGen || running) {
+                return;
+            }
+            wasPathBAfterJoin = StopNativeBackendLocked();
+            mgrAfterJoin = usbManager;
             ReleaseTrack();
+            if (!renderThreadActive) {
+                spscRingHandoff.Reset();
+                ResetOutputResamplerState();
+                legacyCarrySamples = 0;
+                routeFsm.AdvanceEpoch(AudioRouteFsmState.Idle);
+            }
+            PublishBackendSnapshotLocked();
             lock (diagLock) {
                 Diagnostics = Diagnostics with { UnderrunCount = 0 };
             }
         }
-        if (wasPathB) {
-            mgr?.NotifyPathBFileDescriptorState(ownedByPathB: false);
+        if (wasPathBAfterJoin) {
+            mgrAfterJoin?.NotifyPathBFileDescriptorState(ownedByPathB: false);
         }
     }
 
-    void AudioLoop() {
-        try {
-            Android.OS.Process.SetThreadPriority(Android.OS.ThreadPriority.UrgentAudio);
-        } catch {
-            // Best-effort real-time priority elevation
+    void PublishBackendSnapshotLocked() {
+        long epoch = routeFsm.RouteEpoch;
+        int curDspSr = Volatile.Read(ref dspSampleRate);
+        int curHalBurst = Volatile.Read(ref activeHalBurstFrames);
+        AudioBackendSnapshot cur = Volatile.Read(ref backendSnapshot);
+        if (cur.Matches(
+            activeBackend,
+            hwSampleRate,
+            activeSampleRate,
+            curDspSr,
+            activeFramesPerWrite,
+            curHalBurst,
+            activeLegacyBufferFrames,
+            activeIsFloat32,
+            activeIsLowLatency,
+            epoch)) {
+            return;
         }
+        Volatile.Write(ref backendSnapshot, new AudioBackendSnapshot(
+            activeBackend,
+            hwSampleRate,
+            activeSampleRate,
+            curDspSr,
+            activeFramesPerWrite,
+            curHalBurst,
+            activeLegacyBufferFrames,
+            activeIsFloat32,
+            activeIsLowLatency,
+            epoch));
+    }
 
-        int lastHandledFlushEpoch = Volatile.Read(ref flushReqEpoch);
-        while (running && !disposed) {
-            bool needAudioActive = engine.IsPlaying || engine.IsLiveMonitoringOrCalibrating;
-            if (!needAudioActive) {
-                ProcessPendingFlushInAudioLoop(ref lastHandledFlushEpoch);
-                long nowMs = System.Environment.TickCount64;
-                if (idleSinceMs == 0) {
-                    idleSinceMs = nowMs;
-                }
-                if (activeBackend != ActiveProAudioBackendKind.LegacyAudioTrack) {
-                    // Grace period prevents tearing down/reopening AAudio across brief seek/track-switch pauses
-                    if (nowMs - idleSinceMs >= 1500) {
-                        bool wasPathB = false;
-                        UsbProAudioDeviceManager mgr = null;
-                        bool stoppedNative = false;
-                        lock (lifecycleLock) {
-                            if (running && !disposed &&
-                                !engine.IsPlaying && !engine.IsLiveMonitoringOrCalibrating &&
-                                activeBackend != ActiveProAudioBackendKind.LegacyAudioTrack) {
-                                wasPathB = StopNativeBackendLocked();
-                                mgr = usbManager;
-                                stoppedNative = true;
+    void AudioLoop() {
+        renderThreadActive = true;
+        try {
+            try {
+                Android.OS.Process.SetThreadPriority(Android.OS.ThreadPriority.UrgentAudio);
+            } catch {
+                // Best-effort real-time priority elevation
+            }
+
+            int lastHandledFlushEpoch = Volatile.Read(ref flushReqEpoch);
+            while (running && !disposed) {
+                AudioBackendSnapshot loopSnap = Volatile.Read(ref backendSnapshot);
+                bool needAudioActive = engine.IsPlaying || engine.IsLiveMonitoringOrCalibrating;
+                if (!needAudioActive) {
+                    ProcessPendingFlushInAudioLoop(ref lastHandledFlushEpoch);
+                    long nowMs = System.Environment.TickCount64;
+                    if (idleSinceMs == 0) {
+                        idleSinceMs = nowMs;
+                    }
+                    if (loopSnap.Backend != ActiveProAudioBackendKind.LegacyAudioTrack) {
+                        // Grace period prevents tearing down/reopening AAudio across brief seek/track-switch pauses
+                        if (nowMs - idleSinceMs >= 1500) {
+                            bool wasPathB = false;
+                            UsbProAudioDeviceManager mgr = null;
+                            bool stoppedNative = false;
+                            lock (lifecycleLock) {
+                                if (running && !disposed &&
+                                    !engine.IsPlaying && !engine.IsLiveMonitoringOrCalibrating &&
+                                    activeBackend != ActiveProAudioBackendKind.LegacyAudioTrack) {
+                                    wasPathB = StopNativeBackendLocked();
+                                    mgr = usbManager;
+                                    stoppedNative = true;
+                                }
+                            }
+                            if (wasPathB) {
+                                mgr?.NotifyPathBFileDescriptorState(ownedByPathB: false);
+                            }
+                            if (stoppedNative) {
+                                PublishProAudioDiagnostics();
                             }
                         }
-                        if (wasPathB) {
-                            mgr?.NotifyPathBFileDescriptorState(ownedByPathB: false);
-                        }
-                        if (stoppedNative) {
-                            PublishProAudioDiagnostics();
-                        }
-                    }
-                } else {
-                    lock (sinkIoLock) {
-                        if (audioTrack != null && audioTrack.PlayState == PlayState.Playing) {
-                            try {
-                                audioTrack.Pause();
-                            } catch {
-                                // Ignore
+                    } else {
+                        lock (sinkIoLock) {
+                            if (audioTrack != null && audioTrack.PlayState == PlayState.Playing) {
+                                try {
+                                    audioTrack.Pause();
+                                } catch {
+                                    // Ignore
+                                }
                             }
                         }
                     }
-                }
-                Thread.Sleep(12);
-                continue;
-            }
-            idleSinceMs = 0;
-            nativePauseRequested = false;
-
-            bool curVirt = engine.HeadphoneVirtualizer;
-            if (curVirt != lastHeadphoneVirtualizer) {
-                lastHeadphoneVirtualizer = curVirt;
-                SyncPreferredHardwareRateForCurrentMode();
-            }
-
-            int targetRate = ResolveTargetSampleRate();
-            bool shouldUseNative = ShouldAttemptNativeProAudio();
-            bool legacyTrackMissing;
-            lock (sinkIoLock) {
-                legacyTrackMissing = activeBackend == ActiveProAudioBackendKind.LegacyAudioTrack && audioTrack == null;
-            }
-            if (!trackRebuildRequested &&
-                activeRequestedSampleRate != targetRate &&
-                hwSampleRate == targetRate &&
-                !legacyTrackMissing) {
-                activeRequestedSampleRate = targetRate;
-                dspSampleRate = ResolveCurrentDspSampleRate();
-            }
-
-            if (trackRebuildRequested ||
-                activeRequestedSampleRate != targetRate ||
-                (shouldUseNative && activeBackend == ActiveProAudioBackendKind.LegacyAudioTrack) ||
-                (!shouldUseNative && activeBackend != ActiveProAudioBackendKind.LegacyAudioTrack) ||
-                legacyTrackMissing) {
-                long debounceUntil = Volatile.Read(ref routeDebounceUntilMs);
-                if (debounceUntil > 0 && System.Environment.TickCount64 < debounceUntil) {
                     Thread.Sleep(12);
                     continue;
                 }
-                Volatile.Write(ref routeDebounceUntilMs, 0);
-                trackRebuildRequested = false;
-                if (nativeRetryRequested) {
-                    nativeRetryRequested = false;
-                    nativeFallbackLatched = false;
+                idleSinceMs = 0;
+                nativePauseRequested = false;
+
+                bool curVirt = engine.HeadphoneVirtualizer;
+                if (curVirt != lastHeadphoneVirtualizer) {
+                    lastHeadphoneVirtualizer = curVirt;
+                    SyncPreferredHardwareRateForCurrentMode();
                 }
-                ReconfigureBackend(targetRate);
-                lastHandledFlushEpoch = Volatile.Read(ref flushReqEpoch);
-            }
 
-            if (activeBackend != ActiveProAudioBackendKind.LegacyAudioTrack) {
+                int targetRate = ResolveTargetSampleRate();
+                bool shouldUseNative = ShouldAttemptNativeProAudio();
+                bool legacyTrackMissing;
+                lock (sinkIoLock) {
+                    legacyTrackMissing = loopSnap.Backend == ActiveProAudioBackendKind.LegacyAudioTrack && audioTrack == null;
+                }
+                if (!trackRebuildRequested &&
+                    activeRequestedSampleRate != targetRate &&
+                    loopSnap.HwSampleRate == targetRate &&
+                    !legacyTrackMissing) {
+                    activeRequestedSampleRate = targetRate;
+                    Volatile.Write(ref dspSampleRate, ResolveCurrentDspSampleRate());
+                }
+
+                if (trackRebuildRequested ||
+                    activeRequestedSampleRate != targetRate ||
+                    (shouldUseNative && loopSnap.Backend == ActiveProAudioBackendKind.LegacyAudioTrack) ||
+                    (!shouldUseNative && loopSnap.Backend != ActiveProAudioBackendKind.LegacyAudioTrack) ||
+                    legacyTrackMissing) {
+                    long debounceUntil = Volatile.Read(ref routeDebounceUntilMs);
+                    if (debounceUntil > 0 && System.Environment.TickCount64 < debounceUntil) {
+                        Thread.Sleep(12);
+                        continue;
+                    }
+                    Volatile.Write(ref routeDebounceUntilMs, 0);
+                    trackRebuildRequested = false;
+                    if (nativeRetryRequested) {
+                        nativeRetryRequested = false;
+                        nativeFallbackLatched = false;
+                    }
+                    ReconfigureBackend(targetRate);
+                    lastHandledFlushEpoch = Volatile.Read(ref flushReqEpoch);
+                    loopSnap = Volatile.Read(ref backendSnapshot);
+                }
+
+                if (loopSnap.Backend != ActiveProAudioBackendKind.LegacyAudioTrack) {
+                    ProcessPendingFlushInAudioLoop(ref lastHandledFlushEpoch);
+                    PumpNativeFullDuplexIteration(ref lastHandledFlushEpoch);
+                    continue;
+                }
+
+                // Legacy AudioTrack path (zero-GC, output-only) with startup pre-fill to prevent initial underrun burst
                 ProcessPendingFlushInAudioLoop(ref lastHandledFlushEpoch);
-                PumpNativeFullDuplexIteration(ref lastHandledFlushEpoch);
-                continue;
-            }
+                bool hasTrack;
+                bool needStartPlay;
+                lock (sinkIoLock) {
+                    hasTrack = audioTrack != null;
+                    needStartPlay = hasTrack && audioTrack.PlayState != PlayState.Playing;
+                }
+                if (!hasTrack) {
+                    Thread.Sleep(8);
+                    continue;
+                }
 
-            // Legacy AudioTrack path (zero-GC, output-only) with startup pre-fill to prevent initial underrun burst
-            ProcessPendingFlushInAudioLoop(ref lastHandledFlushEpoch);
-            bool hasTrack;
-            bool needStartPlay;
-            lock (sinkIoLock) {
-                hasTrack = audioTrack != null;
-                needStartPlay = hasTrack && audioTrack.PlayState != PlayState.Playing;
-            }
-            if (!hasTrack) {
-                Thread.Sleep(8);
-                continue;
-            }
-
-            int epochBeforeWrite = Volatile.Read(ref flushReqEpoch);
-            int framesToRequest = activeFramesPerWrite;
-            if (needStartPlay) {
-                // W62.5: Pre-fill ~36 ms (capped at 75% of track buffer) before Play() so cold Atmos JOC/JIT/UI bursts never starve LowLatency HAL
-                int safeHwSr = hwSampleRate >= 44100 ? hwSampleRate : Math.Max(44100, activeSampleRate);
-                int targetPreFillFrames = (int)(safeHwSr * 0.036);
-                int safeCapFrames = activeLegacyBufferFrames > 0
-                    ? Math.Max(framesToRequest * 2, (activeLegacyBufferFrames * 3) / 4)
-                    : framesToRequest * 6;
-                int preFillBlocks = Math.Clamp(
-                    (Math.Min(targetPreFillFrames, safeCapFrames) + framesToRequest - 1) / Math.Max(1, framesToRequest),
-                    2,
-                    8);
-                allowStoppedPrefill = true;
-                try {
-                    for (int pre = 0; pre < preFillBlocks && running && !disposed && (engine.IsPlaying || engine.IsLiveMonitoringOrCalibrating); pre++) {
-                        if (ProcessPendingFlushInAudioLoop(ref lastHandledFlushEpoch)) {
-                            break;
-                        }
-                        if (legacyCarrySamples > 0) {
-                            int carryPre = WriteBlockZeroGc(0);
-                            if (carryPre > 0) {
-                                audioTrackFramesWritten += carryPre / 2;
+                int epochBeforeWrite = Volatile.Read(ref flushReqEpoch);
+                int framesToRequest = loopSnap.FramesPerWrite;
+                if (needStartPlay) {
+                    // W62.5: Pre-fill ~36 ms (capped at 75% of track buffer) before Play() so cold Atmos JOC/JIT/UI bursts never starve LowLatency HAL
+                    int safeHwSr = loopSnap.HwSampleRate >= 44100 ? loopSnap.HwSampleRate : Math.Max(44100, loopSnap.ActiveSampleRate);
+                    int targetPreFillFrames = (int)(safeHwSr * 0.036);
+                    int safeCapFrames = loopSnap.LegacyBufferFrames > 0
+                        ? Math.Max(framesToRequest * 2, (loopSnap.LegacyBufferFrames * 3) / 4)
+                        : framesToRequest * 6;
+                    int preFillBlocks = Math.Clamp(
+                        (Math.Min(targetPreFillFrames, safeCapFrames) + framesToRequest - 1) / Math.Max(1, framesToRequest),
+                        2,
+                        8);
+                    allowStoppedPrefill = true;
+                    try {
+                        for (int pre = 0; pre < preFillBlocks && running && !disposed && (engine.IsPlaying || engine.IsLiveMonitoringOrCalibrating); pre++) {
+                            if (ProcessPendingFlushInAudioLoop(ref lastHandledFlushEpoch)) {
+                                break;
                             }
-                            if (carryPre < 0 || legacyCarrySamples > 0) {
+                            if (legacyCarrySamples > 0) {
+                                int carryPre = WriteBlockZeroGc(0);
+                                if (carryPre > 0) {
+                                    audioTrackFramesWritten += carryPre / 2;
+                                }
+                                if (carryPre < 0 || legacyCarrySamples > 0) {
+                                    break;
+                                }
+                            }
+                            int preFrames = RenderBlockInstrumented(framesToRequest, siteIndex: 0);
+                            if (preFrames <= 0 ||
+                                !running ||
+                                disposed ||
+                                !(engine.IsPlaying || engine.IsLiveMonitoringOrCalibrating) ||
+                                Volatile.Read(ref flushReqEpoch) != epochBeforeWrite) {
+                                break;
+                            }
+                            Volatile.Write(ref dspSampleRate, ResolveCurrentDspSampleRate());
+                            int preWritten = WriteBlockZeroGc(preFrames);
+                            if (preWritten > 0) {
+                                audioTrackFramesWritten += preWritten / 2;
+                            }
+                            if (preWritten < 0 || legacyCarrySamples > 0) {
                                 break;
                             }
                         }
-                        int preFrames = RenderBlockInstrumented(framesToRequest, siteIndex: 0);
-                        if (preFrames <= 0 ||
-                            !running ||
-                            disposed ||
-                            !(engine.IsPlaying || engine.IsLiveMonitoringOrCalibrating) ||
-                            Volatile.Read(ref flushReqEpoch) != epochBeforeWrite) {
-                            break;
+                    } finally {
+                        allowStoppedPrefill = false;
+                    }
+                    if (Volatile.Read(ref flushReqEpoch) == epochBeforeWrite &&
+                        running &&
+                        !disposed &&
+                        (engine.IsPlaying || engine.IsLiveMonitoringOrCalibrating)) {
+                        bool playFailed = false;
+                        lock (sinkIoLock) {
+                            try {
+                                audioTrack?.Play();
+                            } catch {
+                                playFailed = true;
+                            }
                         }
-                        dspSampleRate = ResolveCurrentDspSampleRate();
-                        int preWritten = WriteBlockZeroGc(preFrames);
-                        if (preWritten > 0) {
-                            audioTrackFramesWritten += preWritten / 2;
-                        }
-                        if (preWritten < 0 || legacyCarrySamples > 0) {
-                            break;
+                        if (playFailed) {
+                            Thread.Sleep(15);
                         }
                     }
-                } finally {
-                    allowStoppedPrefill = false;
+                    continue;
                 }
-                if (Volatile.Read(ref flushReqEpoch) == epochBeforeWrite &&
-                    running &&
-                    !disposed &&
-                    (engine.IsPlaying || engine.IsLiveMonitoringOrCalibrating)) {
-                    bool playFailed = false;
-                    lock (sinkIoLock) {
-                        try {
-                            audioTrack?.Play();
-                        } catch {
-                            playFailed = true;
-                        }
-                    }
-                    if (playFailed) {
-                        Thread.Sleep(15);
-                    }
-                }
-                continue;
-            }
 
-            if (legacyCarrySamples > 0) {
-                if (!(engine.IsPlaying || engine.IsLiveMonitoringOrCalibrating)) {
-                    continue;
-                }
-                int carryWritten = WriteBlockZeroGc(0);
-                if (carryWritten < 0) {
-                    TryRecoverLegacyTrackAfterWriteFailure(targetRate, 0, ref lastHandledFlushEpoch);
-                    continue;
-                }
-                if (carryWritten > 0) {
-                    audioTrackFramesWritten += carryWritten / 2;
-                    UpdateLegacyTrackLiveLatency(audioTrack);
-                }
                 if (legacyCarrySamples > 0) {
-                    Thread.Sleep(2);
-                    continue;
-                }
-            }
-
-            int frames = RenderBlockInstrumented(framesToRequest, siteIndex: 1);
-            if (frames > 0 && running && !disposed && (engine.IsPlaying || engine.IsLiveMonitoringOrCalibrating)) {
-                if (Volatile.Read(ref flushReqEpoch) != epochBeforeWrite) {
-                    continue;
-                }
-                dspSampleRate = ResolveCurrentDspSampleRate();
-                int written = WriteBlockZeroGc(frames);
-                if (written < 0) {
-                    // Recover cleanly when Android invalidates AudioTrack (e.g. Bluetooth/USB route change)
-                    TryRecoverLegacyTrackAfterWriteFailure(targetRate, frames, ref lastHandledFlushEpoch);
-                } else {
-                    audioTrackFramesWritten += written / 2;
-                    UpdateLegacyTrackLiveLatency(audioTrack);
-                    long nowMs = System.Environment.TickCount64;
-                    if (nowMs - lastDiagPublishMs >= 350) {
-                        lastDiagPublishMs = nowMs;
-                        PublishDiagnostics(forceEmit: false);
+                    if (!(engine.IsPlaying || engine.IsLiveMonitoringOrCalibrating)) {
+                        continue;
+                    }
+                    int carryWritten = WriteBlockZeroGc(0);
+                    if (carryWritten < 0) {
+                        TryRecoverLegacyTrackAfterWriteFailure(targetRate, 0, ref lastHandledFlushEpoch);
+                        continue;
+                    }
+                    if (carryWritten > 0) {
+                        audioTrackFramesWritten += carryWritten / 2;
+                        UpdateLegacyTrackLiveLatency(audioTrack);
+                    }
+                    if (legacyCarrySamples > 0) {
+                        Thread.Sleep(2);
+                        continue;
                     }
                 }
-            } else {
-                Thread.Sleep(8);
+
+                int frames = RenderBlockInstrumented(framesToRequest, siteIndex: 1);
+                if (frames > 0 && running && !disposed && (engine.IsPlaying || engine.IsLiveMonitoringOrCalibrating)) {
+                    if (Volatile.Read(ref flushReqEpoch) != epochBeforeWrite) {
+                        continue;
+                    }
+                    Volatile.Write(ref dspSampleRate, ResolveCurrentDspSampleRate());
+                    int written = WriteBlockZeroGc(frames);
+                    if (written < 0) {
+                        // Recover cleanly when Android invalidates AudioTrack (e.g. Bluetooth/USB route change)
+                        TryRecoverLegacyTrackAfterWriteFailure(targetRate, frames, ref lastHandledFlushEpoch);
+                    } else {
+                        audioTrackFramesWritten += written / 2;
+                        UpdateLegacyTrackLiveLatency(audioTrack);
+                        long nowMs = System.Environment.TickCount64;
+                        if (nowMs - lastDiagPublishMs >= 350) {
+                            lastDiagPublishMs = nowMs;
+                            PublishDiagnostics(forceEmit: false);
+                        }
+                    }
+                } else {
+                    Thread.Sleep(8);
+                }
+            }
+        } finally {
+            if (Interlocked.CompareExchange(ref activeRenderThreadId, 0, Thread.CurrentThread.ManagedThreadId) == Thread.CurrentThread.ManagedThreadId) {
+                renderThreadActive = false;
             }
         }
     }
@@ -949,19 +1028,21 @@ public sealed partial class AndroidAudioOutput : IDisposable {
     }
 
     void PumpNativeFullDuplexIteration(ref int lastHandledFlushEpoch) {
+        AudioBackendSnapshot snap = Volatile.Read(ref backendSnapshot);
         // 1. Drain captured live microphone frames from native lock-free IN ring -> Slot 1 LiveMicrophoneBridge
-        int sr = Math.Max(44100, hwSampleRate >= 44100 ? hwSampleRate : activeSampleRate);
+        int sr = Math.Max(44100, snap.HwSampleRate >= 44100 ? snap.HwSampleRate : snap.ActiveSampleRate);
         int captured = NativeProAudioBridge.ReadCapture(captureInterleavedBuffer, MaxPreallocatedFrames);
         if (captured > 0) {
             engine.LiveMicBridge.PushCapturedInterleaved(captureInterleavedBuffer, 0, captured, 2);
-            DiagnosticFlightRecorderService.TapInputBlock(captureInterleavedBuffer, 0, captured, hwSampleRate >= 8000 ? hwSampleRate : (activeSampleRate >= 8000 ? activeSampleRate : 48000));
+            DiagnosticFlightRecorderService.TapInputBlock(captureInterleavedBuffer, 0, captured, snap.HwSampleRate >= 8000 ? snap.HwSampleRate : (snap.ActiveSampleRate >= 8000 ? snap.ActiveSampleRate : 48000));
         }
 
         // 2. SR-scaled & HAL-burst-aware dual watermark:
         //    - Live Mic Duplex: tight bounded 8..22 ms (tracks HAL burst + SR cleanly)
         //    - Music Playback: generous 36..68 ms headroom so 96/192 kHz Atmos (384f HAL burst) NEVER starves under thermal load
-        int burst = Math.Clamp(activeFramesPerWrite, 64, MaxPreallocatedFrames);
-        int halBurst = Math.Clamp(activeHalBurstFrames, 64, MaxPreallocatedFrames);
+        int burst = Math.Clamp(snap.FramesPerWrite, 64, MaxPreallocatedFrames);
+        int curHalBurst = Volatile.Read(ref activeHalBurstFrames);
+        int halBurst = Math.Clamp(curHalBurst > 0 ? curHalBurst : snap.HalBurstFrames, 64, MaxPreallocatedFrames);
         bool duplexOrLiveMic = (proAudioConfig.Enabled &&
                                 proAudioConfig.LiveMicEnabled &&
                                 proAudioConfig.MicRouting != LiveMicRoutingMode.Off) ||
@@ -1027,7 +1108,7 @@ public sealed partial class AndroidAudioOutput : IDisposable {
                             return;
                         }
                         int actualDspSr = ResolveCurrentDspSampleRate();
-                        dspSampleRate = actualDspSr;
+                        Volatile.Write(ref dspSampleRate, actualDspSr);
                         int hwFrames = ConvertDspToHardwareRate(floatRenderBuffer, rendered, actualDspSr, sr, out float[] hwBuf);
                         if (hwFrames > 0) {
                             spscRingHandoff.Write(hwBuf, 0, hwFrames);
@@ -1121,7 +1202,7 @@ public sealed partial class AndroidAudioOutput : IDisposable {
                         return;
                     }
                     if (st.BufferFrames >= 64) {
-                        activeHalBurstFrames = st.BufferFrames;
+                        Volatile.Write(ref activeHalBurstFrames, st.BufferFrames);
                     }
                     Volatile.Write(ref cachedNativeHardwareLatencySec, ComputeNativeHardwareLatencySeconds(st, st.SampleRate >= 44100 ? st.SampleRate : sr));
                 }
@@ -1358,11 +1439,13 @@ public sealed partial class AndroidAudioOutput : IDisposable {
                 engine.LiveMicBridge.SetStreamingActive(false, pathARate);
                 BuildLegacyAudioTrackLocked(pathARate);
             }
+            PublishBackendSnapshotLocked();
         }
 
         // Phase 4: Pre-prime native playback ring immediately (before UI diagnostic events) to prevent cold-start stutter!
+        AudioBackendSnapshot phase4Snap = Volatile.Read(ref backendSnapshot);
         if (startedNative && engine.IsPlaying && !needInput && running && !disposed) {
-            PreFillNativePlaybackRing(hwSampleRate > 0 ? hwSampleRate : activeSampleRate);
+            PreFillNativePlaybackRing(phase4Snap.HwSampleRate > 0 ? phase4Snap.HwSampleRate : phase4Snap.ActiveSampleRate);
         }
 
         // Phase 5: Notify Path B FD ownership & publish diagnostics OUTSIDE lifecycleLock!
@@ -1397,7 +1480,7 @@ public sealed partial class AndroidAudioOutput : IDisposable {
         activeIsFloat32 = true;
         activeIsLowLatency = true;
         activeFramesPerWrite = burst;
-        activeHalBurstFrames = burst;
+        Volatile.Write(ref activeHalBurstFrames, burst);
         lock (diagLock) {
             adaptiveWatermarkBoostFrames = 0;
             lastObservedNativeXRuns = 0;
@@ -1409,13 +1492,13 @@ public sealed partial class AndroidAudioOutput : IDisposable {
                 actualHwRate = st.SampleRate;
             }
             if (st.BufferFrames >= 64) {
-                activeHalBurstFrames = st.BufferFrames;
+                Volatile.Write(ref activeHalBurstFrames, st.BufferFrames);
             }
         }
 
         hwSampleRate = actualHwRate;
         activeSampleRate = actualHwRate;
-        dspSampleRate = ResolveCurrentDspSampleRate();
+        Volatile.Write(ref dspSampleRate, ResolveCurrentDspSampleRate());
         if (actualHwRate != requestedRate) {
             engine.SetPreferredHardwareSampleRate(actualHwRate);
         }
@@ -1454,7 +1537,7 @@ public sealed partial class AndroidAudioOutput : IDisposable {
                     break;
                 }
                 int actualDspSr = ResolveCurrentDspSampleRate();
-                dspSampleRate = actualDspSr;
+                Volatile.Write(ref dspSampleRate, actualDspSr);
                 int hwFrames = ConvertDspToHardwareRate(floatRenderBuffer, rendered, actualDspSr, safeHwSr, out float[] hwBuf);
                 if (hwFrames <= 0) {
                     continue;
@@ -1491,8 +1574,9 @@ public sealed partial class AndroidAudioOutput : IDisposable {
         if (forceStopNative || activeBackend != ActiveProAudioBackendKind.LegacyAudioTrack) {
             lock (sinkIoLock) {
                 NativeProAudioBridge.Stop();
+                activeBackend = ActiveProAudioBackendKind.LegacyAudioTrack;
+                PublishBackendSnapshotLocked();
             }
-            activeBackend = ActiveProAudioBackendKind.LegacyAudioTrack;
             int safeRate = Math.Max(44100, hwSampleRate >= 44100 ? hwSampleRate : activeSampleRate);
             engine.LiveMicBridge.SetStreamingActive(false, safeRate);
             UpdateLiveOutputLatencySeconds(0.0);
@@ -1504,6 +1588,7 @@ public sealed partial class AndroidAudioOutput : IDisposable {
         if (!running || disposed || !(engine.IsPlaying || engine.IsLiveMonitoringOrCalibrating)) {
             return 0;
         }
+        AudioBackendSnapshot snap = Volatile.Read(ref backendSnapshot);
         float[] srcBuf;
         int totalSamples;
         bool fromCarry;
@@ -1515,8 +1600,9 @@ public sealed partial class AndroidAudioOutput : IDisposable {
             totalSamples = legacyCarrySamples;
             fromCarry = true;
         } else {
-            int safeHwSr = hwSampleRate >= 44100 ? hwSampleRate : Math.Max(44100, activeSampleRate);
-            int actualDspSr = dspSampleRate >= 44100 ? dspSampleRate : ResolveCurrentDspSampleRate();
+            int safeHwSr = snap.HwSampleRate >= 44100 ? snap.HwSampleRate : Math.Max(44100, snap.ActiveSampleRate);
+            int curDspSr = Volatile.Read(ref dspSampleRate);
+            int actualDspSr = curDspSr >= 44100 ? curDspSr : ResolveCurrentDspSampleRate();
             int hwFrames = ConvertDspToHardwareRate(floatRenderBuffer, frames, actualDspSr, safeHwSr, out float[] hwBuf);
             if (hwFrames <= 0) {
                 return 0;
@@ -1548,7 +1634,7 @@ public sealed partial class AndroidAudioOutput : IDisposable {
                         skipInactive = true;
                     } else if (!allowStoppedPrefill && track.PlayState != PlayState.Playing) {
                         skipInactive = true;
-                    } else if (activeIsFloat32) {
+                    } else if (snap.IsFloat32) {
                         w = track.Write(srcBuf, offset, chunkSamples, WriteMode.NonBlocking);
                     } else {
                         // Zero-GC float -> PCM16 fallback using pre-allocated buffer
@@ -1577,7 +1663,7 @@ public sealed partial class AndroidAudioOutput : IDisposable {
             }
         }
 
-        int tapSr = hwSampleRate >= 44100 ? hwSampleRate : (activeSampleRate >= 8000 ? activeSampleRate : 48000);
+        int tapSr = snap.HwSampleRate >= 44100 ? snap.HwSampleRate : (snap.ActiveSampleRate >= 8000 ? snap.ActiveSampleRate : 48000);
         if (totalWritten > 0) {
             DiagnosticFlightRecorderService.TapOutputBlock(srcBuf, 0, totalWritten / 2, tapSr);
         }
@@ -1749,7 +1835,7 @@ public sealed partial class AndroidAudioOutput : IDisposable {
                     hwSampleRate = actualTrackRate;
                     activeSampleRate = actualTrackRate;
                 }
-                dspSampleRate = ResolveCurrentDspSampleRate();
+                Volatile.Write(ref dspSampleRate, ResolveCurrentDspSampleRate());
                 if (hwSampleRate != activeRequestedSampleRate) {
                     engine.SetPreferredHardwareSampleRate(hwSampleRate);
                 }

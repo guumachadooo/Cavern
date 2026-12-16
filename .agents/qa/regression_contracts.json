@@ -2667,6 +2667,96 @@
           "message": "PrewarmStatusCacheAsync must re-check cacheGeneration under cacheStateLock and retry without clearing prewarmInFlight on concurrent invalidation"
         }
       ]
+    },
+    {
+      "id": "REG-W1-RT-SNAPSHOT",
+      "bug_ref": "W1/unlocked_audio_snapshot_and_stop_reset_race",
+      "title": "Publish immutable AudioBackendSnapshot via Volatile.Read/Write and enforce Stop()->Join()->!renderThreadActive->Reset() ordering",
+      "domain": "dsp-format",
+      "severity": "HIGH",
+      "status": "frozen",
+      "immutable": true,
+      "mode": "offline",
+      "test_ref": "check_android_cs.py + run_w46_unit_tests.py:PY_T43",
+      "added_date": "2026-12-15",
+      "offline_checks": [
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Audio/AudioBackendSnapshot.cs",
+          "pattern": "internal\\s+sealed\\s+class\\s+AudioBackendSnapshot[\\s\\S]{0,3500}bool\\s+Matches\\(",
+          "message": "AudioBackendSnapshot.cs must define immutable AudioBackendSnapshot with Matches()"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Audio/AndroidAudioOutput.cs",
+          "pattern": "Volatile\\.Read\\(ref\\s+backendSnapshot\\)[\\s\\S]{0,6000}Volatile\\.Write\\(ref\\s+backendSnapshot",
+          "message": "AndroidAudioOutput.cs must read and publish backendSnapshot via Volatile.Read/Write"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Audio/AndroidAudioOutput.cs",
+          "pattern": "public\\s+void\\s+Stop\\(\\s*\\)[\\s\\S]{0,1200}StopNativeBackendLocked\\(\\)[\\s\\S]{0,600}threadToJoin\\.Join\\(1000\\)[\\s\\S]{0,600}if\\s*\\(!renderThreadActive\\)[\\s\\S]{0,200}spscRingHandoff\\.Reset\\(\\)",
+          "message": "AndroidAudioOutput.Stop() must run StopNativeBackendLocked() -> threadToJoin.Join(1000) -> if (!renderThreadActive) spscRingHandoff.Reset()"
+        }
+      ]
+    },
+    {
+      "id": "REG-W1-POSE-SEQLOCK",
+      "bug_ref": "W1/vector3_12byte_torn_reads",
+      "title": "Synchronize 12-byte ListenerPosition/ListenerRotation/EnvironmentSize Vector3 triples via zero-alloc PoseSeqlock",
+      "domain": "dsp-format",
+      "severity": "HIGH",
+      "status": "frozen",
+      "immutable": true,
+      "mode": "offline",
+      "test_ref": "check_android_cs.py + run_w46_unit_tests.py:T88+PY_T43",
+      "added_date": "2026-12-15",
+      "offline_checks": [
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/Reusable/Cavernize.Logic/Spatial/PoseSeqlock.cs",
+          "pattern": "public\\s+sealed\\s+class\\s+PoseSeqlock[\\s\\S]{0,5000}SpatialGeometrySnapshot\\s+ReadSnapshot\\(",
+          "message": "PoseSeqlock.cs must define PoseSeqlock and ReadSnapshot()"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/Reusable/Cavernize.Logic/Rendering/RealtimePlayerEngine.cs",
+          "pattern": "readonly\\s+PoseSeqlock\\s+poseSeqlock\\s*=\\s*new\\(\\);",
+          "message": "RealtimePlayerEngine.cs must synchronize pose/environment via PoseSeqlock"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/Reusable/Cavernize.Logic/Rendering/RealtimePlayerEngine.SpatialPipeline.cs",
+          "pattern": "void\\s+ApplyLiveParameters\\(\\s*\\)[\\s\\S]{0,200}SpatialGeometrySnapshot\\s+geom\\s*=\\s*poseSeqlock\\.ReadSnapshot\\(\\);",
+          "message": "ApplyLiveParameters() must read SpatialGeometrySnapshot atomically from poseSeqlock"
+        }
+      ]
+    },
+    {
+      "id": "REG-W1-SCARLETT-ASYNC-XFER",
+      "bug_ref": "W1/sync_libusb_control_transfer_1540ms_stall",
+      "title": "Use async cancellable submit_cancellable_control_transfer in scarlett2_init_step0/scarlett2_xfer with <25ms detach abort and quarantine",
+      "domain": "dsp-format",
+      "severity": "HIGH",
+      "status": "frozen",
+      "immutable": true,
+      "mode": "offline",
+      "test_ref": "run_w46_unit_tests.py:PY_T43",
+      "added_date": "2026-12-15",
+      "offline_checks": [
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Native/cavernize_proaudio/cavernize_path_b_libusb.cpp",
+          "pattern": "submit_cancellable_control_transfer\\([\\s\\S]{0,5500}cancel_inflight_ctrl_locked\\(",
+          "message": "cavernize_path_b_libusb.cpp must implement async cancellable control transfers and cancel_inflight_ctrl_locked()"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Native/cavernize_proaudio/cavernize_path_b_libusb.cpp",
+          "pattern": "remaining_ctrl\\s*=\\s*current_token[\\s\\S]{0,120}active_ctrl_xfers\\.load[\\s\\S]{0,200}remaining_xfers\\s*<=\\s*0\\s*&&\\s*remaining_ctrl\\s*<=\\s*0",
+          "message": "stop_locked() must check token active_ctrl_xfers == 0 before freeing devh/ctx"
+        }
+      ]
     }
   ]
 }

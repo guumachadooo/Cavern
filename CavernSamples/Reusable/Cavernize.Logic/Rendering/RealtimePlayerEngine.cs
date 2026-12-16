@@ -37,6 +37,7 @@ public sealed partial class RealtimePlayerEngine : IDisposable {
 
     // Unified 6-slot backbone & stage processors
     readonly SpatialSceneHub sceneHub = new();
+    readonly PoseSeqlock poseSeqlock = new();
     readonly ManualHeadTrackerProvider manualHeadTracker = new();
     readonly ParametricUpmixerStageProcessor parametricUpmixerStage = new(new UpmixingSettings(true));
     readonly NeuralStemStageProcessor neuralStemStage = new();
@@ -1556,26 +1557,30 @@ public sealed partial class RealtimePlayerEngine : IDisposable {
     /// <summary>
     /// Listener position inside the simulated room (in Cavern room coordinates, relative to <see cref="EnvironmentSize"/>).
     /// </summary>
-    public Vector3 ListenerPosition { get; set; } = Vector3.Zero;
+    public Vector3 ListenerPosition {
+        get => poseSeqlock.ReadListenerPosition();
+        set => poseSeqlock.SetListenerPosition(value);
+    }
 
     /// <summary>
     /// Listener head rotation in Euler angles (degrees: X=Pitch, Y=Yaw, Z=Roll).
     /// </summary>
-    public Vector3 ListenerRotation { get; set; } = Vector3.Zero;
+    public Vector3 ListenerRotation {
+        get => poseSeqlock.ReadListenerRotation();
+        set => poseSeqlock.SetListenerRotation(value);
+    }
 
     /// <summary>
     /// Physical half-dimensions of the simulated listening room.
     /// </summary>
     public Vector3 EnvironmentSize {
-        get => environmentSize;
+        get => poseSeqlock.ReadEnvironmentSize();
         set {
-            if (Vector3.DistanceSquared(environmentSize, value) > 1e-4f) {
-                environmentSize = value;
+            if (poseSeqlock.SetEnvironmentSize(value)) {
                 lgsrStage.RequestMicroLagRecalibration();
             }
         }
     }
-    Vector3 environmentSize = new Vector3(10, 7, 10);
 
     /// <summary>
     /// Room shape/rendering mode.

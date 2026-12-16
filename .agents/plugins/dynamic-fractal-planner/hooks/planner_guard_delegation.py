@@ -215,6 +215,11 @@ def _check_invoke_subagent(
         )
 
     ml = model.lower()
+    if cfg.get("ban_pro_xhigh_alias", True) and ml == "pro":
+        return (
+            "DENY|no_pro_xhigh: `Model='pro'` resolves to forbidden `xhigh` on Antigravity -> use `'inherit'` (tagged `[L3]`/`[inherit]`) in `invoke_subagent`/`run_workflow` or `'gemini-4-neon-medium'` in `/swarm`.",
+            "DENY:no_pro_xhigh",
+        )
     prompt_role = f"{args.get('Role') or args.get('role') or ''} {args.get('Prompt') or args.get('prompt') or ''}".lower()
     sub_cfg = cfg.get("sub_subagent") if isinstance(cfg.get("sub_subagent"), dict) else {}
     allow_nesting = bool(sub_cfg.get("allow_nesting", True))
@@ -976,6 +981,11 @@ class _WorkflowAstAuditor(ast.NodeVisitor):
             return (
                 f"DENY|no_hydrogen_xhigh: `{model}` is forbidden across all stages -> substitute `gemini-4-neon-medium`.",
                 "DENY:no_hydrogen_xhigh",
+            )
+        if self.cfg.get("ban_pro_xhigh_alias", True) and ml == "pro":
+            return (
+                "DENY|no_pro_xhigh: `Model='pro'` resolves to forbidden `xhigh` on Antigravity -> use `'inherit'` (tagged `[L3]`/`[inherit]`) in `invoke_subagent`/`run_workflow` or `'gemini-4-neon-medium'` in `/swarm`.",
+                "DENY:no_pro_xhigh",
             )
         blocked_patterns = list(self.cfg.get("blocked_model_patterns") or [])
         if self.cfg.get("enforce_google_only", True):

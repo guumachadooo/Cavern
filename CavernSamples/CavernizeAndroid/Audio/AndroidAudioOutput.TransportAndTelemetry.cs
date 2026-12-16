@@ -441,8 +441,9 @@ public sealed partial class AndroidAudioOutput {
             }
             micSource = proAudioConfig.MicSource;
             routeSnap = lastRouteInfo;
-            bridgeDefaultSr = dspSampleRate >= 44100
-                ? dspSampleRate
+            int curDspSr = Volatile.Read(ref dspSampleRate);
+            bridgeDefaultSr = curDspSr >= 44100
+                ? curDspSr
                 : (hwSampleRate >= 44100 ? hwSampleRate : (activeSampleRate >= 44100 ? activeSampleRate : 48000));
             targetSr = (requestedSampleRate.HasValue && requestedSampleRate.Value >= 44100 && requestedSampleRate.Value <= 192000)
                 ? requestedSampleRate.Value
@@ -799,7 +800,7 @@ public sealed partial class AndroidAudioOutput {
             NativeProAudioBridge.TryGetStatus(out NativeProAudioStatus nativeStatus)) {
             int sr = nativeStatus.SampleRate >= 44100 ? nativeStatus.SampleRate : fallbackSrSnap;
             if (nativeStatus.BufferFrames >= 64) {
-                activeHalBurstFrames = nativeStatus.BufferFrames;
+                Volatile.Write(ref activeHalBurstFrames, nativeStatus.BufferFrames);
             }
             double hwLatSec = ComputeNativeHardwareLatencySeconds(nativeStatus, sr);
             Volatile.Write(ref cachedNativeHardwareLatencySec, hwLatSec);
@@ -829,7 +830,8 @@ public sealed partial class AndroidAudioOutput {
                 if (nativeStatus.OutputXRuns > lastObservedNativeXRuns) {
                     int xrunDelta = Math.Clamp(nativeStatus.OutputXRuns - lastObservedNativeXRuns, 1, 4);
                     lastObservedNativeXRuns = nativeStatus.OutputXRuns;
-                    int step = Math.Max(activeHalBurstFrames * 2, sr / 60) * xrunDelta;
+                    int curBurst = Volatile.Read(ref activeHalBurstFrames);
+                    int step = Math.Max(curBurst * 2, sr / 60) * xrunDelta;
                     adaptiveWatermarkBoostFrames = Math.Min(adaptiveWatermarkBoostFrames + step, (int)(sr * 0.048));
                 }
                 Diagnostics = diag;
@@ -921,6 +923,10 @@ public sealed partial class AndroidAudioOutput {
     /// </summary>
     public int LastAudioTrackUnderrunCount {
         get {
+            AudioBackendSnapshot snap = Volatile.Read(ref backendSnapshot);
+            if (snap.Backend != ActiveProAudioBackendKind.LegacyAudioTrack) {
+                return 0;
+            }
             if (activeBackend != ActiveProAudioBackendKind.LegacyAudioTrack) {
                 return 0;
             }
@@ -1215,8 +1221,9 @@ public sealed partial class AndroidAudioOutput {
         if (track == null) {
             return;
         }
-        int sr = Math.Max(44100, hwSampleRate >= 44100 ? hwSampleRate : activeSampleRate);
-        long maxTrackBufFrames = activeFramesPerWrite * 4L;
+        AudioBackendSnapshot snap = Volatile.Read(ref backendSnapshot);
+        int sr = Math.Max(44100, snap.HwSampleRate >= 44100 ? snap.HwSampleRate : snap.ActiveSampleRate);
+        long maxTrackBufFrames = snap.FramesPerWrite * 4L;
         double trackBufSec = 0.0;
         bool gotTimestamp = false;
         long tsFramePosition = 0;
@@ -1239,7 +1246,7 @@ public sealed partial class AndroidAudioOutput {
                     trackBufSec = queued / (double)sr;
                 }
             } catch {
-                trackBufSec = activeFramesPerWrite / (double)sr;
+                trackBufSec = snap.FramesPerWrite / (double)sr;
             }
 
             try {
@@ -1363,7 +1370,9 @@ public sealed partial class AndroidAudioOutput {
             return rendered;
         }
 
-        int sr = Math.Max(44100, engine.OutputSampleRate >= 44100 ? engine.OutputSampleRate : (dspSampleRate >= 44100 ? dspSampleRate : activeSampleRate));
+        AudioBackendSnapshot snap = Volatile.Read(ref backendSnapshot);
+        int curDspSr = Volatile.Read(ref dspSampleRate);
+        int sr = Math.Max(44100, engine.OutputSampleRate >= 44100 ? engine.OutputSampleRate : (curDspSr >= 44100 ? curDspSr : snap.ActiveSampleRate));
         double blockBudgetMs = (rendered * 1000.0) / sr;
         double cpuPct = blockBudgetMs > 0.001 ? Math.Min(1000.0, (elapsedMs / blockBudgetMs) * 100.0) : 0.0;
         double contentionMs = trueLockWaitMs;
@@ -1475,8 +1484,9 @@ public sealed partial class AndroidAudioOutput {
         double cpuP95 = Pct(cpuCopy, 0.95);
         long rtGcTotal = gc0 + gc1 + gc2;
 
+        AudioBackendSnapshot snap = Volatile.Read(ref backendSnapshot);
         return new {
-            sampleRate = Math.Max(44100, hwSampleRate >= 44100 ? hwSampleRate : activeSampleRate),
+            sampleRate = Math.Max(44100, snap.HwSampleRate >= 44100 ? snap.HwSampleRate : snap.ActiveSampleRate),
             isPlaying = engine.IsPlaying,
             ringCount = blockCopy.Length,
             ringCapacity = RtHeadroomRingCapacity,
