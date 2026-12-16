@@ -18,7 +18,7 @@
 DEP|none|TOMBSTONE|cli:none|none|owner=dfp|expires_ver=0.0.0
 
 ## 3. COVERAGE_MATRIX
-COV|plugin=v2.30.0|triage_domains=8|bp_domains=8|verify_checks=25|hooks=9(unwired=0)|caps=5
+COV|plugin=v2.30.2|triage_domains=8|bp_domains=8|verify_checks=25|hooks=9(unwired=0)|caps=5
 COV|host_matrix_strict=false|host_entries=0|auto_blocks=2(drifted=0)|deprecated=1
 
 ## 4. CROSS_REPO_PARITY

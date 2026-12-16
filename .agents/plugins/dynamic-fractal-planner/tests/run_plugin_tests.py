@@ -9775,6 +9775,135 @@ class TestV2300SotaOssPartialRatchetShardedQa(unittest.TestCase):
         self.assertEqual(xh[1], "DENY:no_hydrogen_xhigh")
         self.assertIn("gemini-4-neon-medium", xh[0])
 
+    def test_l3_qa_planner_turn_only_blocks_exec_allows_planner(self) -> None:
+        import planner_guard_command as gc  # noqa: E402
+        import planner_guard_delegation as gd  # noqa: E402
+        import planner_post_tool as pt  # noqa: E402
+        import planner_pre_invocation as pi  # noqa: E402
+        import schema_migrations as sm  # noqa: E402
+
+        cfg = sm.resolve_delegation_config(None)
+        self.assertTrue(cfg.get("l3_qa_require_planner_turn"))
+        self.assertEqual(cfg.get("l3_planner_model"), "gemini-4-neon-high")
+        self.assertEqual(cfg.get("execution_phase_model_patterns"), ["hydrogen"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            art = Path(tmp) / "art"
+            (repo / ".git").mkdir(parents=True)
+            (art / "scratch").mkdir(parents=True)
+            hook_file = art / "scratch" / ".hook_state.json"
+            hook_file.write_text(json.dumps({"turn_id": 1, "turn_sig": "1:abc", "plan_phase": "execution"}), encoding="utf-8")
+
+            base_payload = {
+                "workspacePaths": [str(repo)],
+                "artifactDirectoryPath": str(art),
+            }
+
+            # (a) invoke_subagent [L3] / QA Destroyer Model='inherit' on hydrogen-high -> DENY + pending flag
+            p_exec = {**base_payload, "modelName": "gemini-4-hydrogen-high"}
+            hit_a = gd._check_invoke_subagent(
+                {"TypeName": "self", "Role": "QA Destroyer R1 [L3]", "Prompt": "COLD_CONTEXT_ADVERSARIAL_QA_DESTROYER", "Model": "inherit"},
+                cfg,
+                payload=p_exec,
+                repo=repo,
+            )
+            self.assertIsNotNone(hit_a)
+            self.assertEqual(hit_a[1], "DENY:l3_qa_planner_turn_only")
+            self.assertTrue(json.loads(hook_file.read_text(encoding="utf-8")).get("pending_l3_planner_handoff"))
+
+            # (b) hook_state.plan_phase=='execution' without modelName -> still DENY
+            hit_b = gd._check_invoke_subagent(
+                {"TypeName": "research", "Role": "Audit [L3]", "Prompt": "audit concurrency", "Model": "inherit"},
+                cfg,
+                payload=base_payload,
+                repo=repo,
+            )
+            self.assertIsNotNone(hit_b)
+            self.assertEqual(hit_b[1], "DENY:l3_qa_planner_turn_only")
+
+            # (c) modelName='gemini-4-neon-high' overrides stale plan_phase='execution' -> ALLOWED
+            p_plan = {**base_payload, "modelName": "gemini-4-neon-high"}
+            self.assertIsNone(
+                gd._check_invoke_subagent(
+                    {"TypeName": "self", "Role": "QA Destroyer R1 [L3]", "Prompt": "COLD_CONTEXT_ADVERSARIAL_QA_DESTROYER", "Model": "inherit"},
+                    cfg,
+                    payload=p_plan,
+                    repo=repo,
+                )
+            )
+
+            # (d) run_workflow qa emit-loop script -> DENIED on hydrogen-high, ALLOWED on gemini-4-neon-high
+            wf_script = (
+                'async def main():\n'
+                '    await agent("[L3] QA Destroyer Round 1/3", role="QA Destroyer R1 [L3]", type_name="self", workspace="inherit", model="inherit")\n'
+            )
+            hit_d = gd._check_run_workflow({"Script": wf_script}, cfg, repo=repo, payload=p_exec)
+            self.assertIsNotNone(hit_d)
+            self.assertEqual(hit_d[1], "DENY:l3_qa_planner_turn_only")
+            self.assertIsNone(gd._check_run_workflow({"Script": wf_script}, cfg, repo=repo, payload=p_plan))
+
+            # (e) explicit hydrogen model on [L3]/swarm DENIED; routine non-[L3] swarm hydrogen-medium ALLOWED
+            hit_e1 = gd._check_invoke_subagent(
+                {"TypeName": "self", "Role": "Audit [L3]", "Prompt": "deep audit", "Model": "gemini-4-hydrogen-high"},
+                cfg,
+                payload=p_plan,
+                repo=repo,
+            )
+            self.assertIsNotNone(hit_e1)
+            self.assertEqual(hit_e1[1], "DENY:l3_qa_planner_turn_only")
+            hit_e2 = gd._check_swarm(
+                {"action": "add", "name": "qa1", "model": "gemini-4-hydrogen-medium", "brief": "[L3] Cold-Ctx QA audit"},
+                cfg,
+                payload=p_plan,
+                repo=repo,
+            )
+            self.assertIsNotNone(hit_e2)
+            self.assertEqual(hit_e2[1], "DENY:l3_qa_planner_turn_only")
+            self.assertIsNone(
+                gd._check_swarm(
+                    {"action": "add", "name": "w1", "model": "gemini-4-hydrogen-medium", "brief": "implement unit test slice"},
+                    cfg,
+                    payload=p_exec,
+                    repo=repo,
+                )
+            )
+
+            # (f) ship/push blocked while pending_l3_planner_handoff=True
+            hs_ship = json.loads(hook_file.read_text(encoding="utf-8"))
+            self.assertTrue(hs_ship.get("pending_l3_planner_handoff"))
+            ship_res = gc.check_pre_push_flight(["git push origin master"], repo, {}, hs_ship)
+            self.assertIsNotNone(ship_res)
+            self.assertEqual(ship_res[0], "deny")
+            self.assertIn("pending_l3_planner_handoff", ship_res[1])
+
+            # (g) planner_post_tool exit_plan_mode -> execution; enter_plan_mode / PreInvocation [plan review]|neon -> planning & clears pending
+            import contextlib  # noqa: E402
+            import io  # noqa: E402
+            from unittest import mock  # noqa: E402
+
+            def _run_io(fn: Any, arg: Any, text: str) -> None:
+                fake_in = io.StringIO(text)
+                fake_in.isatty = lambda: False  # type: ignore[method-assign]
+                with mock.patch.object(sys, "stdin", fake_in), contextlib.redirect_stdout(io.StringIO()):
+                    fn(arg)
+
+            hook_file.write_text(json.dumps({"turn_id": 1, "turn_sig": "1:abc", "plan_phase": "planning", "pending_l3_planner_handoff": False}), encoding="utf-8")
+            _run_io(pt._run_post_tool_inner, False, json.dumps({**base_payload, "modelName": "gemini-4-neon-high", "toolCall": {"name": "exit_plan_mode", "args": {"plan": "1. Edit src/a.py"}}}))
+            self.assertEqual(json.loads(hook_file.read_text(encoding="utf-8")).get("plan_phase"), "execution")
+
+            hook_file.write_text(json.dumps({"turn_id": 1, "turn_sig": "1:abc", "plan_phase": "execution", "pending_l3_planner_handoff": True, "prompt_hash": "abc", "last_invocation_num": 1, "last_activity_ts": time.time()}), encoding="utf-8")
+            _run_io(pi._run_pre_invocation_inner, time.monotonic(), json.dumps({**base_payload, "modelName": "gemini-4-neon-high", "lastUserInput": "[plan review] review", "invocationNum": 2}))
+            hs_after_pi = json.loads(hook_file.read_text(encoding="utf-8"))
+            self.assertEqual(hs_after_pi.get("plan_phase"), "planning")
+            self.assertFalse(hs_after_pi.get("pending_l3_planner_handoff"))
+
+            hook_file.write_text(json.dumps({"turn_id": 1, "turn_sig": "1:abc", "plan_phase": "execution", "pending_l3_planner_handoff": True}), encoding="utf-8")
+            _run_io(pt._run_post_tool_inner, False, json.dumps({**base_payload, "modelName": "gemini-4-hydrogen-high", "toolCall": {"name": "enter_plan_mode", "args": {"reason": "L3 QA handoff"}}}))
+            hs_after_epm = json.loads(hook_file.read_text(encoding="utf-8"))
+            self.assertEqual(hs_after_epm.get("plan_phase"), "planning")
+            self.assertFalse(hs_after_epm.get("pending_l3_planner_handoff"))
+
 
 def _stamp_plugin_tests_passed() -> None:
     art_dir = (os.environ.get("PLANNER_ARTIFACT_DIR") or os.environ.get("CAVERN_ARTIFACT_DIR") or "").strip()
