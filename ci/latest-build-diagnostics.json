@@ -1,15 +1,15 @@
 {
   "schemaVersion": 1,
-  "generatedAtUtc": "2026-12-16T00:53:43Z",
-  "version": "2.9.124",
-  "runId": "49687465444",
-  "runNumber": "124",
-  "commitSha": "8f19f10ac1c4dd8682ca95541077cac0c77e1cc2",
-  "runUrl": "https://github.com/guumachadooo/Cavern/actions/runs/49687465444",
+  "generatedAtUtc": "2026-12-16T01:11:48Z",
+  "version": "2.9.125",
+  "runId": "49689631848",
+  "runNumber": "125",
+  "commitSha": "0755ca4385563af4d620c2f27e7df73f560309ad",
+  "runUrl": "https://github.com/guumachadooo/Cavern/actions/runs/49689631848",
   "outcomes": {
     "ndk": "success",
-    "compile": "skipped",
-    "publish": "skipped"
+    "compile": "success",
+    "publish": "success"
   },
   "totals": {
     "errors": 0,
