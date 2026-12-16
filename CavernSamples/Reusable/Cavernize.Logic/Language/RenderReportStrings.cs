@@ -1,11 +1,11 @@
-using VoidX.WPF.Language;
+using Cavernize.Logic.Platform;
 
 namespace Cavernize.Logic.Language;
 
 /// <summary>
 /// Strings used for generating a post-render report.
 /// </summary>
-public class RenderReportStrings() : LanguageBase<RenderReportStrings>(new() {
+public class RenderReportStrings() : LocalizedCatalogBase<RenderReportStrings>(new() {
     ["Defau"] = "After rendering has finished, more track information will appear here, like true object usage statistics.",
     ["ABeds"] = "Actually present bed channels",
     ["AObjs"] = "Actually present dynamic objects",
@@ -30,7 +30,7 @@ public class RenderReportStrings() : LanguageBase<RenderReportStrings>(new() {
     ["Grad5"] = "F",
 }) {
     /// <inheritdoc/>
-    protected override LanguageBase<RenderReportStrings>[] GetTranslations() => [new RenderReportStringsHU(), new RenderReportStringsZH(), new RenderReportStringsPT()];
+    protected override LocalizedCatalogBase<RenderReportStrings>[] GetTranslations() => [new RenderReportStringsHU(), new RenderReportStringsZH(), new RenderReportStringsPT()];
 
     /// <summary>
     /// 6 grades from best to worst.

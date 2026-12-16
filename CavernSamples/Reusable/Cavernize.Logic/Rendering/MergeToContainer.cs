@@ -1,5 +1,5 @@
 ﻿using Cavern.Format.Common;
-using VoidX.WPF.FFmpeg;
+using Cavernize.Logic.Platform;
 
 using Cavernize.Logic.CavernSettings;
 using Cavernize.Logic.Models;
@@ -7,7 +7,7 @@ using Cavernize.Logic.Models;
 namespace Cavernize.Logic.Rendering;
 
 /// <summary>
-/// When a WAV result is available, use <see cref="FFmpeg"/> to merge it into a container format.
+/// When a WAV result is available, use <see cref="IFFmpegRunner"/> to merge it into a container format.
 /// This runs in cases where an unsupported codec is set for export with a .mkv path or native compressed audio container.
 /// </summary>
 public sealed class MergeToContainer {
@@ -20,7 +20,7 @@ public sealed class MergeToContainer {
     bool audioOnlyMode;
 
     /// <summary>
-    /// Contains the setup for performing the merge with <see cref="FFmpeg"/>.
+    /// Contains the setup for performing the merge with <see cref="IFFmpegRunner"/>.
     /// </summary>
     FFmpegConfigurator args;
 
@@ -41,16 +41,17 @@ public sealed class MergeToContainer {
     /// <summary>
     /// Get file browser filters based on what output containers are supported for a given input and output codec.
     /// </summary>
-    public static string GetPossibleContainers(CavernizeTrack input, Codec output, FFmpeg ffmpeg) {
+    public static string GetPossibleContainers(CavernizeTrack input, Codec output, IFFmpegRunner ffmpeg) {
         const string matroskaOnly = "Matroska|*.mkv";
         string native = output.GetSaveDialogFilter();
+        bool hasFfmpeg = ffmpeg != null && ffmpeg.Found;
         if (output.IsEnvironmental()) {
             return output.GetSaveDialogFilter() ?? throw new NotImplementedException();
         } else if (output == Codec.PCM_Float || output == Codec.PCM_LE) {
-            return ffmpeg.Found || input.Container == Container.Matroska ? $"{matroskaOnly}|{native}" : native;
+            return hasFfmpeg || input.Container == Container.Matroska ? $"{matroskaOnly}|{native}" : native;
         } else if (output == Codec.FLAC) {
-            return ffmpeg.Found ? $"{native}|{matroskaOnly}" : native;
-        } else if (ffmpeg.Found) {
+            return hasFfmpeg ? $"{native}|{matroskaOnly}" : native;
+        } else if (hasFfmpeg) {
             return native == null ? matroskaOnly : $"{matroskaOnly}|{native}";
         } else {
             return matroskaOnly;
@@ -135,7 +136,7 @@ public sealed class MergeToContainer {
     /// Merge the video/subtitle streams of the source file with the <see cref="render"/>, and if successful, delete the render.
     /// </summary>
     /// <returns>If the merge was successful.</returns>
-    public bool Merge(FFmpeg ffmpeg, string fileName) {
+    public bool Merge(IFFmpegRunner ffmpeg, string fileName) {
         LastError = string.Empty;
         string targetExt = Path.GetExtension(fileName).ToLowerInvariant();
         if (targetExt.IsNative() || targetExt is ".flac" or ".opus" or ".ogg" or ".ac3" or ".eac3" or ".ec3") {

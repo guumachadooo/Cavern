@@ -9,8 +9,8 @@ using Cavern.Utilities;
 using Cavernize.Logic.CavernSettings;
 using Cavernize.Logic.External;
 using Cavernize.Logic.Models.RenderTargets;
+using Cavernize.Logic.Platform;
 
-using VoidX.WPF.FFmpeg;
 using VoidX.WPF.Language;
 
 namespace CavernizeAndroid.Services;
@@ -36,7 +36,7 @@ public sealed partial class AppSettingsStore {
         get => prefs.GetString("language", "");
         set {
             Edit().PutString("language", value ?? "").Apply();
-            LanguageSettings.CultureOverride = value;
+            LogicLocalizationSettings.CultureOverride = LanguageSettings.CultureOverride = value;
         }
     }
 
@@ -1818,7 +1818,7 @@ public sealed partial class AppSettingsStore {
             ed.Apply();
         }
         if (!string.IsNullOrEmpty(LanguageCode)) {
-            LanguageSettings.CultureOverride = LanguageCode;
+            LogicLocalizationSettings.CultureOverride = LanguageSettings.CultureOverride = LanguageCode;
         }
         MigrateLegacyAutoEqTargetDefault();
         EnforceQaMvsepBootLeaseGuard();

@@ -495,11 +495,6 @@ jobs:
               refs.append('    <ProjectReference Include="../Reusable/Cavernize.Logic/Cavernize.Logic.csproj" />')
           else:
               compiles.append('    <Compile Include="../Reusable/Cavernize.Logic/**/*.cs" Exclude="../Reusable/Cavernize.Logic/obj/**;../Reusable/Cavernize.Logic/bin/**" />')
-              compiles.append('    <Compile Include="../VoidX.WPF/FFmpeg/FFmpeg.cs" Link="Shadow/VoidX.WPF/FFmpeg/FFmpeg.cs" />')
-              compiles.append('    <Compile Include="../VoidX.WPF/FFmpeg/FFmpegArgument.cs" Link="Shadow/VoidX.WPF/FFmpeg/FFmpegArgument.cs" />')
-              compiles.append('    <Compile Include="../VoidX.WPF/FFmpeg/FFmpegConfigurator.cs" Link="Shadow/VoidX.WPF/FFmpeg/FFmpegConfigurator.cs" />')
-              compiles.append('    <Compile Include="../VoidX.WPF/FFmpeg/FFmpegStream.cs" Link="Shadow/VoidX.WPF/FFmpeg/FFmpegStream.cs" />')
-              compiles.append('    <Compile Include="../VoidX.WPF/HTTP.cs" Link="Shadow/VoidX.WPF/HTTP.cs" />')
 
           xml = f"""<Project Sdk="Microsoft.NET.Sdk">
             <PropertyGroup>

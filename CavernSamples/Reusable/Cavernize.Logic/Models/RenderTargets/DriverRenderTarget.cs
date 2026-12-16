@@ -1,4 +1,6 @@
-﻿using Cavern;
+﻿#nullable enable
+
+using Cavern;
 using Cavern.Channels;
 
 namespace Cavernize.Logic.Models.RenderTargets;
@@ -15,17 +17,19 @@ public class DriverRenderTarget : RenderTarget {
     /// <summary>
     /// Gets the channels set up in the Cavern Driver.
     /// </summary>
-    static ReferenceChannel[] GetChannels() {
-        new Listener();
-        ReferenceChannel[] result = new ReferenceChannel[Listener.Channels.Length];
+    public static ReferenceChannel[] GetChannels(ListenerContext? context = null) {
+        ListenerContext targetContext = context ?? new ListenerContext();
+        _ = new Listener(targetContext, loadGlobals: true);
+        ReferenceChannel[] result = new ReferenceChannel[targetContext.Channels.Length];
         for (int i = 0; i < result.Length; i++) {
-            result[i] = ChannelPrototype.GetReference(Listener.Channels[i]);
+            result[i] = ChannelPrototype.GetReference(targetContext.Channels[i]);
         }
         return result;
     }
 
     /// <inheritdoc/>
-    public override void Apply(bool _) => new Listener();
+    public override void Apply(bool _, ListenerContext? context = null) =>
+        _ = new Listener(context ?? ListenerContext.Current, loadGlobals: true);
 
     /// <summary>
     /// Name of this render target.

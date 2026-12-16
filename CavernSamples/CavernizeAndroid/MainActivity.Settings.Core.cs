@@ -21,12 +21,12 @@ using Cavern.Waveforms;
 using Cavernize.Logic.Language;
 using Cavernize.Logic.Models;
 using Cavernize.Logic.Models.RenderTargets;
+using Cavernize.Logic.Platform;
 using CavernizeAndroid.Language;
 using CavernizeAndroid.Services;
 using CavernizeAndroid.Theme;
 using CavernizeAndroid.Views;
 
-using VoidX.WPF.FFmpeg;
 using VoidX.WPF.Language;
 
 using Path = System.IO.Path;
@@ -1046,6 +1046,7 @@ public partial class MainActivity {
     void ApplyLanguage(string cultureCode) {
         store.LanguageCode = cultureCode;
         LanguageSettings.CultureOverride = string.IsNullOrEmpty(cultureCode) ? null : cultureCode;
+        LogicLocalizationSettings.CultureOverride = LanguageSettings.CultureOverride;
         ConversionStrings.Reload();
         ExternalConverterStrings.Reload();
         RenderReportStrings.Reload();

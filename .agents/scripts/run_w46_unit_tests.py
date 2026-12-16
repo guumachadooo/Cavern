@@ -4666,7 +4666,7 @@ RunTest("T55_W57_2_ListenerContext_VbrEac3Seek_AsyncFfmpeg", () => {
 
     // 4. FFmpeg.FindExecutable + LaunchAsync progress + mid-run cancellation (0 orphan processes)
     if (!OperatingSystem.IsWindows()) {
-        string shPath = VoidX.WPF.FFmpeg.FFmpeg.FindExecutable("sh");
+        string shPath = Cavernize.Logic.Platform.ProcessFFmpegRunner.FindExecutable("sh");
         Assert(!string.IsNullOrEmpty(shPath) && File.Exists(shPath), "FFmpeg.FindExecutable(\"sh\") failed on POSIX");
 
         string tmpDir = Path.Combine(Path.GetTempPath(), $"cavern_w57_ffmpeg_{Guid.NewGuid():N}");
@@ -4680,7 +4680,7 @@ RunTest("T55_W57_2_ListenerContext_VbrEac3Seek_AsyncFfmpeg", () => {
                 "echo 'progress=end'\n" +
                 "exit 0\n");
             File.SetUnixFileMode(progressScript, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-            Assert(VoidX.WPF.FFmpeg.FFmpeg.FindExecutable(progressScript) == Path.GetFullPath(progressScript),
+            Assert(Cavernize.Logic.Platform.ProcessFFmpegRunner.FindExecutable(progressScript) == Path.GetFullPath(progressScript),
                 "FFmpeg.FindExecutable failed on direct script path");
 
             TestFfmpegRunner runner = new() { Location = progressScript };
@@ -7983,7 +7983,7 @@ sealed class MockLowRamFallbackRuntime : INeuralInferenceRuntime, INeuralModelRe
     }
 }
 
-sealed class TestFfmpegRunner : VoidX.WPF.FFmpeg.FFmpeg {
+sealed class TestFfmpegRunner : Cavernize.Logic.Platform.ProcessFFmpegRunner {
     public override void UpdateStatusText(string text) { }
 }
 

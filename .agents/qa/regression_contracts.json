@@ -2757,6 +2757,148 @@
           "message": "stop_locked() must check token active_ctrl_xfers == 0 before freeing devh/ctx"
         }
       ]
+    },
+    {
+      "id": "REG-W2-VOIDX-UNLINK",
+      "bug_ref": "W2/QA1-voidx-unlink",
+      "title": "Ensure Cavernize.Logic.csproj keeps zero VoidX.WPF assembly/project references",
+      "domain": "core-logic",
+      "severity": "CRITICAL",
+      "status": "frozen",
+      "immutable": true,
+      "mode": "offline",
+      "test_ref": "PlatformAndContextTests.Assembly_HasNoAndroidOrVoidXDependencies_AndNoVoidXNamespaceTypes",
+      "added_date": "2026-12-15",
+      "offline_checks": [
+        {
+          "kind": "file_forbids_regex",
+          "path": "CavernSamples/Reusable/Cavernize.Logic/Cavernize.Logic.csproj",
+          "pattern": "VoidX\\.WPF",
+          "message": "Cavernize.Logic.csproj must never reference VoidX.WPF"
+        }
+      ]
+    },
+    {
+      "id": "REG-W2-APPSTATE-CHANNEL",
+      "bug_ref": "W2/QA1-appstate-channel",
+      "title": "Preserve Channel<MutationItem> mailbox and lock-free Volatile.Read snapshot access in AppStateStore",
+      "domain": "core-logic",
+      "severity": "HIGH",
+      "status": "frozen",
+      "immutable": true,
+      "mode": "offline",
+      "test_ref": "AppStateStoreTests.DispatchAsync_100ConcurrentUpdates_ProducesMonotonicEpochsAndFinalCount100",
+      "added_date": "2026-12-15",
+      "offline_checks": [
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/Reusable/Cavernize.Logic/State/AppStateStore.cs",
+          "pattern": "readonly\\s+Channel<MutationItem>\\s+mailbox;",
+          "message": "AppStateStore.cs must keep single-reader Channel<MutationItem> mailbox"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/Reusable/Cavernize.Logic/State/AppStateStore.cs",
+          "pattern": "Volatile\\.Read\\(ref\\s+snapshot\\)",
+          "message": "AppStateStore.cs must keep lock-free Volatile.Read(ref snapshot)"
+        }
+      ]
+    },
+    {
+      "id": "REG-W2-DSP-MUTUAL-EXCLUSION",
+      "bug_ref": "W2/QA1-dsp-mutual-exclusion",
+      "title": "Enforce Speaker XTC ambience/virtualizer bypass, bit-exact bypass, and manual/cloud preset authority in DspMutualExclusionPolicy",
+      "domain": "dsp-format",
+      "severity": "CRITICAL",
+      "status": "frozen",
+      "immutable": true,
+      "mode": "offline",
+      "test_ref": "LibraryAndDspRoutingTests.DspMutualExclusionPolicy_EnforcesXtcBitExactAndPresetAuthority",
+      "added_date": "2026-12-15",
+      "offline_checks": [
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/Reusable/Cavernize.Logic/DspRouting/DspMutualExclusionPolicy.cs",
+          "pattern": "if\\s*\\(resolved\\.BitExactBypass\\)[\\s\\S]{0,600}isProcessingBypassed\\s*=\\s*true;",
+          "message": "DspMutualExclusionPolicy.cs must enforce BitExactBypass processing bypass"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/Reusable/Cavernize.Logic/DspRouting/DspMutualExclusionPolicy.cs",
+          "pattern": "else\\s+if\\s*\\(resolved\\.SpeakerXtcEnabled\\)[\\s\\S]{0,400}VirtualRoomAmbienceEnabled\\s*=\\s*false[\\s\\S]{0,120}HeadphoneVirtualizer\\s*=\\s*false",
+          "message": "DspMutualExclusionPolicy.cs must bypass ambience and headphone virtualizer when SpeakerXtcEnabled is active"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/Reusable/Cavernize.Logic/DspRouting/DspMutualExclusionPolicy.cs",
+          "pattern": "if\\s*\\(current\\.ManualOrCloudPresetActive\\s*&&\\s*!forceOverrideBundle\\)",
+          "message": "DspMutualExclusionPolicy.cs must preserve manual/cloud preset authority against bundle overrides"
+        }
+      ]
+    },
+    {
+      "id": "REG-W2-WORKER-MEM-2600MB",
+      "bug_ref": "W2/QA1-worker-mem-2600mb",
+      "title": "Enforce WorkerMemoryBudgetGuard HardCeilingMb = 2600.0 and fail-closed IsNaN/IsInfinity checks in ILiveMemoryProbe.cs",
+      "domain": "runtime-infra",
+      "severity": "CRITICAL",
+      "status": "frozen",
+      "immutable": true,
+      "mode": "offline",
+      "test_ref": "WorkerContractsTests.WorkerMemoryBudgetGuard_InvalidProcessPssMb_FailsClosed",
+      "added_date": "2026-12-15",
+      "offline_checks": [
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/Reusable/Cavernize.Logic/WorkerContracts/ILiveMemoryProbe.cs",
+          "pattern": "public\\s+const\\s+double\\s+HardCeilingMb\\s*=\\s*2600\\.0;",
+          "message": "ILiveMemoryProbe.cs must enforce HardCeilingMb = 2600.0"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/Reusable/Cavernize.Logic/WorkerContracts/ILiveMemoryProbe.cs",
+          "pattern": "double\\.IsNaN\\s*\\(",
+          "message": "ILiveMemoryProbe.cs must check double.IsNaN fail-closed"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/Reusable/Cavernize.Logic/WorkerContracts/ILiveMemoryProbe.cs",
+          "pattern": "double\\.IsInfinity\\s*\\(",
+          "message": "ILiveMemoryProbe.cs must check double.IsInfinity fail-closed"
+        }
+      ]
+    },
+    {
+      "id": "REG-W2-QA1-SECURITY-AND-CONCURRENCY",
+      "bug_ref": "W2/QA1-security-and-concurrency",
+      "title": "Prohibit XML DTD/XmlResolver in MultiFormatLyricsParser.cs and enforce RegexOptions.NonBacktracking in VariantGroupMerger.cs",
+      "domain": "core-logic",
+      "severity": "CRITICAL",
+      "status": "frozen",
+      "immutable": true,
+      "mode": "offline",
+      "test_ref": "CapabilitiesAndMediaTests.MultiFormatLyricsParser_RejectsTtmlBillionLaughsDtdWithoutExpansionOrCrash",
+      "added_date": "2026-12-15",
+      "offline_checks": [
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/Reusable/Cavernize.Logic/Media/MultiFormatLyricsParser.cs",
+          "pattern": "DtdProcessing\\.Prohibit",
+          "message": "MultiFormatLyricsParser.cs must prohibit DTD processing in TTML XML parsing"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/Reusable/Cavernize.Logic/Media/MultiFormatLyricsParser.cs",
+          "pattern": "XmlResolver\\s*=\\s*null",
+          "message": "MultiFormatLyricsParser.cs must set XmlResolver = null in TTML XML parsing"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/Reusable/Cavernize.Logic/Library/VariantGroupMerger.cs",
+          "pattern": "RegexOptions\\.NonBacktracking",
+          "message": "VariantGroupMerger.cs must use RegexOptions.NonBacktracking to prevent ReDoS"
+        }
+      ]
     }
   ]
 }

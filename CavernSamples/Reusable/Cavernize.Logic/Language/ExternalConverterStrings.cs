@@ -1,11 +1,11 @@
-﻿using VoidX.WPF.Language;
+﻿using Cavernize.Logic.Platform;
 
 namespace Cavernize.Logic.Language;
 
 /// <summary>
 /// Strings for the messages of external renderers.
 /// </summary>
-public class ExternalConverterStrings() : LanguageBase<ExternalConverterStrings>(new() {
+public class ExternalConverterStrings() : LocalizedCatalogBase<ExternalConverterStrings>(new() {
     ["LicNe"] = "Cavernize uses {0} for {1} conversions. It will be downloaded automatically, but you need to accept its licence agreement first.",
     ["LicFe"] = "Fetching licence...",
     ["LicFa"] = "Failed to fetch {0} licence. This is probably a network error.",
@@ -18,5 +18,5 @@ public class ExternalConverterStrings() : LanguageBase<ExternalConverterStrings>
     ["ErrNe"] = "Downloading failed because of a network error.",
 }) {
     /// <inheritdoc/>
-    protected override LanguageBase<ExternalConverterStrings>[] GetTranslations() => [new ExternalConverterStringsHU(), new ExternalConverterStringsZH(), new ExternalConverterStringsPT()];
+    protected override LocalizedCatalogBase<ExternalConverterStrings>[] GetTranslations() => [new ExternalConverterStringsHU(), new ExternalConverterStringsZH(), new ExternalConverterStringsPT()];
 }

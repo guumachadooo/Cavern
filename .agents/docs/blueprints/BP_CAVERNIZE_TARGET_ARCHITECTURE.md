@@ -3,8 +3,8 @@
 > STYLE|symbolic-EN
 
 ## 0. Meta & Lineage
-BP_META|id=BP_CAVERNIZE_TARGET_ARCHITECTURE|format=full|bp_schema=2|domain_vec=software:0.70,dsp-hw:0.30|door=1-way|tier=T3|status=ACTIVE|h1_wave=W2
-HYGIENE_NOTE|Approved; running S1..S3 + W1
+BP_META|id=BP_CAVERNIZE_TARGET_ARCHITECTURE|format=full|bp_schema=2|domain_vec=software:0.70,dsp-hw:0.30|door=1-way|tier=T3|status=ACTIVE|h1_wave=W3
+HYGIENE_NOTE|Approved; S1..S3 + W1 + W2 DONE (QA R3 PASS, 76/76 xUnit); next W3
 LINEAGE|follows=BP_SOTA_OSS_AND_FORENSIC_ARCH_REFORM(W1-W2)|preserves=v2.9.80..v2.9.122 invariants & co_evolve.py 4-domain SSOT
 
 ## 1. Value & Non-Goals

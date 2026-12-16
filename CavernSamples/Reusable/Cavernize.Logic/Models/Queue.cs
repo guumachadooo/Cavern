@@ -1,7 +1,7 @@
 ﻿using System.Collections.ObjectModel;
 using System.Collections.Specialized;
 
-using VoidX.WPF.FFmpeg;
+using Cavernize.Logic.Platform;
 
 using Cavernize.Logic.Rendering;
 
@@ -54,7 +54,7 @@ public class Queue(ICavernizeApp app) {
     /// Queue one or more input <paramref name="files"/> that should be rendered to a <paramref name="targetFolder"/>.
     /// The files that couldn't be processed will be put on the list of <paramref name="invalids"/>.
     /// </summary>
-    public void AddRange(StringCollection files, string targetFolder, List<string> invalids, FFmpeg ffmpeg) {
+    public void AddRange(StringCollection files, string targetFolder, List<string> invalids, IFFmpegRunner ffmpeg) {
         int c = files.Count;
         for (int i = 0; i < c; i++) {
             try {

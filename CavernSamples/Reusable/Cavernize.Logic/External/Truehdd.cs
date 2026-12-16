@@ -16,7 +16,7 @@ using Cavernize.Logic.CavernSettings;
 using Cavernize.Logic.Exceptions;
 using Cavernize.Logic.Language;
 using Cavernize.Logic.Models;
-using VoidX.WPF;
+using Cavernize.Logic.Platform;
 
 namespace Cavernize.Logic.External;
 
@@ -52,9 +52,14 @@ public class Truehdd : ExternalConverter {
     readonly List<string> generatedFiles = [];
 
     /// <summary>
+    /// Optional HTTP transport override; defaults to <see cref="SystemHttpTransport.Shared"/>.
+    /// </summary>
+    public IHttpTransport HttpTransport { get; set; } = SystemHttpTransport.Shared;
+
+    /// <summary>
     /// Translations for user feedback.
     /// </summary>
-    readonly ExternalConverterStrings language = new();
+    static ExternalConverterStrings Language => ExternalConverterStrings.Active;
 
     /// <summary>
     /// The DAMF or CAF track after truehdd's run.
@@ -106,13 +111,13 @@ public class Truehdd : ExternalConverter {
         string platformAsset = GetPlatformArchiveSuffix();
         cacheArchive = Path.Combine(cavernizeData, platformAsset.EndsWith(".tar.gz", StringComparison.OrdinalIgnoreCase) ? "truehdd.tar.gz" : "truehdd.zip");
 
-        UpdateStatusMessage(language["LicFe"]);
-        string licence = HTTP.GET(licenceUrl) ?? DefaultApacheNotice;
-        UpdateStatusMessage(language["LisWa"]);
-        LicenceDisplay.SetDescription(string.Format(language["LicNe"], "truehdd", "Meridian Lossless Packing / Dolby TrueHD"));
+        UpdateStatusMessage(Language["LicFe"]);
+        string licence = (HttpTransport ?? SystemHttpTransport.Shared).GetStringSync(licenceUrl) ?? DefaultApacheNotice;
+        UpdateStatusMessage(Language["LisWa"]);
+        LicenceDisplay.SetDescription(string.Format(Language["LicNe"], "truehdd", "Meridian Lossless Packing / Dolby TrueHD"));
         LicenceDisplay.SetLicenceText(licence);
         if (!LicenceDisplay.Prompt()) {
-            throw new OperationCanceledException(language["LicCa"]);
+            throw new OperationCanceledException(Language["LicCa"]);
         }
     }
 
@@ -149,7 +154,7 @@ public class Truehdd : ExternalConverter {
         if (hasPreExtractedRaw) {
             toDecode = source.RawBitstreamPath;
         } else if (needTempTrack) {
-            UpdateStatusMessage(language["PrgRB"]);
+            UpdateStatusMessage(Language["PrgRB"]);
             UpdateProgressValue(-1);
             bool extracted = false;
             if (FallbackTrackExtractor != null) {
@@ -196,7 +201,7 @@ public class Truehdd : ExternalConverter {
             toDecode = source.Path;
         }
 
-        UpdateStatusMessage(string.Format(language["PrgCo"], "truehdd"));
+        UpdateStatusMessage(string.Format(Language["PrgCo"], "truehdd"));
         string exePath = ResolveExecutablePath();
         EnsureExecutablePermissions(exePath);
 
@@ -346,28 +351,30 @@ public class Truehdd : ExternalConverter {
             Directory.Delete(unpackDir, true);
         }
 
-        string downloading = string.Format(language["PrgDl"], "truehdd");
+        string downloading = string.Format(Language["PrgDl"], "truehdd");
         UpdateStatusMessage(downloading);
         string archiveUrl;
         try {
-            archiveUrl = Downloader.GetLatestGitHubVersion("truehdd/truehdd", platformAsset);
+            IHttpTransport transport = HttpTransport ?? SystemHttpTransport.Shared;
+            archiveUrl = Downloader.GetLatestGitHubVersion("truehdd/truehdd", platformAsset, transport);
             Task downloader = Downloader.Download(archiveUrl, cacheArchive,
                 progress => {
                     UpdateStatusMessage($"{downloading} {progress:0.00%}");
                     UpdateProgressValue(progress);
-                });
+                },
+                transport);
             downloader.Wait();
         } catch (Exception e) {
-            throw new NetworkException($"{language["ErrNe"]}{Environment.NewLine}{e.Message}");
+            throw new NetworkException($"{Language["ErrNe"]}{Environment.NewLine}{e.Message}");
         }
 
-        UpdateStatusMessage(string.Format(language["PrgEx"], "truehdd"));
+        UpdateStatusMessage(string.Format(Language["PrgEx"], "truehdd"));
         try {
             ExtractArchive(cacheArchive, unpackDir);
             QFile.DeleteIfExists(cacheArchive);
             EnsureExecutablePermissions(ResolveExecutablePath());
         } catch (Exception e) {
-            throw new NetworkException($"{language["ErrNe"]}{Environment.NewLine}{e.Message}");
+            throw new NetworkException($"{Language["ErrNe"]}{Environment.NewLine}{e.Message}");
         }
 
         File.WriteAllText(versionFile, archiveUrl);

@@ -1,6 +1,5 @@
-﻿using VoidX.WPF;
-
-using Cavernize.Logic.Exceptions;
+﻿using Cavernize.Logic.Exceptions;
+using Cavernize.Logic.Platform;
 
 namespace Cavernize.Logic.External;
 
@@ -13,18 +12,33 @@ internal static class Downloader {
     /// </summary>
     /// <param name="repo">Username/repo</param>
     /// <param name="platform">Substring only matching the required release</param>
+    /// <param name="http">Optional HTTP transport; defaults to <see cref="SystemHttpTransport.Shared"/>.</param>
     /// <returns>A link to the downloadable build.</returns>
-    public static string GetLatestGitHubVersion(string repo, string platform) {
+    public static string GetLatestGitHubVersion(string repo, string platform, IHttpTransport http = null) {
         const string gitHubUrl = "https://github.com/";
+        IHttpTransport transport = http ?? SystemHttpTransport.Shared;
         string releaseUrl = $"{gitHubUrl}{repo}/releases/latest";
-        string latest = HTTP.GET(releaseUrl);
+        string latest = transport.GetStringSync(releaseUrl);
+        if (string.IsNullOrEmpty(latest)) {
+            throw new NetworkException($"Failed to query latest release for {repo}.");
+        }
 
         string tagFinder = repo + "/releases/tag/";
-        int latestTag = latest.IndexOf(tagFinder, StringComparison.Ordinal) + tagFinder.Length;
+        int tagStart = latest.IndexOf(tagFinder, StringComparison.Ordinal);
+        if (tagStart < 0) {
+            throw new NoValidReleaseException();
+        }
+        int latestTag = tagStart + tagFinder.Length;
         int tagEnd = latest.IndexOf('"', latestTag);
+        if (tagEnd < 0) {
+            throw new NoValidReleaseException();
+        }
         string tag = latest[latestTag..tagEnd];
 
-        latest = HTTP.GET($"{gitHubUrl}{repo}/releases/expanded_assets/{tag}");
+        latest = transport.GetStringSync($"{gitHubUrl}{repo}/releases/expanded_assets/{tag}");
+        if (string.IsNullOrEmpty(latest)) {
+            throw new NetworkException($"Failed to query release assets for {repo} ({tag}).");
+        }
 
         int index = 0;
         string exactPattern = platform + "\"";
@@ -45,29 +59,18 @@ internal static class Downloader {
     /// <summary>
     /// Get a file from a <paramref name="url"/> and save it to a target <paramref name="path"/>.
     /// </summary>
-    public static async Task Download(string url, string path, Action<double> progressReport) {
-        string fileName = Path.GetFileName(path);
-        const int bufferSize = 8192;
-        using HttpClient client = new();
-        HttpResponseMessage response = await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead);
-        if (!response.IsSuccessStatusCode) {
-            throw new NetworkException($"Failed to download {fileName}. HTTP Status: {response.StatusCode}");
-        }
+    public static Task Download(
+        string url,
+        string path,
+        Action<double> progressReport,
+        IHttpTransport http = null,
+        CancellationToken cancellationToken = default) {
+        IHttpTransport transport = http ?? SystemHttpTransport.Shared;
+        IProgress<double> progress = progressReport != null ? new InlineProgress(progressReport) : null;
+        return transport.DownloadToFileAsync(url, path, progress, cancellationToken);
+    }
 
-        long? totalBytes = response.Content.Headers.ContentLength;
-        using Stream contentStream = await response.Content.ReadAsStreamAsync();
-        using FileStream file = new(path, FileMode.Create, FileAccess.Write, FileShare.None, bufferSize, true);
-        var buffer = new byte[bufferSize];
-        long totalRead = 0;
-        int bytesRead;
-        DateTime nextUpdate = default;
-        while ((bytesRead = await contentStream.ReadAsync(buffer)) > 0) {
-            await file.WriteAsync(buffer.AsMemory(0, bytesRead));
-            totalRead += bytesRead;
-            if (totalBytes.HasValue && (nextUpdate < DateTime.Now || totalRead == totalBytes)) {
-                nextUpdate = DateTime.Now + TimeSpan.FromSeconds(1);
-                progressReport?.Invoke(totalRead / (double)totalBytes.Value);
-            }
-        }
+    sealed class InlineProgress(Action<double> callback) : IProgress<double> {
+        public void Report(double value) => callback(value);
     }
 }

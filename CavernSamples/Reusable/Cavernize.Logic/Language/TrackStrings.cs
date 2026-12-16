@@ -1,13 +1,13 @@
 using Cavern.Format.Common;
 
-using VoidX.WPF.Language;
+using Cavernize.Logic.Platform;
 
 namespace Cavernize.Logic.Language;
 
 /// <summary>
 /// Strings used in the track selection UI.
 /// </summary>
-public class TrackStrings() : LanguageBase<TrackStrings>(new() {
+public class TrackStrings() : LocalizedCatalogBase<TrackStrings>(new() {
     ["NoSup"] = "Format unsupported by Cavern",
     ["E3JOC"] = "Enhanced AC-3 with Joint Object Coding",
     ["ObTra"] = "Object-based audio track",
@@ -38,7 +38,7 @@ public class TrackStrings() : LanguageBase<TrackStrings>(new() {
     ["C_LAF"] = "Limitless Audio Format",
 }) {
     /// <inheritdoc/>
-    protected override LanguageBase<TrackStrings>[] GetTranslations() => [new TrackStringsHU(), new TrackStringsZH(), new TrackStringsPT()];
+    protected override LocalizedCatalogBase<TrackStrings>[] GetTranslations() => [new TrackStringsHU(), new TrackStringsZH(), new TrackStringsPT()];
 
     /// <summary>
     /// Translated names of supported codecs.

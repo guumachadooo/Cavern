@@ -14,6 +14,7 @@ using Cavern.Virtualizer;
 
 using Cavernize.Logic.Models;
 using Cavernize.Logic.Models.RenderTargets;
+using Cavernize.Logic.Platform;
 using Cavernize.Logic.Spatial;
 
 namespace Cavernize.Logic.Rendering;
@@ -70,29 +71,15 @@ public static class StemExtractor {
     }
 
     /// <summary>
-    /// Captures and restores global static <see cref="Listener"/> fields so offline exports and extractions
-    /// never corrupt active real-time playback layout or headphone virtualizer state.
+    /// Enters an isolated <see cref="ListenerContext"/> scope cloned from <see cref="ListenerContext.Current"/>
+    /// so offline exports and extractions never mutate active real-time playback layout or headphone virtualizer state.
     /// </summary>
     internal readonly struct ListenerStateScope : IDisposable {
-        readonly bool prevVirtualizer;
-        readonly Channel[] prevChannels;
-        readonly Vector3 prevEnvironmentSize;
+        readonly ListenerContext.Scope scope;
 
-        public ListenerStateScope() {
-            prevVirtualizer = Listener.HeadphoneVirtualizer;
-            prevChannels = Listener.Channels != null ? (Channel[])Listener.Channels.Clone() : null;
-            prevEnvironmentSize = Listener.EnvironmentSize;
-        }
+        public ListenerStateScope() => scope = new ListenerContext(ListenerContext.Current).EnterScope();
 
-        public void Dispose() {
-            Listener.HeadphoneVirtualizer = prevVirtualizer;
-            if (prevEnvironmentSize.X > 0 && prevEnvironmentSize.Y > 0 && prevEnvironmentSize.Z > 0) {
-                Listener.EnvironmentSize = prevEnvironmentSize;
-            }
-            if (prevChannels != null && prevChannels.Length > 0) {
-                Listener.ReplaceChannels(prevChannels);
-            }
-        }
+        public void Dispose() => scope.Dispose();
     }
 
     /// <summary>
@@ -122,13 +109,14 @@ public static class StemExtractor {
             throw new ArgumentException("At least one channel or object index must be selected.", nameof(selectedIndices));
         }
 
-        using ListenerStateScope listenerScope = new();
-        if (Listener.EnvironmentSize.X == 0 || Listener.EnvironmentSize.Y == 0 || Listener.EnvironmentSize.Z == 0) {
-            Listener.EnvironmentSize = new Vector3(10, 7, 10);
+        ListenerContext listenerCtx = new();
+        if (listenerCtx.EnvironmentSize.X == 0 || listenerCtx.EnvironmentSize.Y == 0 || listenerCtx.EnvironmentSize.Z == 0) {
+            listenerCtx.EnvironmentSize = new Vector3(10, 7, 10);
         }
 
-        Listener.HeadphoneVirtualizer = false;
-        Listener listener = new(false) {
+        listenerCtx.HeadphoneVirtualizer = false;
+        using ListenerContext.Scope listenerScope = listenerCtx.EnterScope();
+        Listener listener = new(listenerCtx, loadGlobals: false) {
             SampleRate = track.SampleRate,
             UpdateRate = updateRate,
             AudioQuality = QualityModes.Perfect,
@@ -188,7 +176,7 @@ public static class StemExtractor {
             long rendered = 0;
             int batchPos = 0;
             int progressCounter = 0;
-            Vector3 invEnv = Vector3.One / Listener.EnvironmentSize;
+            Vector3 invEnv = Vector3.One / listenerCtx.EnvironmentSize;
 
             while (rendered < totalLength) {
                 token.ThrowIfCancellationRequested();
@@ -297,8 +285,6 @@ public static class StemExtractor {
             throw new ArgumentException("At least one channel or object index must be selected.", nameof(selectedIndices));
         }
 
-        using ListenerStateScope listenerScope = new();
-
         string baseName = SanitizeFilePart(Path.GetFileNameWithoutExtension(track.Path) ?? "track");
         List<string> createdFiles = [];
         int totalPasses = combineSelectedIntoSingleFile ? 1 : targets.Length;
@@ -313,7 +299,10 @@ public static class StemExtractor {
                 : $"{baseName}_{allItems[targets[pass]].GetSafeFileBaseName()}_3D.wav";
             string outPath = Path.Combine(outputDir, outName);
 
-            ConversionEnvironment env = new(app);
+            ConversionContext convCtx = ConversionContext.CreateIsolated();
+            ConversionEnvironment env = new(app, convCtx);
+            using IDisposable isoScope = env.EnterIsolatedScope();
+            ListenerContext listenerCtx = convCtx.ListenerContext;
             env.AttachToListener(track);
             Listener listener = env.Listener;
             listener.Position = listenerPos;
@@ -327,7 +316,7 @@ public static class StemExtractor {
             VirtualizerFilter speakerVirtFilter = null;
             Normalizer virtNormalizer = null;
             if (isHeadphoneTarget) {
-                Listener.HeadphoneVirtualizer = true;
+                listenerCtx.HeadphoneVirtualizer = true;
                 new VirtualizerFilter().SetLayout();
                 listener.Normalizer = 0f;
                 virtNormalizer = new Normalizer(true) {
@@ -336,13 +325,13 @@ public static class StemExtractor {
                     decayFactor = 10f * listener.UpdateRate / listener.SampleRate
                 };
             } else if (isSpeakerVirt) {
-                Listener.HeadphoneVirtualizer = false;
+                listenerCtx.HeadphoneVirtualizer = false;
                 speakerVirtFilter = new VirtualizerFilter();
                 speakerVirtFilter.SetLayout();
                 listener.Normalizer = 0f;
                 virtNormalizer = new Normalizer(true) {
                     SampleRate = listener.SampleRate,
-                    Channels = Listener.Channels.Length,
+                    Channels = listenerCtx.Channels.Length,
                     decayFactor = 10f * listener.UpdateRate / listener.SampleRate
                 };
             }
@@ -360,7 +349,7 @@ public static class StemExtractor {
             writer.WriteHeader();
 
             int batchFrames = writeBatchFrames;
-            int cacheStride = Listener.Channels.Length;
+            int cacheStride = listenerCtx.Channels.Length;
             long rendered = 0;
             int passIndex = pass;
 
@@ -369,7 +358,7 @@ public static class StemExtractor {
                 for (int i = 0; i < trackObjects.Count; i++) {
                     bool keep = activeSet.Contains(i);
                     if (keep && (app.RenderingSettings.MuteBed || app.RenderingSettings.MuteGround)) {
-                        Vector3 rawPos = trackObjects[i].Position / Listener.EnvironmentSize;
+                        Vector3 rawPos = trackObjects[i].Position / listenerCtx.EnvironmentSize;
                         if (app.RenderingSettings.MuteBed && MathF.Abs(rawPos.X) % 1 < .01f &&
                             MathF.Abs(rawPos.Y) % 1 < .01f && MathF.Abs(rawPos.Z) % 1 < .01f) {
                             keep = false;
@@ -417,7 +406,7 @@ public static class StemExtractor {
             }
 
             if (isHeadphoneTarget) {
-                Listener.HeadphoneVirtualizer = true;
+                listenerCtx.HeadphoneVirtualizer = true;
             }
             createdFiles.Add(outPath);
             lastSamplesWritten = rendered;
@@ -1091,13 +1080,14 @@ public static class StemExtractor {
         out float[] right,
         Action<double> onProgress,
         CancellationToken token) {
-        using ListenerStateScope listenerScope = new();
-        if (Listener.EnvironmentSize.X == 0 || Listener.EnvironmentSize.Y == 0 || Listener.EnvironmentSize.Z == 0) {
-            Listener.EnvironmentSize = new Vector3(10, 7, 10);
+        ListenerContext listenerCtx = new();
+        if (listenerCtx.EnvironmentSize.X == 0 || listenerCtx.EnvironmentSize.Y == 0 || listenerCtx.EnvironmentSize.Z == 0) {
+            listenerCtx.EnvironmentSize = new Vector3(10, 7, 10);
         }
-        Listener.HeadphoneVirtualizer = false;
-        Listener.ReplaceChannels(ChannelPrototype.ToLayout(ChannelPrototype.ref200));
-        Listener listener = new(false) {
+        listenerCtx.HeadphoneVirtualizer = false;
+        listenerCtx.ReplaceChannels(ChannelPrototype.ToLayout(ChannelPrototype.ref200));
+        using ListenerContext.Scope listenerScope = listenerCtx.EnterScope();
+        Listener listener = new(listenerCtx, loadGlobals: false) {
             SampleRate = track.SampleRate,
             UpdateRate = updateRate,
             AudioQuality = QualityModes.Perfect,
@@ -1111,7 +1101,7 @@ public static class StemExtractor {
         left = new float[len];
         right = new float[len];
 
-        int stride = Math.Max(2, Listener.Channels.Length);
+        int stride = Math.Max(2, listenerCtx.Channels.Length);
         int written = 0;
         int iter = 0;
         while (written < len) {
@@ -1140,12 +1130,13 @@ public static class StemExtractor {
         out float[] mixRight,
         Action<double> onProgress,
         CancellationToken token) {
-        using ListenerStateScope listenerScope = new();
-        if (Listener.EnvironmentSize.X == 0 || Listener.EnvironmentSize.Y == 0 || Listener.EnvironmentSize.Z == 0) {
-            Listener.EnvironmentSize = new Vector3(10, 7, 10);
+        ListenerContext listenerCtx = new();
+        if (listenerCtx.EnvironmentSize.X == 0 || listenerCtx.EnvironmentSize.Y == 0 || listenerCtx.EnvironmentSize.Z == 0) {
+            listenerCtx.EnvironmentSize = new Vector3(10, 7, 10);
         }
-        Listener.HeadphoneVirtualizer = false;
-        Listener listener = new(false) {
+        listenerCtx.HeadphoneVirtualizer = false;
+        using ListenerContext.Scope listenerScope = listenerCtx.EnterScope();
+        Listener listener = new(listenerCtx, loadGlobals: false) {
             SampleRate = track.SampleRate,
             UpdateRate = updateRate,
             AudioQuality = QualityModes.Perfect,
@@ -1174,7 +1165,7 @@ public static class StemExtractor {
         mixLeft = new float[len];
         mixRight = new float[len];
 
-        Vector3 invEnv = Vector3.One / Listener.EnvironmentSize;
+        Vector3 invEnv = Vector3.One / listenerCtx.EnvironmentSize;
         int written = 0;
         int iter = 0;
         float normScale = 1f / MathF.Sqrt(Math.Max(1, chCount));

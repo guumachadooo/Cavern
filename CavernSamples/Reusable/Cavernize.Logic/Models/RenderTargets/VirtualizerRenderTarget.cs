@@ -1,3 +1,5 @@
+#nullable enable
+
 using Cavern;
 using Cavern.Channels;
 
@@ -13,7 +15,8 @@ public class VirtualizerRenderTarget : RenderTarget {
     public VirtualizerRenderTarget() : base(targetName, [ReferenceChannel.SideLeft, ReferenceChannel.SideRight]) => OutputChannels = 2;
 
     /// <inheritdoc/>
-    public override void Apply(bool _) => Listener.HeadphoneVirtualizer = true;
+    public override void Apply(bool _, ListenerContext? context = null) =>
+        (context ?? ListenerContext.Current).HeadphoneVirtualizer = true;
 
     /// <inheritdoc/>
     public override float GetSafeGain() => 1f;

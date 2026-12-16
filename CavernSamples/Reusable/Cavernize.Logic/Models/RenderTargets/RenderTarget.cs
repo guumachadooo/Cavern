@@ -1,4 +1,6 @@
-﻿using System.Numerics;
+﻿#nullable enable
+
+using System.Numerics;
 
 using Cavern;
 using Cavern.Channels;
@@ -66,10 +68,11 @@ public partial class RenderTarget(string name, ReferenceChannel[] channels) {
     }
 
     /// <summary>
-    /// Apply this render target on the system's output.
+    /// Apply this render target on the target <paramref name="context"/> (or <see cref="ListenerContext.Current"/>).
     /// </summary>
     /// <param name="surroundSwap">Swap the side and rear surround outputs</param>
-    public virtual void Apply(bool surroundSwap) {
+    /// <param name="context">Optional isolated listener context to configure</param>
+    public virtual void Apply(bool surroundSwap, ListenerContext? context = null) {
         Channel[] systemChannels = new Channel[Channels.Length];
         for (int ch = 0; ch < Channels.Length; ch++) {
             Vector3 pos = ChannelPrototype.AlternativePositions[(int)Channels[ch]];
@@ -89,8 +92,9 @@ public partial class RenderTarget(string name, ReferenceChannel[] channels) {
             (systemChannels[5], systemChannels[7]) = (systemChannels[7], systemChannels[5]);
         }
 
-        Listener.HeadphoneVirtualizer = false;
-        Listener.ReplaceChannels(systemChannels);
+        ListenerContext targetContext = context ?? ListenerContext.Current;
+        targetContext.HeadphoneVirtualizer = false;
+        targetContext.ReplaceChannels(systemChannels);
     }
 
     /// <summary>
