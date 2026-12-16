@@ -26,7 +26,7 @@ public sealed class AudioDeviceRouteInfo {
     public AudioDeviceTransport Transport { get; init; } = AudioDeviceTransport.BuiltinSpeaker;
 
     /// <summary>True when Android explicitly reports an acoustic loudspeaker sink (built-in speaker, HDMI/line-out, or BLE speaker).</summary>
-    public bool IsSpeakerHardware { get; init; }
+    public bool IsSpeakerHardware { get; init; } = true;
 
     /// <summary>True when the output is a personal headphone/IEM/DAC route suitable for binaural HRTF &amp; AutoEq.</summary>
     public bool IsHeadphoneRoute =>
@@ -112,7 +112,15 @@ public sealed class AudioDeviceProfileManager : IDisposable {
         this.context = context;
         this.store = store;
         this.engine = engine;
-        audioManager = context.GetSystemService(Context.AudioService) as AudioManager;
+        audioManager = context?.GetSystemService(Context.AudioService) as AudioManager;
+        if (context != null) {
+            try {
+                store?.AttachLibraryIndexStore(CavernizeAndroid.Library.SqliteLibraryIndexStore.GetShared(context));
+                _ = store?.MigrateLegacyDeviceProfilesIfNeededAsync();
+            } catch (Exception ex) {
+                AppLogger.Warn($"AudioDeviceProfileManager SQLite attach failed: {ex.Message}");
+            }
+        }
         mainHandler = new Handler(Looper.MainLooper);
         debouncedRefreshRunnable = new Java.Lang.Runnable(() => {
             if (!disposed) {
@@ -244,13 +252,20 @@ public sealed class AudioDeviceProfileManager : IDisposable {
                     HeadTrackingEnabled = store.HeadTrackingEnabled,
                     AutoMatched = true
                 };
-                store.UpsertDeviceProfile(autoBinding);
-                store.AutoEqProfileId = matched.Id;
-                store.AutoEqProfileName = matched.Name;
-                store.AutoEqEnabled = true;
+                using (store.BeginBatch()) {
+                    store.UpsertDeviceProfile(autoBinding);
+                    store.AutoEqProfileId = matched.Id;
+                    store.AutoEqProfileName = matched.Name;
+                    store.AutoEqEnabled = true;
+                }
 
+                bool appliedOffline = false;
                 if (offlineProfile != null) {
                     AutoEqService.ApplyProfileToEngine(store, engine, offlineProfile);
+                    appliedOffline = true;
+                }
+
+                if (appliedOffline) {
                     AppLogger.Info($"Auto-matched connected device '{device.DisplayName}' -> offline AutoEq '{matched.Name}'.");
                     if (notifyListeners) {
                         ActiveDeviceChanged?.Invoke(device, autoBinding, true);
@@ -288,36 +303,46 @@ public sealed class AudioDeviceProfileManager : IDisposable {
             return;
         }
 
-        // 1. Restore Binaural HRIR / Direct 2.0 profile if bound
-        if (!string.IsNullOrWhiteSpace(binding.BinauralProfileId)) {
-            string curBinaural = BinauralProfileService.GetEffectiveProfileId(store);
-            if (!string.Equals(curBinaural, binding.BinauralProfileId, StringComparison.OrdinalIgnoreCase)) {
-                if (BinauralProfileService.ApplyProfile(context, store, binding.BinauralProfileId, out _)) {
-                    engine.RequestSmoothTransition();
-                    engine.HeadphoneVirtualizer = store.HeadphoneVirtualizer;
-                    BinauralProfileService.SyncToSceneHub(engine.SceneHub, store);
+        bool binauralApplied = false;
+        using (store.BeginBatch()) {
+            // 1. Restore Binaural HRIR / Direct 2.0 profile if bound
+            if (!string.IsNullOrWhiteSpace(binding.BinauralProfileId)) {
+                string curBinaural = BinauralProfileService.GetEffectiveProfileId(store);
+                if (!string.Equals(curBinaural, binding.BinauralProfileId, StringComparison.OrdinalIgnoreCase)) {
+                    binauralApplied = BinauralProfileService.ApplyProfile(context, store, binding.BinauralProfileId, out _);
                 }
             }
+
+            // 2. Restore Head-Tracking preference (ready for Wave W04 Slot 4 providers)
+            store.HeadTrackingEnabled = binding.HeadTrackingEnabled;
+
+            // 3. Restore AutoEq profile & neutral target with Zero Double-EQ Guard
+            store.AutoEqTargetIndex = binding.AutoEqTargetIndex;
+            store.AutoEqProfileId = binding.AutoEqProfileId ?? string.Empty;
+            store.AutoEqProfileName = binding.AutoEqProfileName ?? string.Empty;
+            store.AutoEqEnabled = binding.AutoEqEnabled;
         }
 
-        // 2. Restore Head-Tracking preference (ready for Wave W04 Slot 4 providers)
-        store.HeadTrackingEnabled = binding.HeadTrackingEnabled;
+        if (binauralApplied) {
+            engine.RequestSmoothTransition();
+            engine.HeadphoneVirtualizer = store.HeadphoneVirtualizer;
+            BinauralProfileService.SyncToSceneHub(engine.SceneHub, store);
+        }
 
-        // 3. Restore AutoEq profile & neutral target with Zero Double-EQ Guard
-        store.AutoEqTargetIndex = binding.AutoEqTargetIndex;
-        store.AutoEqProfileId = binding.AutoEqProfileId ?? string.Empty;
-        store.AutoEqProfileName = binding.AutoEqProfileName ?? string.Empty;
-        store.AutoEqEnabled = binding.AutoEqEnabled;
-
+        bool needBackgroundFetch = false;
         if (binding.AutoEqEnabled && !string.IsNullOrWhiteSpace(binding.AutoEqProfileId)) {
             AutoEqHeadphoneProfile offline = AutoEqService.TryResolveOffline(context, store, binding.AutoEqProfileId);
             if (offline != null) {
                 AutoEqService.ApplyProfileToEngine(store, engine, offline);
             } else {
-                _ = FetchAndApplyAutoMatchAsync(device, binding);
+                needBackgroundFetch = true;
             }
         } else {
             AutoEqService.ApplyProfileToEngine(store, engine, null);
+        }
+
+        if (needBackgroundFetch) {
+            _ = FetchAndApplyAutoMatchAsync(device, binding);
         }
 
         if (notifyListeners) {
@@ -348,7 +373,7 @@ public sealed class AudioDeviceProfileManager : IDisposable {
         AudioDeviceInfo[] inputs,
         ProAudioMicSource micSource = ProAudioMicSource.PhoneMic) {
         if (outputs == null || outputs.Length == 0) {
-            return new AudioDeviceRouteInfo();
+            return new AudioDeviceRouteInfo { IsSpeakerHardware = true };
         }
 
         AudioDeviceInfo best = null;
@@ -369,7 +394,7 @@ public sealed class AudioDeviceProfileManager : IDisposable {
         }
 
         if (best == null) {
-            return new AudioDeviceRouteInfo();
+            return new AudioDeviceRouteInfo { IsSpeakerHardware = true };
         }
 
         string rawName = best.ProductName?.ToString()?.Trim() ?? string.Empty;
@@ -391,10 +416,12 @@ public sealed class AudioDeviceProfileManager : IDisposable {
                 ? "Phone Mic"
                 : rawInputName);
 
+        bool isBleSpeaker = OperatingSystem.IsAndroidVersionAtLeast(31) && best.Type == AudioDeviceType.BleSpeaker;
         return new AudioDeviceRouteInfo {
             DeviceKey = key,
             DisplayName = displayName,
             Transport = bestTransport,
+            IsSpeakerHardware = isBleSpeaker || bestTransport == AudioDeviceTransport.BuiltinSpeaker || bestTransport == AudioDeviceTransport.HdmiOrLineOut,
             NativeDevice = best,
             NativeInputDevice = bestInput,
             OutputDeviceId = best.Id,

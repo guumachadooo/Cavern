@@ -85,6 +85,7 @@ TEST_CSPROJ = """<Project Sdk="Microsoft.NET.Sdk">
     <ProjectReference Include="{logic_csproj}" />
     <Compile Include="{ui_coordinator_cs}" Link="UiStateCoordinator.cs" />
     <Compile Include="{audio_tap_writer_cs}" Link="DiagnosticAudioTapWriter.cs" />
+    <Compile Include="{settings_changed_bus_cs}" Link="SettingsChangedBus.cs" />
   </ItemGroup>
 </Project>
 """
@@ -126,6 +127,7 @@ using Cavernize.Logic.Rendering;
 using Cavernize.Logic.Spatial;
 using Cavernize.Logic.Spatial.Adapters;
 using CavernizeAndroid.Services;
+using CavernizeAndroid.Settings;
 
 string testFilter = Environment.GetEnvironmentVariable("W46_TEST_FILTER") ?? "";
 int passed = 0;
@@ -7312,6 +7314,88 @@ RunTest("T88_W1_PoseSeqlock_MultithreadedZeroTear", () => {
     Assert(tornCount == 0, $"T88: PoseSeqlock observed {tornCount} torn Vector3 snapshots!");
 });
 
+RunTest("T89_W3_SettingsChangedBus_And_BatchOverlayContracts", () => {
+    SettingsChangedBus bus = new();
+    Assert(bus.CurrentEpoch == 0, $"T89: initial epoch must be 0, got {bus.CurrentEpoch}");
+
+    // Empty/null publish must be a no-op
+    bus.Publish(Array.Empty<string>());
+    bus.Publish(null!);
+    Assert(bus.CurrentEpoch == 0, $"T89: empty publish must not advance epoch, got {bus.CurrentEpoch}");
+
+    // SubscribeKeys case-insensitive filtering & empty key list guard
+    int filteredHits = 0;
+    long lastFilteredEpoch = 0;
+    using IDisposable emptyKeySub = bus.SubscribeKeys(new[] { "", "   " }, _ => Assert(false, "T89: blank SubscribeKeys must never fire"));
+    using IDisposable keySub = bus.SubscribeKeys(new[] { "autoEqEnabled", "language" }, ev => {
+        filteredHits++;
+        lastFilteredEpoch = ev.Epoch;
+    });
+
+    bus.Publish(new[] { "roomSizeX" });
+    Assert(filteredHits == 0 && bus.CurrentEpoch == 1, $"T89: unrelated key triggered SubscribeKeys (hits={filteredHits}, epoch={bus.CurrentEpoch})");
+
+    bus.Publish(new[] { "AutoEqEnabled" });
+    bus.Publish(new[] { "LANGUAGE" });
+    Assert(filteredHits == 2 && lastFilteredEpoch == 3, $"T89: expected 2 case-insensitive hits at epoch 3, got hits={filteredHits}, epoch={lastFilteredEpoch}");
+
+    // Unsubscribe-during-publish ghost-callback prevention & throwing listener isolation
+    int ghostCallbacks = 0;
+    int survivingCallbacks = 0;
+    IDisposable subVictim = null;
+    using IDisposable subKiller = bus.Subscribe(_ => subVictim?.Dispose());
+    using IDisposable subThrower = bus.Subscribe(_ => throw new InvalidOperationException("T89 expected listener fault"));
+    subVictim = bus.Subscribe(_ => ghostCallbacks++);
+    using IDisposable subSurvivor = bus.Subscribe(_ => survivingCallbacks++);
+
+    bus.Publish(new[] { "kGhost" });
+    Assert(ghostCallbacks == 0, $"T89: disposed listener received {ghostCallbacks} ghost callback(s)!");
+    Assert(survivingCallbacks == 1, $"T89: expected surviving listener after thrower, got {survivingCallbacks}");
+
+    // Re-entrant publish on same thread must not deadlock, must advance epoch, and must deliver [epochN, epochN+1] in ascending order
+    long preReentrant = bus.CurrentEpoch;
+    long prevObservedEpoch = preReentrant;
+    int outOfOrder = 0;
+    int totalObserved = 0;
+    List<long> reentrantEpochs = [];
+    bool didReentrant = false;
+    IDisposable subReentrant = bus.Subscribe(ev => {
+        if (!didReentrant && ev.ChangedKeys.Contains("outer")) {
+            didReentrant = true;
+            bus.Publish(new[] { "inner" });
+        }
+    });
+    using IDisposable orderSub = bus.Subscribe(ev => {
+        if (ev.Epoch <= prevObservedEpoch) {
+            Interlocked.Increment(ref outOfOrder);
+        }
+        prevObservedEpoch = ev.Epoch;
+        if (ev.Epoch <= preReentrant + 2) {
+            reentrantEpochs.Add(ev.Epoch);
+        }
+        Interlocked.Increment(ref totalObserved);
+    });
+    bus.Publish(new[] { "outer" });
+    subReentrant.Dispose();
+    Assert(didReentrant && bus.CurrentEpoch == preReentrant + 2, $"T89: re-entrant publish epoch mismatch ({bus.CurrentEpoch} != {preReentrant + 2})");
+    Assert(reentrantEpochs.Count == 2 && reentrantEpochs[0] == preReentrant + 1 && reentrantEpochs[1] == preReentrant + 2,
+        $"T89: re-entrant subscriber expected [{preReentrant + 1}, {preReentrant + 2}], got [{string.Join(", ", reentrantEpochs)}]");
+
+    // Multi-threaded concurrent Publish epoch monotonicity
+    Task[] writers = new Task[4];
+    for (int w = 0; w < writers.Length; w++) {
+        int wid = w;
+        writers[w] = Task.Run(() => {
+            for (int i = 0; i < 200; i++) {
+                bus.Publish(new[] { $"mt_{wid}_{i}" });
+            }
+        });
+    }
+    Task.WaitAll(writers);
+    Assert(totalObserved == 802, $"T89: expected 802 notifications (2 re-entrant + 800 concurrent), got {totalObserved}");
+    Assert(outOfOrder == 0, $"T89: observed {outOfOrder} out-of-order SettingsChangedBus epochs!");
+});
+
 if (!string.IsNullOrEmpty(testFilter) && passed == 0) {
     Console.WriteLine($"NO_CS_TESTS_MATCHED filter='{testFilter}'");
     return 0;
@@ -8185,7 +8269,11 @@ def _py_choreography_no_ui_audio_tug_of_war() -> None:
 
 
 def _py_stage4_ux_motion_orbit_lyrics_contracts() -> None:
-    store_src = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Services" / "AppSettingsStore.cs").read_text(encoding="utf-8")
+    store_src = (
+        (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Services" / "AppSettingsStore.cs").read_text(encoding="utf-8")
+        + "\n"
+        + (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Services" / "AppSettingsStore.BatchAndHelpers.cs").read_text(encoding="utf-8")
+    )
     for tok in ("RoomInvertOrbitDrag", "LyricsHighlightStyleIndex"):
         assert tok in store_src, f"Missing {tok} in AppSettingsStore.cs"
     assert re.search(r'GetBoolean\("roomInvertOrbitDrag",\s*false\)', store_src), (
@@ -8335,7 +8423,11 @@ def _py_stage5_studio_export_hygiene_and_locate_wiring() -> None:
     meta_helper = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Services" / "MediaMetadataHelper.cs").read_text(encoding="utf-8")
     assert "TryExtractCoverArtJpegBytes" in meta_helper, "Missing TryExtractCoverArtJpegBytes in MediaMetadataHelper.cs"
 
-    store_src = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Services" / "AppSettingsStore.cs").read_text(encoding="utf-8")
+    store_src = (
+        (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Services" / "AppSettingsStore.cs").read_text(encoding="utf-8")
+        + "\n"
+        + (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Services" / "AppSettingsStore.BatchAndHelpers.cs").read_text(encoding="utf-8")
+    )
     for tok in ("StudioDynamicChoreoModeIndex", "StudioExportEmbedCoverArt", "StudioExportEmbedLyrics", "StudioExportFolderIndex"):
         assert tok in store_src, f"Missing {tok} in AppSettingsStore.cs"
 
@@ -8470,7 +8562,11 @@ def _py_stage7_ui_ai_org_motion_stability_contracts() -> None:
         assert tok in diag_src, f"Stability regression: missing {tok} in SelfDiagnosticEngine.cs"
 
     # Q4: Grouped Custom Ensemble, Locked Auto, AiComputeBudgetTier, & 4-tab AI IA
-    store_src = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Services" / "AppSettingsStore.cs").read_text(encoding="utf-8")
+    store_src = (
+        (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Services" / "AppSettingsStore.cs").read_text(encoding="utf-8")
+        + "\n"
+        + (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Services" / "AppSettingsStore.BatchAndHelpers.cs").read_text(encoding="utf-8")
+    )
     for tok in ("AiComputeBudgetTier", "SyncPrimarySlotFromTaskSlots", "AndroidRuntimeTelemetry.SetComputeBudgetTier"):
         assert tok in store_src, f"Q4/Q5 failed: missing {tok} in AppSettingsStore.cs"
     neural_ui = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.Settings.Neural.cs").read_text(encoding="utf-8") + "\n" + (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.Settings.NeuralModals.cs").read_text(encoding="utf-8")
@@ -10781,6 +10877,76 @@ int main() {
         )
 
 
+def _py_stage27_w3_sqlite_bitmaps_batched_settings_contracts() -> None:
+    """Verify W3 contracts: SqliteLibraryIndexStore, MusicSourceProviders, BitmapLruCache, batched AppSettingsStore, and AudioDeviceProfileManager wiring."""
+    android_root = REPO_ROOT / "CavernSamples" / "CavernizeAndroid"
+
+    settings_cs = (android_root / "Services" / "AppSettingsStore.cs").read_text(encoding="utf-8")
+    assert len(settings_cs.splitlines()) < 1500, f"W3: AppSettingsStore.cs exceeds 1500 lines ({len(settings_cs.splitlines())}L)"
+    assert "VoidX" not in settings_cs, "W3: AppSettingsStore.cs must contain zero VoidX references"
+    assert "BatchAwareSharedPreferences(" in settings_cs, "W3: AppSettingsStore.cs ctor must wrap prefs in BatchAwareSharedPreferences"
+    assert "RecordDirectCommit(" in settings_cs, "W3: AppSettingsStore.cs direct .Commit() paths must call RecordDirectCommit"
+    assert "SyncCultureOverride(" in settings_cs, "W3: AppSettingsStore.cs must call AndroidStrings.SyncCultureOverride"
+
+    batch_cs = (android_root / "Services" / "AppSettingsStore.BatchAndHelpers.cs").read_text(encoding="utf-8")
+    for tok in (
+        "BeginBatch(",
+        "SettingsBatchScope",
+        "ChangedBus",
+        "BatchAwareSharedPreferences",
+        "AsyncLocal<BatchState?>",
+        "Rollback()",
+        "RemovePref(",
+        "deviceProfileSyncGate",
+        "EnqueueDeviceProfileSync(",
+        "DeleteDeviceProfileAsync(",
+    ):
+        assert tok in batch_cs, f"W3: AppSettingsStore.BatchAndHelpers.cs missing '{tok}'"
+    assert "SaveDeviceProfileJsonAsync(deviceKey, string.Empty)" not in batch_cs, (
+        "W3: RemoveDeviceProfile must not write blank tombstone via SaveDeviceProfileJsonAsync"
+    )
+    m_end = re.search(r"void\s+EndBatchScope\s*\(\s*BatchState\s+state\s*\)\s*\{([\s\S]*?)^    \}", batch_cs, re.M)
+    assert m_end and "state.Depth" in m_end.group(1) and "state.RollbackRequested" in m_end.group(1) and "state.Editor?.Apply()" in m_end.group(1) and "state.Editor?.Dispose()" in m_end.group(1), (
+        "W3: EndBatchScope(BatchState) must commit single .Apply() only when Depth==0 && !RollbackRequested && Keys>0, and always dispose Editor"
+    )
+    m_disp = re.search(r"public\s+void\s+Dispose\s*\(\s*\)\s*\{([\s\S]*?)^        \}", batch_cs, re.M)
+    assert m_disp and "owner.EndBatchScope(state)" in m_disp.group(1), (
+        "W3: SettingsBatchScope.Dispose must delegate to owner.EndBatchScope(state)"
+    )
+
+    bus_cs = (android_root / "Settings" / "SettingsChangedBus.cs").read_text(encoding="utf-8")
+    for tok in ("class SettingsChangedBus", "SubscribeKeys(", "publishGate", "Volatile.Read(ref sub.disposed)"):
+        assert tok in bus_cs, f"W3: SettingsChangedBus.cs missing '{tok}'"
+
+    strings_cs = (android_root / "Language" / "AndroidStrings.cs").read_text(encoding="utf-8")
+    for tok in ("SyncCultureOverride(", "LogicLocalizationSettings.CultureOverride", "LanguageSettings.CultureOverride"):
+        assert tok in strings_cs, f"W3: AndroidStrings.cs missing '{tok}'"
+
+    sqlite_cs = (android_root / "Library" / "SqliteLibraryIndexStore.cs").read_text(encoding="utf-8")
+    for tok in ("EnableWriteAheadLogging", "tracks_fts USING fts4", "device_profiles", "MigrateLegacyJsonCacheIfNeededAsync"):
+        assert tok in sqlite_cs, f"W3: SqliteLibraryIndexStore.cs missing '{tok}'"
+
+    ms_cs = (android_root / "Library" / "MediaStoreSourceProvider.cs").read_text(encoding="utf-8")
+    saf_cs = (android_root / "Library" / "SafTreeSourceProvider.cs").read_text(encoding="utf-8")
+    assert "class MediaStoreSourceProvider : IMusicSourceProvider" in ms_cs, "W3: MediaStoreSourceProvider must implement IMusicSourceProvider"
+    assert "class SafTreeSourceProvider : IMusicSourceProvider" in saf_cs, "W3: SafTreeSourceProvider must implement IMusicSourceProvider"
+
+    bmp_cs = (android_root / "Views" / "BitmapLruCache.cs").read_text(encoding="utf-8")
+    assert "class BitmapLease" in bmp_cs and "TrimToFraction(" in bmp_cs, "W3: BitmapLruCache.cs missing BitmapLease or TrimToFraction"
+    m_tryget = re.search(r"public\s+Bitmap\?\s+TryGet\s*\([^)]*\)\s*\{([\s\S]*?)^    \}", bmp_cs, re.M)
+    assert m_tryget and "ManagedRecycle = false;" in m_tryget.group(1), (
+        "W3: BitmapLruCache.TryGet must set ManagedRecycle = false"
+    )
+
+    dev_mgr_cs = (android_root / "Services" / "AudioDeviceProfileManager.cs").read_text(encoding="utf-8")
+    for tok in ("BeginBatch()", "AttachLibraryIndexStore", "IsSpeakerHardware ="):
+        assert tok in dev_mgr_cs, f"W3: AudioDeviceProfileManager.cs missing '{tok}'"
+
+    assert 'RunTest("T89_W3' in Path(__file__).read_text(encoding="utf-8"), (
+        "W3: run_w46_unit_tests.py must include C# behavioral test T89_W3"
+    )
+
+
 PYTHON_CHECKS = [
     ("PY_StudioExportLifecycle_StreamingExportSink_FlacVsLgsr", _py_studio_export_lifecycle_check),
     ("PY_SpatialChoreo_SpatialGovernor_CntcAndMoodDigest", _py_spatial_choreo_cntc_and_mood_check),
@@ -10827,6 +10993,7 @@ PYTHON_CHECKS = [
     ("PY_T41_QA5_ExtractorBuildPlanOffUi_And_CacheWarmedUnsubscribe", _py_stage41_qa5_extractor_buildplan_offui_and_cache_warmed_unsubscribe),
     ("PY_T42_QA6_OffUiNeuralPrepStudio_SoundHubSync_And_CacheLock", _py_stage42_qa6_offui_neural_prep_studio_soundhub_sync_and_cache_lock),
     ("PY_T43_W1_RtSnapshot_StopOrder_And_AsyncScarlett2Xfer", _py_stage43_w1_rt_snapshot_stop_order_and_async_scarlett_xfer),
+    ("PY_T44_W3_SqliteBitmapsBatchedSettings_Contracts", _py_stage27_w3_sqlite_bitmaps_batched_settings_contracts),
 ]
 
 
@@ -10913,6 +11080,7 @@ def main() -> int:
     logic_csproj = REPO_ROOT / "CavernSamples" / "Reusable" / "Cavernize.Logic" / "Cavernize.Logic.csproj"
     ui_coordinator_cs = REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Services" / "UiStateCoordinator.cs"
     audio_tap_writer_cs = REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Services" / "DiagnosticAudioTapWriter.cs"
+    settings_changed_bus_cs = REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Settings" / "SettingsChangedBus.cs"
 
     env = os.environ.copy()
     env["DOTNET_SYSTEM_GLOBALIZATION_INVARIANT"] = "1"
@@ -10952,6 +11120,7 @@ def main() -> int:
                     logic_csproj=logic_csproj,
                     ui_coordinator_cs=ui_coordinator_cs,
                     audio_tap_writer_cs=audio_tap_writer_cs,
+                    settings_changed_bus_cs=settings_changed_bus_cs,
                 )
                 csproj_changed = _write_if_changed(csproj_path, csproj_text)
                 _write_if_changed(program_path, TEST_PROGRAM_CS)

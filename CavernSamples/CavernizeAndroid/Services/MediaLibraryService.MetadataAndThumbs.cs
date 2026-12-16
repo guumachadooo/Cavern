@@ -20,22 +20,19 @@ public static partial class MediaLibraryService {
         "front.jpg", "front.png", "artwork.jpg", "artwork.png"
     ];
 
-    static readonly ConcurrentDictionary<string, Bitmap> thumbCache = new(StringComparer.OrdinalIgnoreCase);
-    static readonly ConcurrentDictionary<string, Task<Bitmap>> inflightThumbs = new(StringComparer.OrdinalIgnoreCase);
+    static readonly CavernizeAndroid.Views.BitmapLruCache thumbLruCache = new();
+    static readonly object inflightLock = new();
+    static readonly Dictionary<string, Task<Bitmap>> inflightThumbs = new(StringComparer.OrdinalIgnoreCase);
     static readonly SemaphoreSlim thumbSemaphore = new(3, 3);
-    static readonly LinkedList<string> thumbLru = new();
-    static readonly object thumbLock = new();
 
-    public static void InvalidateThumbCache(string key = null) {
-        lock (thumbLock) {
-            if (string.IsNullOrEmpty(key)) {
-                thumbCache.Clear();
-                thumbLru.Clear();
-            } else if (thumbCache.TryRemove(key, out _)) {
-                thumbLru.Remove(key);
-            }
-        }
-    }
+    public static void InvalidateThumbCache(string key = null) =>
+        thumbLruCache.Invalidate(key);
+
+    public static void TrimThumbCache(float fraction) =>
+        thumbLruCache.TrimToFraction(fraction);
+
+    public static CavernizeAndroid.Views.BitmapLruCache.BitmapLease TryAcquireThumbnailLease(string cacheKey) =>
+        thumbLruCache.AcquireLease(cacheKey);
 
     static void ProbeTrackAudioProperties(Context ctx, LibraryTrackItem item) =>
         ProbeTrackAudioPropertiesInternal(ctx, item, SmartCleanRuleSnapshot.FromStore(null));
@@ -393,93 +390,101 @@ public static partial class MediaLibraryService {
             string extRoot = Android.OS.Environment.ExternalStorageDirectory?.AbsolutePath?.TrimEnd('/') ?? "/storage/emulated/0";
 
             while (cursor.MoveToNext()) {
-                string rawPath = dataCol >= 0 ? (cursor.GetString(dataCol) ?? "") : "";
-                if (!string.IsNullOrEmpty(rawPath) && IsIgnoredSystemPath(rawPath)) continue;
+                try {
+                    string rawPath = dataCol >= 0 ? (cursor.GetString(dataCol) ?? "") : "";
+                    if (!string.IsNullOrEmpty(rawPath) && IsIgnoredSystemPath(rawPath)) continue;
 
-                long dur = durCol >= 0 ? cursor.GetLong(durCol) : 0;
-                if (!isVideo && dur > 0 && dur < 4500) continue;
+                    long dur = durCol >= 0 ? cursor.GetLong(durCol) : 0;
+                    if (!isVideo && dur > 0 && dur < 4500) continue;
 
-                long id = idCol >= 0 ? cursor.GetLong(idCol) : -1;
-                Android.Net.Uri itemUri = id >= 0 ? ContentUris.WithAppendedId(baseUri, id) : null;
-                string disp = dispCol >= 0 ? (cursor.GetString(dispCol) ?? "") : IOPath.GetFileName(rawPath);
-                string relPath = relCol >= 0 ? (cursor.GetString(relCol) ?? "").Trim('/') : "";
+                    long id = idCol >= 0 ? cursor.GetLong(idCol) : -1;
+                    Android.Net.Uri itemUri = id >= 0 ? ContentUris.WithAppendedId(baseUri, id) : null;
+                    string disp = dispCol >= 0 ? (cursor.GetString(dispCol) ?? "") : IOPath.GetFileName(rawPath);
+                    string relPath = relCol >= 0 ? (cursor.GetString(relCol) ?? "").Trim('/') : "";
 
-                bool directReadable = !string.IsNullOrEmpty(rawPath) &&
-                    (hasAllAccess ? IOFile.Exists(rawPath) : CanOpenFileForRead(rawPath));
-                string trackKey = directReadable ? rawPath : (itemUri?.ToString() ?? "");
-                if (string.IsNullOrEmpty(trackKey)) continue;
+                    bool directReadable = !string.IsNullOrEmpty(rawPath) &&
+                        (hasAllAccess ? IOFile.Exists(rawPath) : CanOpenFileForRead(rawPath));
+                    string trackKey = directReadable ? rawPath : (itemUri?.ToString() ?? "");
+                    if (string.IsNullOrEmpty(trackKey)) continue;
 
-                string dir = directReadable
-                    ? (IOPath.GetDirectoryName(rawPath) ?? extRoot)
-                    : (!string.IsNullOrEmpty(rawPath)
+                    string dir = directReadable
                         ? (IOPath.GetDirectoryName(rawPath) ?? extRoot)
-                        : (!string.IsNullOrEmpty(relPath) ? IOPath.Combine(extRoot, relPath) : extRoot));
-                if (IsIgnoredSystemPath(dir + "/")) continue;
-                string folderName = IOPath.GetFileName(dir) ?? "";
+                        : (!string.IsNullOrEmpty(rawPath)
+                            ? (IOPath.GetDirectoryName(rawPath) ?? extRoot)
+                            : (!string.IsNullOrEmpty(relPath) ? IOPath.Combine(extRoot, relPath) : extRoot));
+                    if (IsIgnoredSystemPath(dir + "/")) continue;
+                    string folderName = IOPath.GetFileName(dir) ?? "";
 
-                string title = titleCol >= 0 ? (cursor.GetString(titleCol) ?? "") : "";
-                if (string.IsNullOrWhiteSpace(title)) {
-                    string nameSeed = !string.IsNullOrEmpty(disp) ? disp : rawPath;
-                    title = IOPath.GetFileNameWithoutExtension(nameSeed);
+                    string title = titleCol >= 0 ? (cursor.GetString(titleCol) ?? "") : "";
+                    if (string.IsNullOrWhiteSpace(title)) {
+                        string nameSeed = !string.IsNullOrEmpty(disp) ? disp : rawPath;
+                        title = IOPath.GetFileNameWithoutExtension(nameSeed);
+                    }
+
+                    string artist = artistCol >= 0 ? CleanMediaStoreTag(cursor.GetString(artistCol)) : "";
+                    string albumArtist = albumArtistCol >= 0 ? CleanMediaStoreTag(cursor.GetString(albumArtistCol)) : "";
+
+                    long albId = albumIdCol >= 0 ? cursor.GetLong(albumIdCol) : -1;
+                    int trkRaw = trkCol >= 0 ? cursor.GetInt(trkCol) : 0;
+                    int trkDisc = trkRaw > 1000 ? trkRaw / 1000 : 0;
+                    int trkNum = trkRaw > 1000 ? trkRaw % 1000 : trkRaw;
+                    if (trkNum <= 0 && cdTrkCol >= 0 && TryParseSlashNumber(cursor.GetString(cdTrkCol), out int cdTrk)) {
+                        trkNum = cdTrk;
+                    }
+                    if (trkDisc <= 0 && discCol >= 0 && TryParseSlashNumber(cursor.GetString(discCol), out int parsedDisc)) {
+                        trkDisc = parsedDisc;
+                    }
+
+                    string album = albumCol >= 0 ? CleanMediaStoreTag(cursor.GetString(albumCol)) : "";
+                    if (IsGenericFolderName(album) ||
+                        (isVideo && string.Equals(album, folderName, StringComparison.OrdinalIgnoreCase) &&
+                         string.IsNullOrEmpty(artist) && string.IsNullOrEmpty(albumArtist) && trkNum <= 0)) {
+                        album = "";
+                    }
+
+                    string nameForExt = !string.IsNullOrEmpty(disp) ? disp : rawPath;
+                    string ext = IOPath.GetExtension(nameForExt).TrimStart('.').ToUpperInvariant();
+                    long sizeBytes = sizeCol >= 0 ? cursor.GetLong(sizeCol) : 0;
+                    long modRaw = dateModCol >= 0 ? cursor.GetLong(dateModCol) : 0;
+                    long modTicks = SafeUnixTimeToUtcTicks(modRaw);
+
+                    string scopedName = !string.IsNullOrEmpty(disp) ? disp : rawPath;
+                    if (byPath.TryGetValue(trackKey, out LibraryTrackItem existing)) {
+                        if (isVideo) {
+                            MergeVideoTrackMetadata(existing, dur, sizeBytes, modTicks, artist, albumArtist, album, trkNum, trkDisc);
+                            continue;
+                        }
+                    } else if (!directReadable) {
+                        if (isVideo && TryFindScopedStorageDuplicate(byPath, dir, scopedName, sizeBytes, modTicks, out LibraryTrackItem scopedExisting)) {
+                            MergeVideoTrackMetadata(scopedExisting, dur, sizeBytes, modTicks, artist, albumArtist, album, trkNum, trkDisc);
+                            continue;
+                        }
+                        if (!isVideo && HasScopedStorageDuplicate(byPath, dir, scopedName, sizeBytes, modTicks)) {
+                            continue;
+                        }
+                    }
+
+                    byPath[trackKey] = new LibraryTrackItem {
+                        FilePath = trackKey,
+                        ContentUri = itemUri,
+                        Title = title.Trim(),
+                        Artist = artist,
+                        AlbumArtist = albumArtist,
+                        Album = album,
+                        FolderPath = dir,
+                        FolderName = folderName,
+                        FormatBadge = string.IsNullOrEmpty(ext) ? (isVideo ? "VIDEO" : "AUDIO") : ext,
+                        DurationMs = dur,
+                        AlbumId = albId,
+                        TrackNumber = trkNum,
+                        DiscNumber = trkDisc,
+                        IsVideo = isVideo,
+                        FileSizeBytes = sizeBytes,
+                        LastModifiedTicks = modTicks
+                    };
+                } catch {
+                    // Skip malformed MediaStore row without aborting library scan
                 }
-
-                string artist = artistCol >= 0 ? CleanMediaStoreTag(cursor.GetString(artistCol)) : "";
-                string albumArtist = albumArtistCol >= 0 ? CleanMediaStoreTag(cursor.GetString(albumArtistCol)) : "";
-
-                long albId = albumIdCol >= 0 ? cursor.GetLong(albumIdCol) : -1;
-                int trkRaw = trkCol >= 0 ? cursor.GetInt(trkCol) : 0;
-                int trkDisc = trkRaw > 1000 ? trkRaw / 1000 : 0;
-                int trkNum = trkRaw > 1000 ? trkRaw % 1000 : trkRaw;
-                if (trkNum <= 0 && cdTrkCol >= 0 && TryParseSlashNumber(cursor.GetString(cdTrkCol), out int cdTrk)) {
-                    trkNum = cdTrk;
-                }
-                if (trkDisc <= 0 && discCol >= 0 && TryParseSlashNumber(cursor.GetString(discCol), out int parsedDisc)) {
-                    trkDisc = parsedDisc;
-                }
-
-                string album = albumCol >= 0 ? CleanMediaStoreTag(cursor.GetString(albumCol)) : "";
-                if (IsGenericFolderName(album) ||
-                    (isVideo && string.Equals(album, folderName, StringComparison.OrdinalIgnoreCase) &&
-                     string.IsNullOrEmpty(artist) && string.IsNullOrEmpty(albumArtist) && trkNum <= 0)) {
-                    album = "";
-                }
-
-                string nameForExt = !string.IsNullOrEmpty(disp) ? disp : rawPath;
-                string ext = IOPath.GetExtension(nameForExt).TrimStart('.').ToUpperInvariant();
-                long sizeBytes = sizeCol >= 0 ? cursor.GetLong(sizeCol) : 0;
-                long modSec = dateModCol >= 0 ? cursor.GetLong(dateModCol) : 0;
-                long modTicks = modSec > 0 ? DateTimeOffset.FromUnixTimeSeconds(modSec).UtcTicks : 0;
-
-                if (isVideo && byPath.TryGetValue(trackKey, out LibraryTrackItem existing)) {
-                    if (existing.DurationMs <= 0 && dur > 0) existing.DurationMs = dur;
-                    if (existing.FileSizeBytes <= 0 && sizeBytes > 0) existing.FileSizeBytes = sizeBytes;
-                    if (existing.LastModifiedTicks <= 0 && modTicks > 0) existing.LastModifiedTicks = modTicks;
-                    if (string.IsNullOrWhiteSpace(existing.Artist) && !string.IsNullOrWhiteSpace(artist)) existing.Artist = artist;
-                    if (string.IsNullOrWhiteSpace(existing.AlbumArtist) && !string.IsNullOrWhiteSpace(albumArtist)) existing.AlbumArtist = albumArtist;
-                    if (string.IsNullOrWhiteSpace(existing.Album) && !string.IsNullOrWhiteSpace(album)) existing.Album = album;
-                    if (existing.TrackNumber <= 0 && trkNum > 0) existing.TrackNumber = trkNum;
-                    if (existing.DiscNumber <= 0 && trkDisc > 0) existing.DiscNumber = trkDisc;
-                    continue;
-                }
-
-                byPath[trackKey] = new LibraryTrackItem {
-                    FilePath = trackKey,
-                    ContentUri = itemUri,
-                    Title = title.Trim(),
-                    Artist = artist,
-                    AlbumArtist = albumArtist,
-                    Album = album,
-                    FolderPath = dir,
-                    FolderName = folderName,
-                    FormatBadge = string.IsNullOrEmpty(ext) ? (isVideo ? "VIDEO" : "AUDIO") : ext,
-                    DurationMs = dur,
-                    AlbumId = albId,
-                    TrackNumber = trkNum,
-                    DiscNumber = trkDisc,
-                    IsVideo = isVideo,
-                    FileSizeBytes = sizeBytes,
-                    LastModifiedTicks = modTicks
-                };
             }
         } catch (Exception ex) {
             AppLogger.Error($"MediaLibraryService.QueryMediaStore(video={isVideo})", ex);
@@ -515,61 +520,143 @@ public static partial class MediaLibraryService {
             string extRoot = Android.OS.Environment.ExternalStorageDirectory?.AbsolutePath?.TrimEnd('/') ?? "/storage/emulated/0";
 
             while (cursor.MoveToNext()) {
-                string disp = dispCol >= 0 ? (cursor.GetString(dispCol) ?? "") : "";
-                if (string.IsNullOrWhiteSpace(disp) || disp.StartsWith('.')) continue;
+                try {
+                    string disp = dispCol >= 0 ? (cursor.GetString(dispCol) ?? "") : "";
+                    if (string.IsNullOrWhiteSpace(disp) || disp.StartsWith('.')) continue;
 
-                string ext = IOPath.GetExtension(disp);
-                bool isAudio = SupportedAudioExts.Contains(ext);
-                bool isVideo = SupportedVideoExts.Contains(ext);
-                if (!isAudio && !isVideo) continue;
+                    string ext = IOPath.GetExtension(disp);
+                    bool isAudio = SupportedAudioExts.Contains(ext);
+                    bool isVideo = SupportedVideoExts.Contains(ext);
+                    if (!isAudio && !isVideo) continue;
 
-                string rawPath = dataCol >= 0 ? (cursor.GetString(dataCol) ?? "") : "";
-                if (!string.IsNullOrEmpty(rawPath) && (IsIgnoredSystemPath(rawPath) || byPath.ContainsKey(rawPath))) continue;
+                    string rawPath = dataCol >= 0 ? (cursor.GetString(dataCol) ?? "") : "";
+                    if (!string.IsNullOrEmpty(rawPath) && (IsIgnoredSystemPath(rawPath) || byPath.ContainsKey(rawPath))) continue;
 
-                long id = idCol >= 0 ? cursor.GetLong(idCol) : -1;
-                Android.Net.Uri itemUri = id >= 0 ? ContentUris.WithAppendedId(baseUri, id) : null;
-                bool directReadable = !string.IsNullOrEmpty(rawPath) &&
-                    (hasAllAccess ? IOFile.Exists(rawPath) : CanOpenFileForRead(rawPath));
-                string trackKey = directReadable ? rawPath : (itemUri?.ToString() ?? "");
-                if (string.IsNullOrEmpty(trackKey) || byPath.ContainsKey(trackKey)) continue;
+                    long id = idCol >= 0 ? cursor.GetLong(idCol) : -1;
+                    Android.Net.Uri itemUri = id >= 0 ? ContentUris.WithAppendedId(baseUri, id) : null;
+                    bool directReadable = !string.IsNullOrEmpty(rawPath) &&
+                        (hasAllAccess ? IOFile.Exists(rawPath) : CanOpenFileForRead(rawPath));
+                    string trackKey = directReadable ? rawPath : (itemUri?.ToString() ?? "");
+                    if (string.IsNullOrEmpty(trackKey) || byPath.ContainsKey(trackKey)) continue;
 
-                string relPath = relCol >= 0 ? (cursor.GetString(relCol) ?? "").Trim('/') : "";
-                string dir = directReadable
-                    ? (IOPath.GetDirectoryName(rawPath) ?? extRoot)
-                    : (!string.IsNullOrEmpty(rawPath)
+                    string relPath = relCol >= 0 ? (cursor.GetString(relCol) ?? "").Trim('/') : "";
+                    string dir = directReadable
                         ? (IOPath.GetDirectoryName(rawPath) ?? extRoot)
-                        : (!string.IsNullOrEmpty(relPath) ? IOPath.Combine(extRoot, relPath) : IOPath.Combine(extRoot, "Download")));
-                if (IsIgnoredSystemPath(dir + "/")) continue;
+                        : (!string.IsNullOrEmpty(rawPath)
+                            ? (IOPath.GetDirectoryName(rawPath) ?? extRoot)
+                            : (!string.IsNullOrEmpty(relPath) ? IOPath.Combine(extRoot, relPath) : IOPath.Combine(extRoot, "Download")));
+                    if (IsIgnoredSystemPath(dir + "/")) continue;
 
-                string baseName = IOPath.GetFileNameWithoutExtension(disp);
-                string folderName = IOPath.GetFileName(dir) ?? "";
-                ParseHeuristicNames(baseName, folderName, out string artist, out string title, out string album, out int discNum, out int trkNum);
+                    string baseName = IOPath.GetFileNameWithoutExtension(disp);
+                    string folderName = IOPath.GetFileName(dir) ?? "";
+                    ParseHeuristicNames(baseName, folderName, out string artist, out string title, out string album, out int discNum, out int trkNum);
 
-                long durMs = durCol >= 0 ? Math.Max(0, cursor.GetLong(durCol)) : 0;
-                long sizeBytes = sizeCol >= 0 ? cursor.GetLong(sizeCol) : 0;
-                long modSec = dateModCol >= 0 ? cursor.GetLong(dateModCol) : 0;
-                long modTicks = modSec > 0 ? DateTimeOffset.FromUnixTimeSeconds(modSec).UtcTicks : 0;
+                    long durMs = durCol >= 0 ? Math.Max(0, cursor.GetLong(durCol)) : 0;
+                    long sizeBytes = sizeCol >= 0 ? cursor.GetLong(sizeCol) : 0;
+                    long modRaw = dateModCol >= 0 ? cursor.GetLong(dateModCol) : 0;
+                    long modTicks = SafeUnixTimeToUtcTicks(modRaw);
+                    if (!directReadable && HasScopedStorageDuplicate(byPath, dir, !string.IsNullOrEmpty(disp) ? disp : rawPath, sizeBytes, modTicks)) {
+                        continue;
+                    }
 
-                byPath[trackKey] = new LibraryTrackItem {
-                    FilePath = trackKey,
-                    ContentUri = itemUri,
-                    Title = title,
-                    Artist = artist,
-                    Album = album,
-                    FolderPath = dir,
-                    FolderName = folderName,
-                    FormatBadge = ext.TrimStart('.').ToUpperInvariant(),
-                    DurationMs = durMs,
-                    DiscNumber = discNum,
-                    TrackNumber = trkNum,
-                    IsVideo = isVideo,
-                    FileSizeBytes = sizeBytes,
-                    LastModifiedTicks = modTicks
-                };
+                    byPath[trackKey] = new LibraryTrackItem {
+                        FilePath = trackKey,
+                        ContentUri = itemUri,
+                        Title = title,
+                        Artist = artist,
+                        Album = album,
+                        FolderPath = dir,
+                        FolderName = folderName,
+                        FormatBadge = ext.TrimStart('.').ToUpperInvariant(),
+                        DurationMs = durMs,
+                        DiscNumber = discNum,
+                        TrackNumber = trkNum,
+                        IsVideo = isVideo,
+                        FileSizeBytes = sizeBytes,
+                        LastModifiedTicks = modTicks
+                    };
+                } catch {
+                    // Skip malformed Downloads MediaStore row without aborting library scan
+                }
             }
         } catch (Exception ex) {
             AppLogger.Error("MediaLibraryService.QueryDownloadsMediaStore", ex);
         }
+    }
+
+    static long SafeUnixTimeToUtcTicks(long raw) {
+        if (raw <= 0) return 0;
+        if (raw > 9_999_999_999L) {
+            long ms = Math.Clamp(raw, 0L, 253_402_300_799_999L);
+            return DateTimeOffset.FromUnixTimeMilliseconds(ms).UtcTicks;
+        }
+        long sec = Math.Clamp(raw, 0L, 253_402_300_799L);
+        return DateTimeOffset.FromUnixTimeSeconds(sec).UtcTicks;
+    }
+
+    static bool HasScopedStorageDuplicate(
+        Dictionary<string, LibraryTrackItem> byPath,
+        string folderPath,
+        string displayOrFileName,
+        long sizeBytes,
+        long modTicks) =>
+        TryFindScopedStorageDuplicate(byPath, folderPath, displayOrFileName, sizeBytes, modTicks, out _);
+
+    static bool TryFindScopedStorageDuplicate(
+        Dictionary<string, LibraryTrackItem> byPath,
+        string folderPath,
+        string displayOrFileName,
+        long sizeBytes,
+        long modTicks,
+        out LibraryTrackItem match) {
+        match = null;
+        if (byPath == null || byPath.Count == 0 || string.IsNullOrWhiteSpace(displayOrFileName)) {
+            return false;
+        }
+        string normalizedFolder = folderPath?.TrimEnd('/');
+        string targetName = IOPath.GetFileName(displayOrFileName);
+        string targetStem = IOPath.GetFileNameWithoutExtension(targetName);
+        foreach (LibraryTrackItem existing in byPath.Values) {
+            if (existing == null) continue;
+            if (!string.Equals(existing.FolderPath?.TrimEnd('/'), normalizedFolder, StringComparison.OrdinalIgnoreCase)) continue;
+
+            string existingFileName = !string.IsNullOrEmpty(existing.FilePath) ? IOPath.GetFileName(existing.FilePath) : "";
+            bool nameMatches = (!string.IsNullOrEmpty(targetName) &&
+                                string.Equals(existingFileName, targetName, StringComparison.OrdinalIgnoreCase)) ||
+                               (!string.IsNullOrEmpty(existing.Title) &&
+                                (string.Equals(existing.Title, displayOrFileName, StringComparison.OrdinalIgnoreCase) ||
+                                 (!string.IsNullOrEmpty(targetName) && string.Equals(existing.Title, targetName, StringComparison.OrdinalIgnoreCase)) ||
+                                 (!string.IsNullOrEmpty(targetStem) && string.Equals(existing.Title, targetStem, StringComparison.OrdinalIgnoreCase))));
+            if (!nameMatches) continue;
+
+            if (sizeBytes > 0 && existing.FileSizeBytes > 0 && existing.FileSizeBytes != sizeBytes) continue;
+            if (modTicks > 0 && existing.LastModifiedTicks > 0 &&
+                Math.Abs(existing.LastModifiedTicks - modTicks) > TimeSpan.TicksPerSecond) continue;
+
+            match = existing;
+            return true;
+        }
+        return false;
+    }
+
+    static void MergeVideoTrackMetadata(
+        LibraryTrackItem existing,
+        long dur,
+        long sizeBytes,
+        long modTicks,
+        string artist,
+        string albumArtist,
+        string album,
+        int trkNum,
+        int trkDisc) {
+        if (existing.DurationMs <= 0 && dur > 0) existing.DurationMs = dur;
+        if (existing.FileSizeBytes <= 0 && sizeBytes > 0) existing.FileSizeBytes = sizeBytes;
+        if (existing.LastModifiedTicks <= 0 && modTicks > 0) existing.LastModifiedTicks = modTicks;
+        if (string.IsNullOrWhiteSpace(existing.Artist) && !string.IsNullOrWhiteSpace(artist)) existing.Artist = artist;
+        if (string.IsNullOrWhiteSpace(existing.AlbumArtist) && !string.IsNullOrWhiteSpace(albumArtist)) existing.AlbumArtist = albumArtist;
+        if (string.IsNullOrWhiteSpace(existing.Album) && !string.IsNullOrWhiteSpace(album)) existing.Album = album;
+        if (existing.TrackNumber <= 0 && trkNum > 0) existing.TrackNumber = trkNum;
+        if (existing.DiscNumber <= 0 && trkDisc > 0) existing.DiscNumber = trkDisc;
     }
 
     static void ScanCommonMediaFolders(Context ctx, Dictionary<string, LibraryTrackItem> byPath) {
@@ -666,34 +753,32 @@ public static partial class MediaLibraryService {
             || path.Contains("/Cavernize/Logs/", StringComparison.OrdinalIgnoreCase);
     }
 
-    public static Bitmap TryGetCachedThumbnail(string cacheKey) {
-        if (string.IsNullOrEmpty(cacheKey)) return null;
-        lock (thumbLock) {
-            if (thumbCache.TryGetValue(cacheKey, out Bitmap bmp) && bmp != null) {
-                try {
-                    if (bmp.Handle != IntPtr.Zero && !bmp.IsRecycled) {
-                        thumbLru.Remove(cacheKey);
-                        thumbLru.AddLast(cacheKey);
-                        return bmp;
-                    }
-                } catch {
-                    // Evict stale reference below
-                }
-                thumbCache.TryRemove(cacheKey, out _);
-                thumbLru.Remove(cacheKey);
-            }
-        }
-        return null;
-    }
+    public static Bitmap TryGetCachedThumbnail(string cacheKey) =>
+        thumbLruCache.TryGet(cacheKey);
 
     public static Task<Bitmap> LoadThumbnailAsync(Context ctx, LibraryTrackItem item, int sizePx = 240) {
         if (item == null) return Task.FromResult<Bitmap>(null);
         string key = item.CacheKey;
+        if (string.IsNullOrWhiteSpace(key)) return Task.FromResult<Bitmap>(null);
         Bitmap cached = TryGetCachedThumbnail(key);
         if (cached != null) return Task.FromResult(cached);
 
         Context effectiveCtx = (ctx?.ApplicationContext ?? ctx) ?? Android.App.Application.Context;
-        return inflightThumbs.GetOrAdd(key, _ => LoadThumbnailCoreAsync(effectiveCtx, item, key, sizePx));
+        lock (inflightLock) {
+            if (inflightThumbs.TryGetValue(key, out Task<Bitmap> existing)) {
+                return existing;
+            }
+            Task<Bitmap> created = Task.Run(() => LoadThumbnailCoreAsync(effectiveCtx, item, key, sizePx));
+            inflightThumbs[key] = created;
+            _ = created.ContinueWith(t => {
+                lock (inflightLock) {
+                    if (inflightThumbs.TryGetValue(key, out Task<Bitmap> cur) && ReferenceEquals(cur, t)) {
+                        inflightThumbs.Remove(key);
+                    }
+                }
+            }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            return created;
+        }
     }
 
     static async Task<Bitmap> LoadThumbnailCoreAsync(Context effectiveCtx, LibraryTrackItem item, string key, int sizePx) {
@@ -789,7 +874,6 @@ public static partial class MediaLibraryService {
             return loaded;
         } finally {
             thumbSemaphore.Release();
-            inflightThumbs.TryRemove(key, out _);
         }
     }
 
@@ -865,18 +949,8 @@ public static partial class MediaLibraryService {
         return Bitmap.CreateScaledBitmap(source, Math.Max(1, (int)(source.Width * sc)), Math.Max(1, (int)(source.Height * sc)), true);
     }
 
-    static void StoreThumbInLru(string key, Bitmap bmp) {
-        lock (thumbLock) {
-            thumbCache[key] = bmp;
-            thumbLru.Remove(key);
-            thumbLru.AddLast(key);
-            while (thumbLru.Count > 96) {
-                string oldest = thumbLru.First.Value;
-                thumbLru.RemoveFirst();
-                thumbCache.TryRemove(oldest, out _);
-            }
-        }
-    }
+    static void StoreThumbInLru(string key, Bitmap bmp) =>
+        thumbLruCache.Put(key, bmp, managedRecycle: false);
 
     static Bitmap DecodeSampledFile(string path, int maxDim) =>
         MediaServiceUtils.DecodeScaledBitmapSafe(path, maxDim);

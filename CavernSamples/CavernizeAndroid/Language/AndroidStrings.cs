@@ -11,6 +11,11 @@ public sealed partial class AndroidStrings {
     static readonly Regex BadNumericFmtRegex = new(@"\{\d+:0\.[1-9]\}", RegexOptions.Compiled);
     readonly Dictionary<string, string> strings;
     public static AndroidStrings Active => active ??= Load();
+    public static void SyncCultureOverride(string culture) {
+        string normalized = string.IsNullOrEmpty(culture) ? null : culture;
+        Cavernize.Logic.Platform.LogicLocalizationSettings.CultureOverride = normalized;
+        LanguageSettings.CultureOverride = normalized;
+    }
     public static void Reload() {
         active = null;
         _ = Active;
@@ -52,9 +57,11 @@ public sealed partial class AndroidStrings {
     }
     AndroidStrings(Dictionary<string, string> strings) => this.strings = strings;
     static AndroidStrings Load() {
-        string culture = !string.IsNullOrEmpty(LanguageSettings.CultureOverride)
-            ? LanguageSettings.CultureOverride
-            : CultureInfo.CurrentUICulture.Name;
+        string logicCulture = Cavernize.Logic.Platform.LogicLocalizationSettings.CultureOverride;
+        string legacyCulture = LanguageSettings.CultureOverride;
+        string culture = (!string.IsNullOrEmpty(logicCulture) ? logicCulture : null)
+            ?? (!string.IsNullOrEmpty(legacyCulture) ? legacyCulture : null)
+            ?? CultureInfo.CurrentUICulture.Name;
         Dictionary<string, string> dict = CreateEnglish();
         string lang = culture.Split('-')[0].ToLowerInvariant();
         if (lang == "pt") {

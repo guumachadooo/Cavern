@@ -398,12 +398,54 @@ public static partial class MediaLibraryService {
         return sizeCmp != 0 ? sizeCmp : CompareTitleAsc(a, b);
     }
 
+    static void SeedCachedNoAudioTracks(IReadOnlyDictionary<string, (long Size, long ModTicks)> source) {
+        if (source == null || source.Count == 0) return;
+        lock (cacheFileLock) {
+            cachedNoAudioTracks.Clear();
+            int count = 0;
+            foreach (KeyValuePair<string, (long Size, long ModTicks)> kv in source) {
+                if (!string.IsNullOrEmpty(kv.Key)) {
+                    cachedNoAudioTracks[kv.Key] = kv.Value;
+                    if (++count >= MaxNoAudioCacheEntries) break;
+                }
+            }
+        }
+    }
+
     public static MediaLibrarySnapshot TryLoadCachedSnapshot(Context ctx) {
-        if (cachedSnapshot != null && cachedSnapshot.Tracks.Count > 0) {
-            return cachedSnapshot;
+        MediaLibrarySnapshot existingSnapshot = cachedSnapshot;
+        if (existingSnapshot != null && existingSnapshot.Tracks.Count > 0) {
+            return existingSnapshot;
         }
         try {
-            string cachePath = GetDiskCachePath(ctx);
+            Context effectiveCtx = ctx ?? Android.App.Application.Context;
+            SmartCleanRuleSnapshot rules = SmartCleanRuleSnapshot.FromStore(effectiveCtx != null ? new AppSettingsStore(effectiveCtx) : null);
+            string cachePath = GetDiskCachePath(effectiveCtx);
+
+            // Try SQLite WAL index first; gracefully falls back to legacy library_cache_v5.json.
+            if (effectiveCtx != null) {
+                try {
+                    CavernizeAndroid.Library.SqliteLibraryIndexStore store = CavernizeAndroid.Library.SqliteLibraryIndexStore.GetShared(effectiveCtx);
+                    store.MigrateLegacyJsonCacheIfNeededAsync(cachePath).GetAwaiter().GetResult();
+                    List<LibraryTrackItem> sqlTracks = store.LoadSnapshotTracksAsync().GetAwaiter().GetResult();
+                    Dictionary<string, (long Size, long ModTicks)> sqlNoAudio = store.LoadNoAudioTracksAsync().GetAwaiter().GetResult();
+                    DateTime? scannedAt = store.GetLastScannedAtUtcAsync().GetAwaiter().GetResult();
+                    if (sqlNoAudio.Count > 0) {
+                        SeedCachedNoAudioTracks(sqlNoAudio);
+                    }
+                    if (sqlTracks.Count > 0) {
+                        foreach (LibraryTrackItem tr in sqlTracks) {
+                            ClassifyTrackRelevanceInternal(tr, rules);
+                        }
+                        MediaLibrarySnapshot sqlSnap = BuildSnapshotFromTracks(sqlTracks, scannedAt ?? DateTime.UtcNow);
+                        cachedSnapshot = sqlSnap;
+                        return sqlSnap;
+                    }
+                } catch (Exception ex) {
+                    AppLogger.Warn($"MediaLibraryService.TryLoadCachedSnapshot SQLite fallback: {ex.Message}");
+                }
+            }
+
             if (string.IsNullOrEmpty(cachePath) || !IOFile.Exists(cachePath)) {
                 return null;
             }
@@ -436,8 +478,6 @@ public static partial class MediaLibraryService {
                     }
                 }
             }
-            Context effectiveCtx = ctx ?? Android.App.Application.Context;
-            SmartCleanRuleSnapshot rules = SmartCleanRuleSnapshot.FromStore(effectiveCtx != null ? new AppSettingsStore(effectiveCtx) : null);
             foreach (LibraryTrackItem tr in disk.Tracks) {
                 ClassifyTrackRelevanceInternal(tr, rules);
             }
@@ -464,7 +504,7 @@ public static partial class MediaLibraryService {
                 SmartCleanRuleSnapshot rules = SmartCleanRuleSnapshot.FromStore(settingsStore);
 
                 Dictionary<string, LibraryTrackItem> previousByPath = new(StringComparer.OrdinalIgnoreCase);
-                MediaLibrarySnapshot prevSnap = cachedSnapshot ?? TryLoadCachedSnapshot(ctx);
+                MediaLibrarySnapshot prevSnap = cachedSnapshot ?? TryLoadCachedSnapshot(effectiveCtx);
                 if (prevSnap != null) {
                     foreach (LibraryTrackItem old in prevSnap.Tracks) {
                         if (!string.IsNullOrEmpty(old.FilePath)) {
@@ -472,12 +512,37 @@ public static partial class MediaLibraryService {
                         }
                     }
                 }
+                if (previousByPath.Count == 0 && effectiveCtx != null) {
+                    try {
+                        CavernizeAndroid.Library.SqliteLibraryIndexStore store = CavernizeAndroid.Library.SqliteLibraryIndexStore.GetShared(effectiveCtx);
+                        store.MigrateLegacyJsonCacheIfNeededAsync(GetDiskCachePath(effectiveCtx)).GetAwaiter().GetResult();
+                        List<LibraryTrackItem> sqlTracks = store.LoadSnapshotTracksAsync().GetAwaiter().GetResult();
+                        for (int i = 0; i < sqlTracks.Count; i++) {
+                            LibraryTrackItem old = sqlTracks[i];
+                            if (old != null && !string.IsNullOrEmpty(old.FilePath)) {
+                                previousByPath[old.FilePath] = old;
+                            }
+                        }
+                        bool needNoAudioSeed;
+                        lock (cacheFileLock) {
+                            needNoAudioSeed = cachedNoAudioTracks.Count == 0;
+                        }
+                        if (needNoAudioSeed) {
+                            Dictionary<string, (long Size, long ModTicks)> sqlNoAudio = store.LoadNoAudioTracksAsync().GetAwaiter().GetResult();
+                            if (sqlNoAudio.Count > 0) {
+                                SeedCachedNoAudioTracks(sqlNoAudio);
+                            }
+                        }
+                    } catch (Exception ex) {
+                        AppLogger.Warn($"MediaLibraryService.ScanIncrementalAsync SQLite seed failed: {ex.Message}");
+                    }
+                }
 
                 Dictionary<string, LibraryTrackItem> scannedByPath = new(StringComparer.OrdinalIgnoreCase);
-                QueryMediaStore(ctx, isVideo: false, scannedByPath);
-                QueryMediaStore(ctx, isVideo: true, scannedByPath);
-                QueryDownloadsMediaStore(ctx, scannedByPath);
-                ScanCommonMediaFolders(ctx, scannedByPath);
+                QueryMediaStore(effectiveCtx, isVideo: false, scannedByPath);
+                QueryMediaStore(effectiveCtx, isVideo: true, scannedByPath);
+                QueryDownloadsMediaStore(effectiveCtx, scannedByPath);
+                ScanCommonMediaFolders(effectiveCtx, scannedByPath);
 
                 Dictionary<string, (long Size, long ModTicks)> prevNoAudio;
                 lock (cacheFileLock) {
@@ -545,7 +610,7 @@ public static partial class MediaLibraryService {
                         if (!string.IsNullOrWhiteSpace(prev.Album)) current.Album = prev.Album;
                         ClassifyTrackRelevanceInternal(current, rules);
                     } else {
-                        ProbeTrackAudioPropertiesInternal(ctx, current, rules);
+                        ProbeTrackAudioPropertiesInternal(effectiveCtx, current, rules);
                         if (current.HasNoAudioTrack) {
                             if (!string.IsNullOrEmpty(current.FilePath) && nextNoAudio.Count < MaxNoAudioCacheEntries) {
                                 nextNoAudio[current.FilePath] = (len, modTicks);
@@ -587,12 +652,23 @@ public static partial class MediaLibraryService {
                     }
                 }
 
-                bool cacheMissing = string.IsNullOrEmpty(GetDiskCachePath(ctx)) || !IOFile.Exists(GetDiskCachePath(ctx));
+                string diskCachePath = GetDiskCachePath(effectiveCtx);
+                bool cacheMissing = string.IsNullOrEmpty(diskCachePath) || !IOFile.Exists(diskCachePath);
                 MediaLibrarySnapshot snap = BuildSnapshotFromTracks(finalTracks, DateTime.UtcNow);
                 cachedSnapshot = snap;
 
                 if (forceFullRescan || cacheMissing || noAudioChanged || added > 0 || updated > 0 || removed > 0) {
-                    SaveDiskCache(ctx, snap, nextNoAudio);
+                    if (effectiveCtx != null) {
+                        try {
+                            CavernizeAndroid.Library.SqliteLibraryIndexStore.GetShared(effectiveCtx)
+                                .SaveSnapshotAsync(snap.Tracks, nextNoAudio, snap.ScannedAtUtc)
+                                .GetAwaiter()
+                                .GetResult();
+                        } catch (Exception ex) {
+                            AppLogger.Warn($"MediaLibraryService.ScanIncrementalAsync SQLite save fallback: {ex.Message}");
+                        }
+                    }
+                    SaveDiskCache(effectiveCtx, snap, nextNoAudio);
                 }
 
                 return (snap, added, updated, removed);

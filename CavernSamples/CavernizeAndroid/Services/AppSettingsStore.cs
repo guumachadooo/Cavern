@@ -11,8 +11,6 @@ using Cavernize.Logic.External;
 using Cavernize.Logic.Models.RenderTargets;
 using Cavernize.Logic.Platform;
 
-using VoidX.WPF.Language;
-
 namespace CavernizeAndroid.Services;
 
 /// <summary>
@@ -24,41 +22,41 @@ public sealed partial class AppSettingsStore {
 
     public int RenderTargetIndex {
         get => prefs.GetInt("renderTarget", RenderTarget.Targets.Length - 1); // Default: Headphone Virtualizer
-        set => Edit().PutInt("renderTarget", value).Apply();
+        set => SetInt("renderTarget", value);
     }
 
     public int ExportFormatIndex {
         get => prefs.GetInt("exportFormat", 4); // Default: PCM_LE
-        set => Edit().PutInt("exportFormat", value).Apply();
+        set => SetInt("exportFormat", value);
     }
 
     public string LanguageCode {
         get => prefs.GetString("language", "");
         set {
-            Edit().PutString("language", value ?? "").Apply();
-            LogicLocalizationSettings.CultureOverride = LanguageSettings.CultureOverride = value;
+            SetString("language", value ?? "");
+            CavernizeAndroid.Language.AndroidStrings.SyncCultureOverride(value ?? "");
         }
     }
 
     // Upmixing
     public bool MatrixUpmixing {
         get => prefs.GetBoolean("matrixUpmix", false);
-        set => Edit().PutBoolean("matrixUpmix", value).Apply();
+        set => SetBool("matrixUpmix", value);
     }
 
     public bool CavernizeUpmix {
         get => prefs.GetBoolean("cavernizeUpmix", false);
-        set => Edit().PutBoolean("cavernizeUpmix", value).Apply();
+        set => SetBool("cavernizeUpmix", value);
     }
 
     public float UpmixEffect {
         get => prefs.GetFloat("upmixEffect", 0.75f);
-        set => Edit().PutFloat("upmixEffect", value).Apply();
+        set => SetFloat("upmixEffect", value);
     }
 
     public float UpmixSmoothness {
         get => prefs.GetFloat("upmixSmooth", 0.80f);
-        set => Edit().PutFloat("upmixSmooth", value).Apply();
+        set => SetFloat("upmixSmooth", value);
     }
 
     /// <summary>
@@ -71,13 +69,13 @@ public sealed partial class AppSettingsStore {
 
     public bool AtmosAwareUpmix {
         get => prefs.GetBoolean("atmosAwareUpmix", true);
-        set => Edit().PutBoolean("atmosAwareUpmix", value).Apply();
+        set => SetBool("atmosAwareUpmix", value);
     }
 
     // Player & Virtualization
     public bool HeadphoneVirtualizer {
         get => prefs.GetBoolean("headphoneVirt", true);
-        set => Edit().PutBoolean("headphoneVirt", value).Apply();
+        set => SetBool("headphoneVirt", value);
     }
 
     /// <summary>
@@ -95,518 +93,443 @@ public sealed partial class AppSettingsStore {
     /// </summary>
     public bool MinimumPhaseHrir {
         get => prefs.GetBoolean("minPhaseHrir", false);
-        set => Edit().PutBoolean("minPhaseHrir", value).Apply();
+        set => SetBool("minPhaseHrir", value);
     }
 
     public int VolumeRolloffIndex {
         get => prefs.GetInt("volumeRolloff", (int)Rolloffs.Disabled);
-        set => Edit().PutInt("volumeRolloff", value).Apply();
+        set => SetInt("volumeRolloff", value);
     }
 
     public float PlayerVolume {
         get => prefs.GetFloat("playerVol", 1.0f);
-        set => Edit().PutFloat("playerVol", value).Apply();
+        set => SetFloat("playerVol", value);
     }
 
     public float LfeVolume {
         get => prefs.GetFloat("lfeVol", 1.0f);
-        set => Edit().PutFloat("lfeVol", value).Apply();
+        set => SetFloat("lfeVol", value);
     }
 
     // Rendering Settings
     public bool SpeakerVirtualizer {
         get => prefs.GetBoolean("speakerVirt", false);
-        set => Edit().PutBoolean("speakerVirt", value).Apply();
+        set => SetBool("speakerVirt", value);
     }
 
     public bool MuteBed {
         get => prefs.GetBoolean("muteBed", false);
-        set => Edit().PutBoolean("muteBed", value).Apply();
+        set => SetBool("muteBed", value);
     }
 
     public bool MuteGround {
         get => prefs.GetBoolean("muteGround", false);
-        set => Edit().PutBoolean("muteGround", value).Apply();
+        set => SetBool("muteGround", value);
     }
 
     public bool Force24Bit {
         get => prefs.GetBoolean("force24Bit", false);
-        set => Edit().PutBoolean("force24Bit", value).Apply();
+        set => SetBool("force24Bit", value);
     }
 
     public bool SurroundSwap {
         get => prefs.GetBoolean("surroundSwap", false);
-        set => Edit().PutBoolean("surroundSwap", value).Apply();
+        set => SetBool("surroundSwap", value);
     }
 
     public bool WavChannelSkip {
         get => prefs.GetBoolean("wavSkip", false);
-        set => Edit().PutBoolean("wavSkip", value).Apply();
+        set => SetBool("wavSkip", value);
     }
 
     public bool ReportOnlyMode {
         get => prefs.GetBoolean("reportOnly", false);
-        set => Edit().PutBoolean("reportOnly", value).Apply();
+        set => SetBool("reportOnly", value);
     }
 
     public bool QualityGrading {
         get => prefs.GetBoolean("qualityGrading", true);
-        set => Edit().PutBoolean("qualityGrading", value).Apply();
+        set => SetBool("qualityGrading", value);
     }
 
     // Advanced / CLI
     public float RenderGainDb {
         get => prefs.GetFloat("renderGainDb", 0f);
-        set => Edit().PutFloat("renderGainDb", value).Apply();
+        set => SetFloat("renderGainDb", value);
     }
 
     public float HeightSqueezePercent {
         get => prefs.GetFloat("heightSqueeze", 0f);
-        set => Edit().PutFloat("heightSqueeze", value).Apply();
+        set => SetFloat("heightSqueeze", value);
     }
 
     public int MlpPresentation {
         get => prefs.GetInt("mlpPresentation", -1);
-        set => Edit().PutInt("mlpPresentation", value).Apply();
+        set => SetInt("mlpPresentation", value);
     }
 
     public int EnvironmentTypeIndex {
         get => prefs.GetInt("envType", (int)Environments.Home);
-        set => Edit().PutInt("envType", value).Apply();
+        set => SetInt("envType", value);
     }
 
     public float RoomSizeX {
         get => prefs.GetFloat("roomX", 10f);
-        set => Edit().PutFloat("roomX", value).Apply();
+        set => SetFloat("roomX", value);
     }
 
     public float RoomSizeY {
         get => prefs.GetFloat("roomY", 7f);
-        set => Edit().PutFloat("roomY", value).Apply();
+        set => SetFloat("roomY", value);
     }
 
     public float RoomSizeZ {
         get => prefs.GetFloat("roomZ", 10f);
-        set => Edit().PutFloat("roomZ", value).Apply();
+        set => SetFloat("roomZ", value);
     }
 
     public int AudioQualityIndex {
         get => prefs.GetInt("audioQuality", (int)QualityModes.High);
-        set => Edit().PutInt("audioQuality", value).Apply();
+        set => SetInt("audioQuality", value);
     }
 
     public bool Pedantic {
         get => prefs.GetBoolean("pedantic", false);
-        set => Edit().PutBoolean("pedantic", value).Apply();
+        set => SetBool("pedantic", value);
     }
 
     public bool Unsafe {
         get => prefs.GetBoolean("unsafe", false);
-        set => Edit().PutBoolean("unsafe", value).Apply();
+        set => SetBool("unsafe", value);
     }
 
     public bool KeepTempFiles {
         get => prefs.GetBoolean("keepTemp", false);
-        set => Edit().PutBoolean("keepTemp", value).Apply();
+        set => SetBool("keepTemp", value);
     }
 
     public string BinauralProfileId {
         get => prefs.GetString("binauralProfileId", "");
-        set => Edit().PutString("binauralProfileId", value ?? "").Apply();
+        set => SetString("binauralProfileId", value ?? "");
     }
 
     public string HrirPath {
         get => prefs.GetString("hrirPath", "");
-        set => Edit().PutString("hrirPath", value ?? "").Apply();
+        set => SetString("hrirPath", value ?? "");
     }
 
     public string RoomCorrectionPath {
         get => prefs.GetString("roomCorrPath", "");
-        set => Edit().PutString("roomCorrPath", value ?? "").Apply();
+        set => SetString("roomCorrPath", value ?? "");
     }
 
     // Slot 6A: AutoEq Neutral Headphone Engine & Per-Device Auto-Profile
     public bool AutoEqEnabled {
         get => prefs.GetBoolean("autoEqEnabled", false);
-        set => Edit().PutBoolean("autoEqEnabled", value).Apply();
+        set => SetBool("autoEqEnabled", value);
     }
 
     public string AutoEqProfileId {
         get => prefs.GetString("autoEqProfileId", "");
-        set => Edit().PutString("autoEqProfileId", value ?? "").Apply();
+        set => SetString("autoEqProfileId", value ?? "");
     }
 
     public string AutoEqProfileName {
         get => prefs.GetString("autoEqProfileName", "");
-        set => Edit().PutString("autoEqProfileName", value ?? "").Apply();
+        set => SetString("autoEqProfileName", value ?? "");
     }
 
     public string AutoEqCustomPath {
         get => prefs.GetString("autoEqCustomPath", "");
-        set => Edit().PutString("autoEqCustomPath", value ?? "").Apply();
+        set => SetString("autoEqCustomPath", value ?? "");
     }
 
     public int AutoEqTargetIndex {
         get => prefs.GetInt("autoEqTargetIndex", (int)Cavern.Filters.AutoEqNeutralTarget.NativeAutoEqProfile);
-        set => Edit().PutInt("autoEqTargetIndex", value).Apply();
-    }
-
-    void MigrateLegacyAutoEqTargetDefault() {
-        if (prefs.GetBoolean("autoEqTargetDefaultMigratedW51", false)) {
-            return;
-        }
-        ISharedPreferencesEditor ed = Edit();
-        int nativeIdx = (int)Cavern.Filters.AutoEqNeutralTarget.NativeAutoEqProfile;
-        int legacyDfIdx = (int)Cavern.Filters.AutoEqNeutralTarget.DiffuseFieldNeutral;
-        if (prefs.Contains("autoEqTargetIndex") && prefs.GetInt("autoEqTargetIndex", nativeIdx) == legacyDfIdx) {
-            ed.PutInt("autoEqTargetIndex", nativeIdx);
-        }
-        List<Cavernize.Logic.Spatial.AudioDeviceProfileBinding> profiles = GetDeviceProfiles();
-        bool profilesChanged = false;
-        for (int i = 0; i < profiles.Count; i++) {
-            if (profiles[i].AutoEqTargetIndex == legacyDfIdx) {
-                profiles[i].AutoEqTargetIndex = nativeIdx;
-                profilesChanged = true;
-            }
-        }
-        if (profilesChanged) {
-            ed.PutString("deviceProfilesV1", System.Text.Json.JsonSerializer.Serialize(profiles));
-        }
-        ed.PutBoolean("autoEqTargetDefaultMigratedW51", true).Apply();
+        set => SetInt("autoEqTargetIndex", value);
     }
 
     public bool AutoEqDoubleEqGuard {
         get => prefs.GetBoolean("autoEqDoubleEqGuard", true);
-        set => Edit().PutBoolean("autoEqDoubleEqGuard", value).Apply();
+        set => SetBool("autoEqDoubleEqGuard", value);
     }
 
     public bool AutoEqAutoSwitchByDevice {
         get => prefs.GetBoolean("autoEqAutoSwitchByDevice", true);
-        set => Edit().PutBoolean("autoEqAutoSwitchByDevice", value).Apply();
+        set => SetBool("autoEqAutoSwitchByDevice", value);
     }
 
     // Slot 4: Low-Latency Audio, USB DAC & 3DoF/6DoF Head Tracking
     public bool LowLatencyAudio {
         get => prefs.GetBoolean("lowLatencyAudio", true);
-        set => Edit().PutBoolean("lowLatencyAudio", value).Apply();
+        set => SetBool("lowLatencyAudio", value);
     }
 
     public bool UsbDacNativeSampleRate {
         get => prefs.GetBoolean("usbDacNativeSampleRate", true);
-        set => Edit().PutBoolean("usbDacNativeSampleRate", value).Apply();
+        set => SetBool("usbDacNativeSampleRate", value);
     }
 
     public bool HeadTrackingEnabled {
         get => prefs.GetBoolean("headTrackingEnabled", false);
-        set => Edit().PutBoolean("headTrackingEnabled", value).Apply();
+        set => SetBool("headTrackingEnabled", value);
     }
 
     public int HeadTrackerSourceIndex {
         get => prefs.GetInt("headTrackerSourceIndex", (int)Cavernize.Logic.Spatial.HeadTrackerSourceKind.GalaxyBudsRfcomm);
-        set => Edit().PutInt("headTrackerSourceIndex", value).Apply();
+        set => SetInt("headTrackerSourceIndex", value);
     }
 
     public bool HeadTrackingAutoRecenter {
         get => prefs.GetBoolean("headTrackingAutoRecenter", true);
-        set => Edit().PutBoolean("headTrackingAutoRecenter", value).Apply();
+        set => SetBool("headTrackingAutoRecenter", value);
     }
 
     public bool HeadTrackingLockRoll {
         get => prefs.GetBoolean("headTrackingLockRoll", false);
-        set => Edit().PutBoolean("headTrackingLockRoll", value).Apply();
+        set => SetBool("headTrackingLockRoll", value);
     }
 
     public float HeadTrackingPredictionMs {
         get => prefs.GetFloat("headTrackingPredictionMs", 25f);
-        set => Edit().PutFloat("headTrackingPredictionMs", Math.Clamp(value, 0f, 120f)).Apply();
+        set => SetFloat("headTrackingPredictionMs", Math.Clamp(value, 0f, 120f));
     }
 
     public int HeadTrackingOscPort {
         get => prefs.GetInt("headTrackingOscPort", 9000);
-        set => Edit().PutInt("headTrackingOscPort", Math.Clamp(value, 1024, 65535)).Apply();
+        set => SetInt("headTrackingOscPort", Math.Clamp(value, 1024, 65535));
     }
 
     // Slot 5A: Physical Externalization (Allen & Berkley ISM Room, Duda & Martens Near-Field DVF, ISO 9613-1 Air Absorption)
     public bool IsmRoomEnabled {
         get => prefs.GetBoolean("ismRoomEnabled", false);
-        set => Edit().PutBoolean("ismRoomEnabled", value).Apply();
+        set => SetBool("ismRoomEnabled", value);
     }
 
     public int IsmRoomPresetIndex {
         get => prefs.GetInt("ismRoomPreset", (int)Cavern.Virtualizer.IsmRoomPreset.MasteringStudio);
-        set => Edit().PutInt("ismRoomPreset", Math.Clamp(value, 0, 4)).Apply();
+        set => SetInt("ismRoomPreset", Math.Clamp(value, 0, 4));
     }
 
     public int IsmWallMaterialIndex {
         get => prefs.GetInt("ismWallMaterial", (int)Cavern.Virtualizer.IsmWallMaterial.StudioBroadband);
-        set => Edit().PutInt("ismWallMaterial", Math.Clamp(value, 0, 4)).Apply();
+        set => SetInt("ismWallMaterial", Math.Clamp(value, 0, 4));
     }
 
     public int IsmReflectionOrder {
         get => prefs.GetInt("ismReflectionOrder", 2);
-        set => Edit().PutInt("ismReflectionOrder", value <= 1 ? 1 : 2).Apply();
+        set => SetInt("ismReflectionOrder", value <= 1 ? 1 : 2);
     }
 
     public float IsmReflectionLevel {
         get => prefs.GetFloat("ismReflectionLevel", 1.0f);
-        set => Edit().PutFloat("ismReflectionLevel", Math.Clamp(value, 0f, 1.5f)).Apply();
+        set => SetFloat("ismReflectionLevel", Math.Clamp(value, 0f, 1.5f));
     }
 
     public bool NearFieldCompensationEnabled {
         get => prefs.GetBoolean("nearFieldCompEnabled", true);
-        set => Edit().PutBoolean("nearFieldCompEnabled", value).Apply();
+        set => SetBool("nearFieldCompEnabled", value);
     }
 
     public bool AirAbsorptionEnabled {
         get => prefs.GetBoolean("airAbsorptionEnabled", true);
-        set => Edit().PutBoolean("airAbsorptionEnabled", value).Apply();
+        set => SetBool("airAbsorptionEnabled", value);
     }
 
     public float AirTemperatureCelsius {
         get => prefs.GetFloat("airTempC", Cavern.Virtualizer.AirAbsorptionFilter.DefaultTemperatureCelsius);
-        set => Edit().PutFloat("airTempC", Math.Clamp(value, 0f, 40f)).Apply();
+        set => SetFloat("airTempC", Math.Clamp(value, 0f, 40f));
     }
 
     public float AirRelativeHumidityPct {
         get => prefs.GetFloat("airRhPct", Cavern.Virtualizer.AirAbsorptionFilter.DefaultRelativeHumidityPct);
-        set => Edit().PutFloat("airRhPct", Math.Clamp(value, 15f, 90f)).Apply();
+        set => SetFloat("airRhPct", Math.Clamp(value, 15f, 90f));
     }
-
-    public Cavernize.Logic.Spatial.PhysicalExternalizationConfig BuildExternalizationConfig() => new() {
-        IsmRoomEnabled = IsmRoomEnabled,
-        RoomPreset = (Cavern.Virtualizer.IsmRoomPreset)Math.Clamp(IsmRoomPresetIndex, 0, 4),
-        WallMaterial = (Cavern.Virtualizer.IsmWallMaterial)Math.Clamp(IsmWallMaterialIndex, 0, 4),
-        ReflectionOrder = IsmReflectionOrder <= 1 ? 1 : 2,
-        ReflectionLevel = Math.Clamp(IsmReflectionLevel, 0f, 1.5f),
-        NearFieldEnabled = NearFieldCompensationEnabled,
-        AirAbsorptionEnabled = AirAbsorptionEnabled,
-        AirTemperatureCelsius = Math.Clamp(AirTemperatureCelsius, 0f, 40f),
-        AirRelativeHumidityPct = Math.Clamp(AirRelativeHumidityPct, 15f, 90f)
-    };
 
     // Slot 5B: MagLS Ambisonics, Woodworth-Schlosberg Biometric ITD, HpTF Ear-Canal Notch & SONICOM/HUTUBS Wizard
     public int MagLsModeIndex {
         get => prefs.GetInt("magLsModeIndex", (int)Cavernize.Logic.Spatial.MagLsDecodeMode.Off);
-        set => Edit().PutInt("magLsModeIndex", Math.Clamp(value, 0, 3)).Apply();
+        set => SetInt("magLsModeIndex", Math.Clamp(value, 0, 3));
     }
 
     public float MagLsCutoffHz {
         get => prefs.GetFloat("magLsCutoffHz", 0f);
-        set => Edit().PutFloat("magLsCutoffHz", value <= 0f ? 0f : Math.Clamp(value, 800f, 8000f)).Apply();
+        set => SetFloat("magLsCutoffHz", value <= 0f ? 0f : Math.Clamp(value, 800f, 8000f));
     }
 
     public bool BiometricItdEnabled {
         get => prefs.GetBoolean("biometricItdEnabled", false);
-        set => Edit().PutBoolean("biometricItdEnabled", value).Apply();
+        set => SetBool("biometricItdEnabled", value);
     }
 
     public float HeadWidthCm {
         get => prefs.GetFloat("headWidthCm", Cavern.Virtualizer.BiometricItdScaler.ReferenceHeadWidthCm);
-        set => Edit().PutFloat("headWidthCm", Math.Clamp(value,
+        set => SetFloat("headWidthCm", Math.Clamp(value,
             Cavern.Virtualizer.BiometricItdScaler.MinHeadWidthCm,
-            Cavern.Virtualizer.BiometricItdScaler.MaxHeadWidthCm)).Apply();
+            Cavern.Virtualizer.BiometricItdScaler.MaxHeadWidthCm));
     }
 
     public float ManualItdOffsetUs {
         get => prefs.GetFloat("manualItdOffsetUs", 0f);
-        set => Edit().PutFloat("manualItdOffsetUs", Math.Clamp(value,
+        set => SetFloat("manualItdOffsetUs", Math.Clamp(value,
             -Cavern.Virtualizer.BiometricItdScaler.MaxManualOffsetUs,
-            Cavern.Virtualizer.BiometricItdScaler.MaxManualOffsetUs)).Apply();
+            Cavern.Virtualizer.BiometricItdScaler.MaxManualOffsetUs));
     }
 
     public bool HptfNotchEnabled {
         get => prefs.GetBoolean("hptfNotchEnabled", false);
-        set => Edit().PutBoolean("hptfNotchEnabled", value).Apply();
+        set => SetBool("hptfNotchEnabled", value);
     }
 
     public float HptfNotchFreqHz {
         get => prefs.GetFloat("hptfNotchFreqHz", Cavern.Filters.HptfNotchFilter.DefaultFrequencyHz);
-        set => Edit().PutFloat("hptfNotchFreqHz", Math.Clamp(value,
+        set => SetFloat("hptfNotchFreqHz", Math.Clamp(value,
             Cavern.Filters.HptfNotchFilter.MinFrequencyHz,
-            Cavern.Filters.HptfNotchFilter.MaxFrequencyHz)).Apply();
+            Cavern.Filters.HptfNotchFilter.MaxFrequencyHz));
     }
 
     public float HptfNotchGainDb {
         get => prefs.GetFloat("hptfNotchGainDb", Cavern.Filters.HptfNotchFilter.DefaultGainDb);
-        set => Edit().PutFloat("hptfNotchGainDb", Math.Clamp(value,
+        set => SetFloat("hptfNotchGainDb", Math.Clamp(value,
             Cavern.Filters.HptfNotchFilter.MaxCutDb,
-            0f)).Apply();
+            0f));
     }
 
     public float HptfNotchQ {
         get => prefs.GetFloat("hptfNotchQ", Cavern.Filters.HptfNotchFilter.DefaultQ);
-        set => Edit().PutFloat("hptfNotchQ", Math.Clamp(value,
+        set => SetFloat("hptfNotchQ", Math.Clamp(value,
             Cavern.Filters.HptfNotchFilter.MinQ,
-            Cavern.Filters.HptfNotchFilter.MaxQ)).Apply();
+            Cavern.Filters.HptfNotchFilter.MaxQ));
     }
 
     public string PerceptualClusterId {
         get => prefs.GetString("perceptualClusterId", "");
-        set => Edit().PutString("perceptualClusterId", value ?? "").Apply();
+        set => SetString("perceptualClusterId", value ?? "");
     }
-
-    public Cavernize.Logic.Spatial.HrtfPersonalizationConfig BuildPersonalizationConfig() => new() {
-        MagLsMode = (Cavernize.Logic.Spatial.MagLsDecodeMode)Math.Clamp(MagLsModeIndex, 0, 3),
-        MagLsCutoffHz = MagLsCutoffHz,
-        BiometricItdEnabled = BiometricItdEnabled,
-        HeadWidthCm = Math.Clamp(HeadWidthCm,
-            Cavern.Virtualizer.BiometricItdScaler.MinHeadWidthCm,
-            Cavern.Virtualizer.BiometricItdScaler.MaxHeadWidthCm),
-        ManualItdOffsetUs = Math.Clamp(ManualItdOffsetUs,
-            -Cavern.Virtualizer.BiometricItdScaler.MaxManualOffsetUs,
-            Cavern.Virtualizer.BiometricItdScaler.MaxManualOffsetUs),
-        HptfNotchEnabled = HptfNotchEnabled,
-        HptfNotchFreqHz = Math.Clamp(HptfNotchFreqHz,
-            Cavern.Filters.HptfNotchFilter.MinFrequencyHz,
-            Cavern.Filters.HptfNotchFilter.MaxFrequencyHz),
-        HptfNotchGainDb = Math.Clamp(HptfNotchGainDb, Cavern.Filters.HptfNotchFilter.MaxCutDb, 0f),
-        HptfNotchQ = Math.Clamp(HptfNotchQ,
-            Cavern.Filters.HptfNotchFilter.MinQ,
-            Cavern.Filters.HptfNotchFilter.MaxQ),
-        PerceptualClusterId = PerceptualClusterId ?? ""
-    };
 
     // Slot 6B: Psychoacoustics & Studio Loudness Standards (ISO 226:2023, ITU-R BS.1770-5 / EBU R128, Spatial Dialog, 4x True-Peak Limiter)
     public bool Iso226Enabled {
         get => prefs.GetBoolean("iso226Enabled", false);
-        set => Edit().PutBoolean("iso226Enabled", value).Apply();
+        set => SetBool("iso226Enabled", value);
     }
 
     public float Iso226ReferenceSplPhon {
         get => prefs.GetFloat("iso226RefPhon", Cavern.Filters.Iso226LoudnessFilter.DefaultReferenceSplPhon);
-        set => Edit().PutFloat("iso226RefPhon", Math.Clamp(value,
+        set => SetFloat("iso226RefPhon", Math.Clamp(value,
             Cavern.Filters.Iso226LoudnessFilter.MinReferenceSplPhon,
-            Cavern.Filters.Iso226LoudnessFilter.MaxReferenceSplPhon)).Apply();
+            Cavern.Filters.Iso226LoudnessFilter.MaxReferenceSplPhon));
     }
 
     public float Iso226ListeningSplPhon {
         get => prefs.GetFloat("iso226ListenPhon", Cavern.Filters.Iso226LoudnessFilter.DefaultListeningSplPhon);
-        set => Edit().PutFloat("iso226ListenPhon", Math.Clamp(value,
+        set => SetFloat("iso226ListenPhon", Math.Clamp(value,
             Cavern.Filters.Iso226LoudnessFilter.MinListeningSplPhon,
-            Cavern.Filters.Iso226LoudnessFilter.MaxListeningSplPhon)).Apply();
+            Cavern.Filters.Iso226LoudnessFilter.MaxListeningSplPhon));
     }
 
     public bool Iso226TrackVolume {
         get => prefs.GetBoolean("iso226TrackVol", true);
-        set => Edit().PutBoolean("iso226TrackVol", value).Apply();
+        set => SetBool("iso226TrackVol", value);
     }
 
     public int LoudnessNormModeIndex {
         get => prefs.GetInt("loudnessNormMode", (int)Cavernize.Logic.Spatial.LoudnessNormalizationMode.Off);
-        set => Edit().PutInt("loudnessNormMode", Math.Clamp(value, 0, 4)).Apply();
+        set => SetInt("loudnessNormMode", Math.Clamp(value, 0, 4));
     }
 
     public bool RespectDolbyDialnorm {
         get => prefs.GetBoolean("respectDialnorm", true);
-        set => Edit().PutBoolean("respectDialnorm", value).Apply();
+        set => SetBool("respectDialnorm", value);
     }
 
     public bool DialogEnhancementEnabled {
         get => prefs.GetBoolean("dialogEnhanceEnabled", false);
-        set => Edit().PutBoolean("dialogEnhanceEnabled", value).Apply();
+        set => SetBool("dialogEnhanceEnabled", value);
     }
 
     public float DialogEnhancementDb {
         get => prefs.GetFloat("dialogEnhanceDb", Cavern.Filters.SpatialDialogEnhancer.DefaultBoostDb);
-        set => Edit().PutFloat("dialogEnhanceDb", Math.Clamp(value,
+        set => SetFloat("dialogEnhanceDb", Math.Clamp(value,
             Cavern.Filters.SpatialDialogEnhancer.MinBoostDb,
-            Cavern.Filters.SpatialDialogEnhancer.MaxBoostDb)).Apply();
+            Cavern.Filters.SpatialDialogEnhancer.MaxBoostDb));
     }
 
     public int TruePeakCeilingIndex {
         get => prefs.GetInt("truePeakCeilingIdx", 0); // 0 = -0.1 dBTP, 1 = -1.0 dBTP, 2 = -2.0 dBTP
-        set => Edit().PutInt("truePeakCeilingIdx", Math.Clamp(value, 0, 2)).Apply();
+        set => SetInt("truePeakCeilingIdx", Math.Clamp(value, 0, 2));
     }
-
-    public float ResolveTruePeakCeilingDbtp() => TruePeakCeilingIndex switch {
-        1 => -1.0f,
-        2 => -2.0f,
-        _ => Cavern.Filters.TruePeakLimiter.DefaultCeilingDbtp
-    };
-
-    public Cavernize.Logic.Spatial.PsychoacousticLoudnessConfig BuildLoudnessConfig() => new() {
-        Iso226Enabled = Iso226Enabled,
-        Iso226ReferenceSplPhon = Iso226ReferenceSplPhon,
-        Iso226ListeningSplPhon = Iso226ListeningSplPhon,
-        Iso226TrackVolume = Iso226TrackVolume,
-        NormalizationMode = (Cavernize.Logic.Spatial.LoudnessNormalizationMode)Math.Clamp(LoudnessNormModeIndex, 0, 4),
-        RespectDolbyDialnorm = RespectDolbyDialnorm,
-        DialogEnhancementEnabled = DialogEnhancementEnabled,
-        DialogEnhancementDb = DialogEnhancementDb,
-        TruePeakLimiterEnabled = true,
-        TruePeakCeilingDbtp = ResolveTruePeakCeilingDbtp()
-    };
 
     // Slot 2B: On-Device Neural Audio Runtime (ONNX), MVSEP Anti-Artifact Pipeline & Spatial Karaoke
     public string InstalledOnnxRuntimeVersion {
         get => prefs.GetString("onnxRuntimeVer", "");
-        set => Edit().PutString("onnxRuntimeVer", value ?? "").Apply();
+        set => SetString("onnxRuntimeVer", value ?? "");
     }
 
     public bool OnnxRuntimeQnnInstalled {
         get => prefs.GetBoolean("onnxRuntimeQnn", false);
-        set => Edit().PutBoolean("onnxRuntimeQnn", value).Apply();
+        set => SetBool("onnxRuntimeQnn", value);
     }
 
     public int NeuralProviderIndex {
         get => prefs.GetInt("neuralProviderIdx", (int)Cavernize.Logic.Spatial.NeuralExecutionProvider.Auto);
-        set => Edit().PutInt("neuralProviderIdx", Math.Clamp(value, 0, 4)).Apply();
+        set => SetInt("neuralProviderIdx", Math.Clamp(value, 0, 4));
     }
 
     public int NeuralOverlapFactor {
         get => prefs.GetInt("neuralOverlapFactor", 2);
-        set => Edit().PutInt("neuralOverlapFactor", Math.Clamp(value, 2, 8)).Apply();
+        set => SetInt("neuralOverlapFactor", Math.Clamp(value, 2, 8));
     }
 
     public bool NeuralTtaEnabled {
         get => prefs.GetBoolean("neuralTtaEnabled", false);
-        set => Edit().PutBoolean("neuralTtaEnabled", value).Apply();
+        set => SetBool("neuralTtaEnabled", value);
     }
 
     public int NeuralEnsembleModeIndex {
         get => prefs.GetInt("neuralEnsembleMode", (int)Cavern.Neural.MvsepEnsembleMethod.MinFft);
-        set => Edit().PutInt("neuralEnsembleMode", Math.Clamp(value, 0, 2)).Apply();
+        set => SetInt("neuralEnsembleMode", Math.Clamp(value, 0, 2));
     }
 
     public bool NeuralPhaseFixEnabled {
         get => prefs.GetBoolean("neuralPhaseFix", true);
-        set => Edit().PutBoolean("neuralPhaseFix", value).Apply();
+        set => SetBool("neuralPhaseFix", value);
     }
 
     public bool NeuralEnergyConservation {
         get => prefs.GetBoolean("neuralEnergyCons", true);
-        set => Edit().PutBoolean("neuralEnergyCons", value).Apply();
+        set => SetBool("neuralEnergyCons", value);
     }
 
     public bool SpatialKaraokeEnabled {
         get => prefs.GetBoolean("spatialKaraokeEnabled", false);
-        set => Edit().PutBoolean("spatialKaraokeEnabled", value).Apply();
+        set => SetBool("spatialKaraokeEnabled", value);
     }
 
     public float KaraokeVocalLevel {
         get => prefs.GetFloat("karaokeVocalLevel", 1.0f);
-        set => Edit().PutFloat("karaokeVocalLevel", Math.Clamp(value, 0f, 1f)).Apply();
+        set => SetFloat("karaokeVocalLevel", Math.Clamp(value, 0f, 1f));
     }
 
     public bool KaraokePreserveBackingVocals {
         get => prefs.GetBoolean("karaokePreserveBacking", true);
-        set => Edit().PutBoolean("karaokePreserveBacking", value).Apply();
+        set => SetBool("karaokePreserveBacking", value);
     }
 
     public bool UseLosslessTwinForKaraoke {
         get => prefs.GetBoolean("useLosslessTwinKaraoke", true);
-        set => Edit().PutBoolean("useLosslessTwinKaraoke", value).Apply();
+        set => SetBool("useLosslessTwinKaraoke", value);
     }
 
     public int NeuralSpatialUpmixModeIndex {
         get => prefs.GetInt("neuralSpatialUpmixMode", (int)Cavernize.Logic.Spatial.NeuralSpatialUpmixMode.Off);
         set {
             int clamped = Math.Clamp(value, 0, 2);
-            ISharedPreferencesEditor ed = Edit().PutInt("neuralSpatialUpmixMode", clamped);
-            if (clamped != 0) {
-                ed.PutInt("lastActiveNeuralSpatialUpmixMode", clamped);
+            using (BeginBatch()) {
+                SetInt("neuralSpatialUpmixMode", clamped);
+                if (clamped != 0) {
+                    SetInt("lastActiveNeuralSpatialUpmixMode", clamped);
+                }
             }
-            ed.Apply();
         }
     }
 
@@ -617,87 +540,87 @@ public sealed partial class AppSettingsStore {
                 ? (int)Cavernize.Logic.Spatial.NeuralSpatialUpmixMode.Stems3DObjects
                 : (int)Cavernize.Logic.Spatial.NeuralSpatialUpmixMode.HybridNeuralDirAc;
         }
-        set => Edit().PutInt("lastActiveNeuralSpatialUpmixMode", value == 1 ? 1 : 2).Apply();
+        set => SetInt("lastActiveNeuralSpatialUpmixMode", value == 1 ? 1 : 2);
     }
 
     public bool PlayTabAtmosAiEnhancementEnabled {
         get => prefs.GetBoolean("playTabAtmosAiEnhance", false);
-        set => Edit().PutBoolean("playTabAtmosAiEnhance", value).Apply();
+        set => SetBool("playTabAtmosAiEnhance", value);
     }
 
     public int StudioBaseFormatIndex {
         get => Math.Clamp(prefs.GetInt("studioBaseFormatIndex", 0), 0, 4);
-        set => Edit().PutInt("studioBaseFormatIndex", Math.Clamp(value, 0, 4)).Apply();
+        set => SetInt("studioBaseFormatIndex", Math.Clamp(value, 0, 4));
     }
 
     public int StudioCompressionTierIndex {
         get => Math.Clamp(prefs.GetInt("studioCompressionTierIndex", (int)Cavernize.Logic.Rendering.StudioCompressionTier.MasterPcm), 0, 2);
-        set => Edit().PutInt("studioCompressionTierIndex", Math.Clamp(value, 0, 2)).Apply();
+        set => SetInt("studioCompressionTierIndex", Math.Clamp(value, 0, 2));
     }
 
     public int SpatialChoreoModeIndex {
         get => Math.Clamp(prefs.GetInt("spatialChoreoModeIndex", (int)Cavern.Spatial.SpatialChoreoMode.Off), 0, 4);
-        set => Edit().PutInt("spatialChoreoModeIndex", Math.Clamp(value, 0, 4)).Apply();
+        set => SetInt("spatialChoreoModeIndex", Math.Clamp(value, 0, 4));
     }
 
     public bool RoomInvertOrbitDrag {
         get => prefs.GetBoolean("roomInvertOrbitDrag", false);
-        set => Edit().PutBoolean("roomInvertOrbitDrag", value).Apply();
+        set => SetBool("roomInvertOrbitDrag", value);
     }
 
     public int LyricsHighlightStyleIndex {
         get => Math.Clamp(prefs.GetInt("lyricsHighlightStyleIndex", 0), 0, 2);
-        set => Edit().PutInt("lyricsHighlightStyleIndex", Math.Clamp(value, 0, 2)).Apply();
+        set => SetInt("lyricsHighlightStyleIndex", Math.Clamp(value, 0, 2));
     }
 
     public bool StudioOptAiUpmix {
         get => prefs.GetBoolean("studioOptAiUpmix", false);
-        set => Edit().PutBoolean("studioOptAiUpmix", value).Apply();
+        set => SetBool("studioOptAiUpmix", value);
     }
 
     public bool StudioOptKaraoke {
         get => prefs.GetBoolean("studioOptKaraoke", false);
-        set => Edit().PutBoolean("studioOptKaraoke", value).Apply();
+        set => SetBool("studioOptKaraoke", value);
     }
 
     public bool StudioOptPerformance {
         get => prefs.GetBoolean("studioOptPerformance", false);
-        set => Edit().PutBoolean("studioOptPerformance", value).Apply();
+        set => SetBool("studioOptPerformance", value);
     }
 
     public bool StudioOptLosslessTwin {
         get => prefs.GetBoolean("studioOptLosslessTwin", false);
-        set => Edit().PutBoolean("studioOptLosslessTwin", value).Apply();
+        set => SetBool("studioOptLosslessTwin", value);
     }
 
     public bool StudioOptPersonalizedHeadphone {
         get => prefs.GetBoolean("studioOptPersonalizedHeadphone", true);
-        set => Edit().PutBoolean("studioOptPersonalizedHeadphone", value).Apply();
+        set => SetBool("studioOptPersonalizedHeadphone", value);
     }
 
     public int StudioDynamicChoreoModeIndex {
         get => Math.Clamp(prefs.GetInt("studioDynamicChoreoModeIndex", (int)Cavern.Spatial.SpatialChoreoMode.Off), 0, 4);
-        set => Edit().PutInt("studioDynamicChoreoModeIndex", Math.Clamp(value, 0, 4)).Apply();
+        set => SetInt("studioDynamicChoreoModeIndex", Math.Clamp(value, 0, 4));
     }
 
     public bool StudioExportEmbedCoverArt {
         get => prefs.GetBoolean("studioExportEmbedCoverArt", true);
-        set => Edit().PutBoolean("studioExportEmbedCoverArt", value).Apply();
+        set => SetBool("studioExportEmbedCoverArt", value);
     }
 
     public bool StudioExportEmbedLyrics {
         get => prefs.GetBoolean("studioExportEmbedLyrics", true);
-        set => Edit().PutBoolean("studioExportEmbedLyrics", value).Apply();
+        set => SetBool("studioExportEmbedLyrics", value);
     }
 
     public int StudioExportFolderIndex {
         get => Math.Clamp(prefs.GetInt("studioExportFolderIndex", (int)ExportStorageDestination.MusicCavernize), 0, 1);
-        set => Edit().PutInt("studioExportFolderIndex", Math.Clamp(value, 0, 1)).Apply();
+        set => SetInt("studioExportFolderIndex", Math.Clamp(value, 0, 1));
     }
 
     public int NeuralOrchestrationModeIndex {
         get => prefs.GetInt("neuralOrchestrationMode", (int)Cavernize.Logic.Spatial.NeuralOrchestrationMode.Auto);
-        set => Edit().PutInt("neuralOrchestrationMode", Math.Clamp(value, 0, 1)).Apply();
+        set => SetInt("neuralOrchestrationMode", Math.Clamp(value, 0, 1));
     }
 
     /// <summary>
@@ -707,29 +630,29 @@ public sealed partial class AppSettingsStore {
         get => Math.Clamp(prefs.GetInt("aiComputeBudgetTier", 1), 0, 2);
         set {
             int clamped = Math.Clamp(value, 0, 2);
-            Edit().PutInt("aiComputeBudgetTier", clamped).Apply();
+            SetInt("aiComputeBudgetTier", clamped);
             AndroidRuntimeTelemetry.SetComputeBudgetTier(clamped);
         }
     }
 
     public int NeuralTrackCacheMaxMb {
         get => prefs.GetInt("neuralTrackCacheMaxMb", 512);
-        set => Edit().PutInt("neuralTrackCacheMaxMb", Math.Clamp(value, 128, 4096)).Apply();
+        set => SetInt("neuralTrackCacheMaxMb", Math.Clamp(value, 128, 4096));
     }
 
     public bool NeuralTrackCacheEnabled {
         get => prefs.GetBoolean("neuralTrackCacheEnabled", true);
-        set => Edit().PutBoolean("neuralTrackCacheEnabled", value).Apply();
+        set => SetBool("neuralTrackCacheEnabled", value);
     }
 
     public int NeuralTrackCacheCompressionIndex {
         get => Math.Clamp(prefs.GetInt("neuralTrackCacheCompIdx", (int)Cavernize.Logic.Spatial.NeuralTrackCacheCompressionMode.Compact16Bit), 0, 2);
-        set => Edit().PutInt("neuralTrackCacheCompIdx", Math.Clamp(value, 0, 2)).Apply();
+        set => SetInt("neuralTrackCacheCompIdx", Math.Clamp(value, 0, 2));
     }
 
     public int NeuralStudioBundleIndex {
         get => Math.Clamp(prefs.GetInt("neuralStudioBundleIdx", (int)Cavernize.Logic.Spatial.NeuralEnsembleBundlePreset.FastSingle), 0, 4);
-        set => Edit().PutInt("neuralStudioBundleIdx", Math.Clamp(value, 0, 4)).Apply();
+        set => SetInt("neuralStudioBundleIdx", Math.Clamp(value, 0, 4));
     }
 
     public int NeuralExecutionBackendIndex {
@@ -737,9 +660,12 @@ public sealed partial class AppSettingsStore {
         set {
             int clamped = Math.Clamp(value, 0, 2);
             if (clamped == (int)Cavernize.Logic.Spatial.NeuralExecutionBackend.MvsepCloud && IsQaMvsepBlockActive) {
-                Edit().PutInt("neuralExecBackendIdx", clamped).PutBoolean("qaMvsepDirtyGuard", true).Commit();
+                using ISharedPreferencesEditor ed = Edit();
+                ed.PutInt("neuralExecBackendIdx", clamped).PutBoolean("qaMvsepDirtyGuard", true).Commit();
+                RecordDirectCommit("neuralExecBackendIdx", clamped);
+                RecordDirectCommit("qaMvsepDirtyGuard", true);
             } else {
-                Edit().PutInt("neuralExecBackendIdx", clamped).Apply();
+                SetInt("neuralExecBackendIdx", clamped);
             }
         }
     }
@@ -750,20 +676,32 @@ public sealed partial class AppSettingsStore {
             long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             if (value > nowMs) {
                 Cavernize.Logic.Spatial.MvsepCloudClient.ArmQaCloudBlockUntil(value);
-                Edit().PutLong("qaMvsepBlockUntilUtcMs", value).PutBoolean("qaMvsepDirtyGuard", true).Commit();
+                using ISharedPreferencesEditor ed = Edit();
+                ed.PutLong("qaMvsepBlockUntilUtcMs", value).PutBoolean("qaMvsepDirtyGuard", true).Commit();
+                RecordDirectCommit("qaMvsepBlockUntilUtcMs", value);
+                RecordDirectCommit("qaMvsepDirtyGuard", true);
             } else {
                 if (NeuralExecutionBackendIndex == (int)Cavernize.Logic.Spatial.NeuralExecutionBackend.MvsepCloud) {
-                    Edit().PutInt("neuralExecBackendIdx", (int)Cavernize.Logic.Spatial.NeuralExecutionBackend.OnDevice).Commit();
+                    using ISharedPreferencesEditor edBackend = Edit();
+                    edBackend.PutInt("neuralExecBackendIdx", (int)Cavernize.Logic.Spatial.NeuralExecutionBackend.OnDevice).Commit();
+                    RecordDirectCommit("neuralExecBackendIdx", (int)Cavernize.Logic.Spatial.NeuralExecutionBackend.OnDevice);
                 }
                 Cavernize.Logic.Spatial.MvsepCloudClient.ArmQaCloudBlockUntil(0L);
-                Edit().PutLong("qaMvsepBlockUntilUtcMs", 0L).PutBoolean("qaMvsepDirtyGuard", false).Commit();
+                using ISharedPreferencesEditor edClear = Edit();
+                edClear.PutLong("qaMvsepBlockUntilUtcMs", 0L).PutBoolean("qaMvsepDirtyGuard", false).Commit();
+                RecordDirectCommit("qaMvsepBlockUntilUtcMs", 0L);
+                RecordDirectCommit("qaMvsepDirtyGuard", false);
             }
         }
     }
 
     public bool QaMvsepDirtyGuard {
         get => prefs.GetBoolean("qaMvsepDirtyGuard", false);
-        set => Edit().PutBoolean("qaMvsepDirtyGuard", value).Commit();
+        set {
+            using ISharedPreferencesEditor ed = Edit();
+            ed.PutBoolean("qaMvsepDirtyGuard", value).Commit();
+            RecordDirectCommit("qaMvsepDirtyGuard", value);
+        }
     }
 
     public bool IsQaMvsepBlockActive =>
@@ -781,41 +719,40 @@ public sealed partial class AppSettingsStore {
             Cavernize.Logic.Spatial.MvsepCloudClient.ArmQaCloudBlockUntil(leaseUtcMs);
         }
         if (res.BackendRevertedToOffline) {
-            Edit().PutInt("neuralExecBackendIdx", res.SafeBackendIndex).Commit();
+            using ISharedPreferencesEditor ed = Edit();
+            ed.PutInt("neuralExecBackendIdx", res.SafeBackendIndex).Commit();
+            RecordDirectCommit("neuralExecBackendIdx", res.SafeBackendIndex);
         }
         if (res.ShouldClearDirtyGuard) {
-            Edit().PutLong("qaMvsepBlockUntilUtcMs", 0L).PutBoolean("qaMvsepDirtyGuard", false).Commit();
+            using ISharedPreferencesEditor ed = Edit();
+            ed.PutLong("qaMvsepBlockUntilUtcMs", 0L).PutBoolean("qaMvsepDirtyGuard", false).Commit();
+            RecordDirectCommit("qaMvsepBlockUntilUtcMs", 0L);
+            RecordDirectCommit("qaMvsepDirtyGuard", false);
         }
     }
 
     public string MvsepApiToken {
         get => prefs.GetString("mvsepApiToken", "") ?? "";
-        set => Edit().PutString("mvsepApiToken", (value ?? "").Trim()).Apply();
+        set => SetString("mvsepApiToken", (value ?? "").Trim());
     }
 
     public string MvsepServerBaseUrl {
         get => prefs.GetString("mvsepServerBaseUrl", Cavernize.Logic.Spatial.MvsepCloudOptions.DefaultBaseUrl)
             ?? Cavernize.Logic.Spatial.MvsepCloudOptions.DefaultBaseUrl;
-        set => Edit().PutString("mvsepServerBaseUrl",
-            string.IsNullOrWhiteSpace(value) ? Cavernize.Logic.Spatial.MvsepCloudOptions.DefaultBaseUrl : value.Trim()).Apply();
+        set => SetString("mvsepServerBaseUrl",
+            string.IsNullOrWhiteSpace(value) ? Cavernize.Logic.Spatial.MvsepCloudOptions.DefaultBaseUrl : value.Trim());
     }
 
     public string MvsepPresetId {
         get => prefs.GetString("mvsepPresetId", "mvsep_bs_roformer_vocals") ?? "mvsep_bs_roformer_vocals";
-        set => Edit().PutString("mvsepPresetId",
-            string.IsNullOrWhiteSpace(value) ? "mvsep_bs_roformer_vocals" : value.Trim()).Apply();
+        set => SetString("mvsepPresetId",
+            string.IsNullOrWhiteSpace(value) ? "mvsep_bs_roformer_vocals" : value.Trim());
     }
 
     public int MvsepOutputFormatIndex {
         get => Math.Clamp(prefs.GetInt("mvsepOutputFormatIdx", (int)Cavernize.Logic.Spatial.MvsepOutputFormat.Wav16Bit), 0, 2);
-        set => Edit().PutInt("mvsepOutputFormatIdx", Math.Clamp(value, 0, 2)).Apply();
+        set => SetInt("mvsepOutputFormatIdx", Math.Clamp(value, 0, 2));
     }
-
-    public Cavernize.Logic.Spatial.MvsepCloudOptions BuildMvsepCloudOptions() => new() {
-        ApiToken = MvsepApiToken,
-        BaseUrl = MvsepServerBaseUrl,
-        OutputFormat = (Cavernize.Logic.Spatial.MvsepOutputFormat)Math.Clamp(MvsepOutputFormatIndex, 0, 2)
-    };
 
     sealed class PendingMvsepJobEntry {
         public string Hash { get; set; } = string.Empty;
@@ -834,6 +771,8 @@ public sealed partial class AppSettingsStore {
         if (string.IsNullOrWhiteSpace(trackKey) || string.IsNullOrWhiteSpace(presetId)) {
             return false;
         }
+        bool savedExpiredRemoval = false;
+        bool found = false;
         lock (mvsepPendingJobsLock) {
             Dictionary<string, PendingMvsepJobEntry> map = LoadPendingMvsepJobsUnlocked();
             string key = BuildMvsepPendingJobKey(trackKey, presetId);
@@ -842,18 +781,23 @@ public sealed partial class AppSettingsStore {
             }
             if (DateTime.UtcNow.Ticks - entry.CreatedUtcTicks > MvsepPendingJobTtl.Ticks) {
                 map.Remove(key);
-                SavePendingMvsepJobsUnlocked(map);
-                return false;
+                savedExpiredRemoval = SavePendingMvsepJobsUnlocked(map);
+            } else {
+                hash = entry.Hash.Trim();
+                found = true;
             }
-            hash = entry.Hash.Trim();
-            return true;
         }
+        if (savedExpiredRemoval) {
+            PublishChangedKey(MvsepPendingJobsPrefKey);
+        }
+        return found;
     }
 
     public void SavePendingMvsepJobHash(string trackKey, string presetId, string hash) {
         if (string.IsNullOrWhiteSpace(trackKey) || string.IsNullOrWhiteSpace(presetId) || string.IsNullOrWhiteSpace(hash)) {
             return;
         }
+        bool saved;
         lock (mvsepPendingJobsLock) {
             Dictionary<string, PendingMvsepJobEntry> map = LoadPendingMvsepJobsUnlocked();
             long nowTicks = DateTime.UtcNow.Ticks;
@@ -868,7 +812,10 @@ public sealed partial class AppSettingsStore {
                 string oldestKey = map.OrderBy(kv => kv.Value?.CreatedUtcTicks ?? 0L).First().Key;
                 map.Remove(oldestKey);
             }
-            SavePendingMvsepJobsUnlocked(map);
+            saved = SavePendingMvsepJobsUnlocked(map);
+        }
+        if (saved) {
+            PublishChangedKey(MvsepPendingJobsPrefKey);
         }
     }
 
@@ -876,11 +823,15 @@ public sealed partial class AppSettingsStore {
         if (string.IsNullOrWhiteSpace(trackKey) || string.IsNullOrWhiteSpace(presetId)) {
             return;
         }
+        bool saved = false;
         lock (mvsepPendingJobsLock) {
             Dictionary<string, PendingMvsepJobEntry> map = LoadPendingMvsepJobsUnlocked();
             if (map.Remove(BuildMvsepPendingJobKey(trackKey, presetId))) {
-                SavePendingMvsepJobsUnlocked(map);
+                saved = SavePendingMvsepJobsUnlocked(map);
             }
+        }
+        if (saved) {
+            PublishChangedKey(MvsepPendingJobsPrefKey);
         }
     }
 
@@ -897,621 +848,323 @@ public sealed partial class AppSettingsStore {
         }
     }
 
-    void SavePendingMvsepJobsUnlocked(Dictionary<string, PendingMvsepJobEntry> map) {
+    bool SavePendingMvsepJobsUnlocked(Dictionary<string, PendingMvsepJobEntry> map) {
         try {
-            Edit().PutString(MvsepPendingJobsPrefKey, System.Text.Json.JsonSerializer.Serialize(map)).Apply();
+            string json = System.Text.Json.JsonSerializer.Serialize(map);
+            using ISharedPreferencesEditor ed = Edit();
+            ed.PutString(MvsepPendingJobsPrefKey, json).Apply();
+            RecordDirectCommit(MvsepPendingJobsPrefKey, json, publish: false);
+            return true;
         } catch {
             // Best-effort persistence
+            return false;
         }
     }
 
     public string ActiveStemModelId {
         get => prefs.GetString("activeStemModelId", Cavernize.Logic.Spatial.NeuralModelCatalog.DefaultStemModelId);
-        set => Edit().PutString("activeStemModelId", value ?? Cavernize.Logic.Spatial.NeuralModelCatalog.DefaultStemModelId).Apply();
+        set => SetString("activeStemModelId", value ?? Cavernize.Logic.Spatial.NeuralModelCatalog.DefaultStemModelId);
     }
 
     public string ActiveKaraokeModelId {
         get => prefs.GetString("activeKaraokeModelId", Cavernize.Logic.Spatial.NeuralModelCatalog.DefaultKaraokeModelId);
-        set => Edit().PutString("activeKaraokeModelId", value ?? Cavernize.Logic.Spatial.NeuralModelCatalog.DefaultKaraokeModelId).Apply();
+        set => SetString("activeKaraokeModelId", value ?? Cavernize.Logic.Spatial.NeuralModelCatalog.DefaultKaraokeModelId);
     }
 
     public string ActiveDereverbModelId {
         get => prefs.GetString("activeDereverbModelId", Cavernize.Logic.Spatial.NeuralModelCatalog.DefaultDereverbModelId);
-        set => Edit().PutString("activeDereverbModelId", value ?? Cavernize.Logic.Spatial.NeuralModelCatalog.DefaultDereverbModelId).Apply();
+        set => SetString("activeDereverbModelId", value ?? Cavernize.Logic.Spatial.NeuralModelCatalog.DefaultDereverbModelId);
     }
 
     public string ActiveDebleedModelId {
         get => prefs.GetString("activeDebleedModelId", Cavernize.Logic.Spatial.NeuralModelCatalog.DefaultDebleedModelId);
-        set => Edit().PutString("activeDebleedModelId", value ?? Cavernize.Logic.Spatial.NeuralModelCatalog.DefaultDebleedModelId).Apply();
+        set => SetString("activeDebleedModelId", value ?? Cavernize.Logic.Spatial.NeuralModelCatalog.DefaultDebleedModelId);
     }
 
     public string ActiveRestorerModelId {
         get => prefs.GetString("activeRestorerModelId", Cavernize.Logic.Spatial.NeuralModelCatalog.DefaultRestorerModelId);
-        set => Edit().PutString("activeRestorerModelId", value ?? Cavernize.Logic.Spatial.NeuralModelCatalog.DefaultRestorerModelId).Apply();
+        set => SetString("activeRestorerModelId", value ?? Cavernize.Logic.Spatial.NeuralModelCatalog.DefaultRestorerModelId);
     }
 
     public string NeuralTaskSlotsJson {
         get => prefs.GetString("neuralTaskSlotsV1", "{}");
-        set => Edit().PutString("neuralTaskSlotsV1", string.IsNullOrWhiteSpace(value) ? "{}" : value).Apply();
+        set => SetString("neuralTaskSlotsV1", string.IsNullOrWhiteSpace(value) ? "{}" : value);
     }
-
-    public Dictionary<Cavernize.Logic.Spatial.NeuralModelTask, IReadOnlyList<string>> GetAllNeuralTaskModelSlots() {
-        Dictionary<Cavernize.Logic.Spatial.NeuralModelTask, IReadOnlyList<string>> result = [];
-        try {
-            Dictionary<string, List<string>> raw =
-                System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, List<string>>>(NeuralTaskSlotsJson);
-            if (raw != null) {
-                foreach (KeyValuePair<string, List<string>> kv in raw) {
-                    if (Enum.TryParse<Cavernize.Logic.Spatial.NeuralModelTask>(kv.Key, ignoreCase: true, out Cavernize.Logic.Spatial.NeuralModelTask task) &&
-                        kv.Value != null) {
-                        List<string> clean = kv.Value
-                            .Where(s => !string.IsNullOrWhiteSpace(s))
-                            .Select(s => s.Trim())
-                            .Distinct(StringComparer.OrdinalIgnoreCase)
-                            .ToList();
-                        if (clean.Count > 0) {
-                            result[task] = clean;
-                        }
-                    }
-                }
-            }
-        } catch {
-            // Fall back to canonical active slot properties
-        }
-        return result;
-    }
-
-    public List<string> GetNeuralTaskModelIds(Cavernize.Logic.Spatial.NeuralModelTask task) {
-        Dictionary<Cavernize.Logic.Spatial.NeuralModelTask, IReadOnlyList<string>> all = GetAllNeuralTaskModelSlots();
-        if (all.TryGetValue(task, out IReadOnlyList<string> list) && list.Count > 0) {
-            return list.ToList();
-        }
-        return [];
-    }
-
-    public void SetNeuralTaskModelIds(Cavernize.Logic.Spatial.NeuralModelTask task, IEnumerable<string> modelIds) {
-        Dictionary<string, List<string>> raw = LoadRawTaskSlots();
-        List<string> clean = modelIds?
-            .Where(s => !string.IsNullOrWhiteSpace(s))
-            .Select(s => s.Trim())
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToList() ?? [];
-        if (clean.Count > 0) {
-            raw[task.ToString()] = clean;
-        } else {
-            raw.Remove(task.ToString());
-        }
-        NeuralTaskSlotsJson = System.Text.Json.JsonSerializer.Serialize(raw);
-    }
-
-    public bool ToggleNeuralTaskModelId(Cavernize.Logic.Spatial.NeuralModelTask task, string modelId) {
-        if (string.IsNullOrWhiteSpace(modelId)) {
-            return false;
-        }
-        List<string> list = GetNeuralTaskModelIds(task);
-        int existing = list.FindIndex(id => string.Equals(id, modelId, StringComparison.OrdinalIgnoreCase));
-        bool added;
-        if (existing >= 0) {
-            list.RemoveAt(existing);
-            added = false;
-        } else {
-            list.Add(modelId.Trim());
-            added = true;
-        }
-        SetNeuralTaskModelIds(task, list);
-        SyncPrimarySlotFromTaskSlots(task);
-        return added;
-    }
-
-    /// <summary>
-    /// Keeps legacy single-slot primary IDs synchronized with <see cref="NeuralTaskSlotsJson"/> without
-    /// re-activating a model that was just toggled off in Custom Ensemble mode.
-    /// </summary>
-    public void SyncPrimarySlotFromTaskSlots(Cavernize.Logic.Spatial.NeuralModelTask task) {
-        switch (task) {
-            case Cavernize.Logic.Spatial.NeuralModelTask.StemSeparation6:
-            case Cavernize.Logic.Spatial.NeuralModelTask.StemSeparation4:
-            case Cavernize.Logic.Spatial.NeuralModelTask.VocalSeparation: {
-                string next = GetNeuralTaskModelIds(Cavernize.Logic.Spatial.NeuralModelTask.StemSeparation6).FirstOrDefault()
-                    ?? GetNeuralTaskModelIds(Cavernize.Logic.Spatial.NeuralModelTask.StemSeparation4).FirstOrDefault()
-                    ?? GetNeuralTaskModelIds(Cavernize.Logic.Spatial.NeuralModelTask.VocalSeparation).FirstOrDefault()
-                    ?? string.Empty;
-                ActiveStemModelId = next;
-                break;
-            }
-            case Cavernize.Logic.Spatial.NeuralModelTask.KaraokeLeadBacking:
-                ActiveKaraokeModelId = GetNeuralTaskModelIds(task).FirstOrDefault() ?? string.Empty;
-                break;
-            case Cavernize.Logic.Spatial.NeuralModelTask.Dereverb:
-                ActiveDereverbModelId = GetNeuralTaskModelIds(task).FirstOrDefault() ?? string.Empty;
-                break;
-            case Cavernize.Logic.Spatial.NeuralModelTask.DebleedDenoise:
-                ActiveDebleedModelId = GetNeuralTaskModelIds(task).FirstOrDefault() ?? string.Empty;
-                break;
-            case Cavernize.Logic.Spatial.NeuralModelTask.CodecRestoreApollo:
-            case Cavernize.Logic.Spatial.NeuralModelTask.BandwidthExtension:
-                ActiveRestorerModelId = GetNeuralTaskModelIds(Cavernize.Logic.Spatial.NeuralModelTask.CodecRestoreApollo).FirstOrDefault()
-                    ?? GetNeuralTaskModelIds(Cavernize.Logic.Spatial.NeuralModelTask.BandwidthExtension).FirstOrDefault()
-                    ?? string.Empty;
-                break;
-        }
-    }
-
-    Dictionary<string, List<string>> LoadRawTaskSlots() {
-        try {
-            return System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, List<string>>>(NeuralTaskSlotsJson)
-                ?? new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
-        } catch {
-            return new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
-        }
-    }
-
-    public Cavernize.Logic.Spatial.NeuralAudioConfig BuildNeuralAudioConfig() => new Cavernize.Logic.Spatial.NeuralAudioConfig {
-        PreferredProvider = (Cavernize.Logic.Spatial.NeuralExecutionProvider)Math.Clamp(NeuralProviderIndex, 0, 4),
-        OrchestrationMode = (Cavernize.Logic.Spatial.NeuralOrchestrationMode)Math.Clamp(NeuralOrchestrationModeIndex, 0, 1),
-        OverlapFactor = Math.Clamp(NeuralOverlapFactor, 2, 8),
-        EnableTta = NeuralTtaEnabled,
-        EnsembleMode = (Cavern.Neural.MvsepEnsembleMethod)Math.Clamp(NeuralEnsembleModeIndex, 0, 2),
-        EnablePhaseFix = NeuralPhaseFixEnabled,
-        EnforceEnergyConservation = NeuralEnergyConservation,
-        SpatialKaraokeEnabled = SpatialKaraokeEnabled,
-        KaraokeVocalLevel = Math.Clamp(KaraokeVocalLevel, 0f, 1f),
-        KaraokePreserveBackingVocals = KaraokePreserveBackingVocals,
-        UseLosslessTwinForKaraoke = UseLosslessTwinForKaraoke,
-        SpatialUpmixMode = (Cavernize.Logic.Spatial.NeuralSpatialUpmixMode)Math.Clamp(NeuralSpatialUpmixModeIndex, 0, 2),
-        TrackCacheEnabled = NeuralTrackCacheEnabled,
-        TrackCacheCompressionMode = (Cavernize.Logic.Spatial.NeuralTrackCacheCompressionMode)Math.Clamp(NeuralTrackCacheCompressionIndex, 0, 2),
-        TrackCacheMaxSizeMb = Math.Clamp(NeuralTrackCacheMaxMb, 128, 4096),
-        StudioBundlePreset = (Cavernize.Logic.Spatial.NeuralEnsembleBundlePreset)Math.Clamp(NeuralStudioBundleIndex, 0, 4),
-        ExecutionBackend = (Cavernize.Logic.Spatial.NeuralExecutionBackend)Math.Clamp(NeuralExecutionBackendIndex, 0, 2),
-        TaskModelSlots = GetAllNeuralTaskModelSlots(),
-        ActiveStemModelId = ActiveStemModelId,
-        ActiveKaraokeModelId = ActiveKaraokeModelId,
-        ActiveDereverbModelId = ActiveDereverbModelId,
-        ActiveDebleedModelId = ActiveDebleedModelId,
-        ActiveRestorerModelId = ActiveRestorerModelId
-    }.Sanitize();
 
     // Slot 2C: Universal Lossless Twin & Lossless-Guided Atmos Restoration (LGSR, W09)
     public bool LgsrEnabled {
         get => prefs.GetBoolean("lgsrEnabled", true);
-        set => Edit().PutBoolean("lgsrEnabled", value).Apply();
+        set => SetBool("lgsrEnabled", value);
     }
 
     public bool LgsrAutoDiscoverTwin {
         get => prefs.GetBoolean("lgsrAutoDiscoverTwin", true);
-        set => Edit().PutBoolean("lgsrAutoDiscoverTwin", value).Apply();
+        set => SetBool("lgsrAutoDiscoverTwin", value);
     }
 
     public float LgsrFusionStrength {
         get => prefs.GetFloat("lgsrFusionStrength", 0.85f);
-        set => Edit().PutFloat("lgsrFusionStrength", Math.Clamp(value, 0f, 1f)).Apply();
+        set => SetFloat("lgsrFusionStrength", Math.Clamp(value, 0f, 1f));
     }
 
     public bool LgsrDynamicEnvelopeLock {
         get => prefs.GetBoolean("lgsrEnvelopeLock", true);
-        set => Edit().PutBoolean("lgsrEnvelopeLock", value).Apply();
+        set => SetBool("lgsrEnvelopeLock", value);
     }
 
     public bool LgsrClippingGuard {
         get => prefs.GetBoolean("lgsrClippingGuard", true);
-        set => Edit().PutBoolean("lgsrClippingGuard", value).Apply();
+        set => SetBool("lgsrClippingGuard", value);
     }
 
     public bool LgsrBitstreamGuide {
         get => prefs.GetBoolean("lgsrBitstreamGuide", true);
-        set => Edit().PutBoolean("lgsrBitstreamGuide", value).Apply();
+        set => SetBool("lgsrBitstreamGuide", value);
     }
 
     public bool LgsrRejectFakeLossless {
         get => prefs.GetBoolean("lgsrRejectFakeLossless", true);
-        set => Edit().PutBoolean("lgsrRejectFakeLossless", value).Apply();
+        set => SetBool("lgsrRejectFakeLossless", value);
     }
 
     public bool LgsrTier3ResidualCleanup {
         get => prefs.GetBoolean("lgsrTier3Cleanup", false);
-        set => Edit().PutBoolean("lgsrTier3Cleanup", value).Apply();
+        set => SetBool("lgsrTier3Cleanup", value);
     }
-
-    public Cavernize.Logic.Spatial.LgsrConfig BuildLgsrConfig() => new() {
-        Enabled = LgsrEnabled,
-        AutoDiscoverTwin = LgsrAutoDiscoverTwin,
-        BypassOnAlreadyLossless = true,
-        RejectFakeLosslessTwins = LgsrRejectFakeLossless,
-        FusionStrength = Math.Clamp(LgsrFusionStrength, 0f, 1f),
-        DynamicEnvelopeLock = LgsrDynamicEnvelopeLock,
-        ClippingGuardEnabled = LgsrClippingGuard,
-        UseBitstreamCouplingSpxGuide = LgsrBitstreamGuide,
-        EnableTier3ResidualCleanup = LgsrTier3ResidualCleanup,
-        MinSyncConfidence = 0.35f
-    };
 
     // Slot 1 / Slot 4: Pro-Audio Full-Duplex USB Engine (Path B libusb UAC2 + Path A AAudio/Oboe Exclusive, W10)
     public bool ProAudioEnabled {
         get => prefs.GetBoolean("proAudioEnabled", false);
-        set => Edit().PutBoolean("proAudioEnabled", value).Apply();
+        set => SetBool("proAudioEnabled", value);
     }
 
     public int ProAudioPreferredPathIndex {
         get => prefs.GetInt("proAudioPathIdx", (int)Cavernize.Logic.Spatial.ProAudioEnginePath.Auto);
-        set => Edit().PutInt("proAudioPathIdx", Math.Clamp(value, 0, 3)).Apply();
+        set => SetInt("proAudioPathIdx", Math.Clamp(value, 0, 3));
     }
 
     public int ProAudioBufferFrames {
         get => prefs.GetInt("proAudioBufferFrames", (int)Cavernize.Logic.Spatial.ProAudioBufferPreset.Frames128);
         set {
             int safe = value <= 64 ? 64 : (value <= 128 ? 128 : 256);
-            Edit().PutInt("proAudioBufferFrames", safe).Apply();
+            SetInt("proAudioBufferFrames", safe);
         }
     }
 
     public int ProAudioLockedSampleRate {
         get => prefs.GetInt("proAudioLockedSr", 0);
-        set => Edit().PutInt("proAudioLockedSr", value).Apply();
+        set => SetInt("proAudioLockedSr", value);
     }
 
     public bool LiveMicEnabled {
         get => prefs.GetBoolean("liveMicEnabled", false);
-        set => Edit().PutBoolean("liveMicEnabled", value).Apply();
+        set => SetBool("liveMicEnabled", value);
     }
 
     public int LiveMicRoutingIndex {
         get => prefs.GetInt("liveMicRoutingIdx", (int)Cavernize.Logic.Spatial.LiveMicRoutingMode.MonoChannel1);
-        set => Edit().PutInt("liveMicRoutingIdx", Math.Clamp(value, 0, 3)).Apply();
+        set => SetInt("liveMicRoutingIdx", Math.Clamp(value, 0, 3));
     }
 
     public int ProAudioMicSource {
         get => Math.Clamp(prefs.GetInt("proAudioMicSource", (int)Cavernize.Logic.Spatial.ProAudioMicSource.PhoneMic), 0, 2);
-        set => Edit().PutInt("proAudioMicSource", Math.Clamp(value, 0, 2)).Apply();
+        set => SetInt("proAudioMicSource", Math.Clamp(value, 0, 2));
     }
 
     public float LiveMicInputGainDb {
         get => prefs.GetFloat("liveMicInputGainDb", 0f);
-        set => Edit().PutFloat("liveMicInputGainDb", Math.Clamp(value, -18f, 24f)).Apply();
+        set => SetFloat("liveMicInputGainDb", Math.Clamp(value, -18f, 24f));
     }
 
     public float LiveMicMonitorLevel {
         get => prefs.GetFloat("liveMicMonitorLevel", 0.85f);
-        set => Edit().PutFloat("liveMicMonitorLevel", Math.Clamp(value, 0f, 1.25f)).Apply();
+        set => SetFloat("liveMicMonitorLevel", Math.Clamp(value, 0f, 1.25f));
     }
 
     public float CalibratedRoundTripSamples {
         get => prefs.GetFloat("proAudioCalRttSamples", 0f);
-        set => Edit().PutFloat("proAudioCalRttSamples", Math.Clamp(value, 0f, 48000f)).Apply();
+        set => SetFloat("proAudioCalRttSamples", Math.Clamp(value, 0f, 48000f));
     }
 
     public float CalibratedRoundTripMs {
         get => prefs.GetFloat("proAudioCalRttMs", 0f);
-        set => Edit().PutFloat("proAudioCalRttMs", Math.Clamp(value, 0f, 500f)).Apply();
+        set => SetFloat("proAudioCalRttMs", Math.Clamp(value, 0f, 500f));
     }
-
-    public Cavernize.Logic.Spatial.ProAudioDuplexConfig BuildProAudioConfig() => new Cavernize.Logic.Spatial.ProAudioDuplexConfig {
-        Enabled = ProAudioEnabled,
-        PreferredPath = (Cavernize.Logic.Spatial.ProAudioEnginePath)Math.Clamp(ProAudioPreferredPathIndex, 0, 3),
-        BufferFrames = ProAudioBufferFrames <= 64
-            ? Cavernize.Logic.Spatial.ProAudioBufferPreset.Frames64
-            : (ProAudioBufferFrames <= 128
-                ? Cavernize.Logic.Spatial.ProAudioBufferPreset.Frames128
-                : Cavernize.Logic.Spatial.ProAudioBufferPreset.Frames256),
-        LockedSampleRateHz = ProAudioLockedSampleRate,
-        LiveMicEnabled = LiveMicEnabled,
-        MicRouting = (Cavernize.Logic.Spatial.LiveMicRoutingMode)Math.Clamp(LiveMicRoutingIndex, 0, 3),
-        MicSource = (Cavernize.Logic.Spatial.ProAudioMicSource)Math.Clamp(ProAudioMicSource, 0, 2),
-        MicInputGainDb = LiveMicInputGainDb,
-        MicMonitorLevel = LiveMicMonitorLevel,
-        CalibratedRoundTripSamples = CalibratedRoundTripSamples,
-        CalibratedRoundTripMs = CalibratedRoundTripMs
-    }.Sanitize();
 
     // Slot 2D: Auto-Vocal Mix-Match & Live Mastering Vocal Chain (W11 / W14)
     public bool VocalMixMatchEnabled {
         get => prefs.GetBoolean("vocalMixMatchEnabled", true);
-        set => Edit().PutBoolean("vocalMixMatchEnabled", value).Apply();
+        set => SetBool("vocalMixMatchEnabled", value);
     }
 
     public float VocalMixMatchPct {
         get => prefs.GetFloat("vocalMixMatchPct", 75f);
-        set => Edit().PutFloat("vocalMixMatchPct", Math.Clamp(value, 0f, 100f)).Apply();
+        set => SetFloat("vocalMixMatchPct", Math.Clamp(value, 0f, 100f));
     }
 
     public float VocalReverbPct {
         get => prefs.GetFloat("vocalReverbPct", 100f);
-        set => Edit().PutFloat("vocalReverbPct", Math.Clamp(value, 0f, 150f)).Apply();
+        set => SetFloat("vocalReverbPct", Math.Clamp(value, 0f, 150f));
     }
 
     public float VocalDynamicsPct {
         get => prefs.GetFloat("vocalDynamicsPct", 100f);
-        set => Edit().PutFloat("vocalDynamicsPct", Math.Clamp(value, 0f, 150f)).Apply();
+        set => SetFloat("vocalDynamicsPct", Math.Clamp(value, 0f, 150f));
     }
 
     public float VocalWarmthPct {
         get => prefs.GetFloat("vocalWarmthPct", 35f);
-        set => Edit().PutFloat("vocalWarmthPct", Math.Clamp(value, 0f, 100f)).Apply();
+        set => SetFloat("vocalWarmthPct", Math.Clamp(value, 0f, 100f));
     }
 
     public float VocalLevelDb {
         get => prefs.GetFloat("vocalLevelDb", 0f);
-        set => Edit().PutFloat("vocalLevelDb", Math.Clamp(value, -18f, 12f)).Apply();
+        set => SetFloat("vocalLevelDb", Math.Clamp(value, -18f, 12f));
     }
 
     public bool VocalSidechainPocketGlue {
         get => prefs.GetBoolean("vocalSidechainGlue", true);
-        set => Edit().PutBoolean("vocalSidechainGlue", value).Apply();
+        set => SetBool("vocalSidechainGlue", value);
     }
 
     public bool VocalNoiseGate {
         get => prefs.GetBoolean("vocalNoiseGate", true);
-        set => Edit().PutBoolean("vocalNoiseGate", value).Apply();
+        set => SetBool("vocalNoiseGate", value);
     }
 
     public bool VocalDeEsser {
         get => prefs.GetBoolean("vocalDeEsser", true);
-        set => Edit().PutBoolean("vocalDeEsser", value).Apply();
+        set => SetBool("vocalDeEsser", value);
     }
-
-    public Cavern.VocalChain.VocalMacroSettings BuildVocalMacroSettings() => new() {
-        Enabled = VocalMixMatchEnabled,
-        Bypass = false,
-        MixMatchPct = Math.Clamp(VocalMixMatchPct, 0f, 100f),
-        ReverbPct = Math.Clamp(VocalReverbPct, 0f, 150f),
-        DynamicsPct = Math.Clamp(VocalDynamicsPct, 0f, 150f),
-        WarmthPct = Math.Clamp(VocalWarmthPct, 0f, 100f),
-        VocalLevelDb = Math.Clamp(VocalLevelDb, -18f, 12f),
-        EnableSidechainPocketGlue = VocalSidechainPocketGlue,
-        EnableNoiseGate = VocalNoiseGate,
-        EnableDeEsser = VocalDeEsser
-    };
 
     // W19.b: Calibrated 8-band live microphone voiceprint persistence (formant-safe Match EQ)
     public string MicVoiceprintBandsCsv {
         get => prefs.GetString("micVoiceprintBandsV1", "");
-        set => Edit().PutString("micVoiceprintBandsV1", value ?? "").Apply();
+        set => SetString("micVoiceprintBandsV1", value ?? "");
     }
 
     public long MicVoiceprintCalibratedUtc {
         get => prefs.GetLong("micVoiceprintUtcV1", 0L);
-        set => Edit().PutLong("micVoiceprintUtcV1", value).Apply();
+        set => SetLong("micVoiceprintUtcV1", value);
     }
 
     public bool HasMicVoiceprint => GetMicVoiceprintBands() != null;
 
-    public float[] GetMicVoiceprintBands() {
-        string csv = MicVoiceprintBandsCsv;
-        if (string.IsNullOrWhiteSpace(csv)) {
-            return null;
-        }
-        string[] parts = csv.Split(',');
-        int expected = Cavern.VocalChain.VocalMixDnaProfile.AnalysisBandHz.Length;
-        if (parts.Length != expected) {
-            return null;
-        }
-        float[] bands = new float[expected];
-        for (int i = 0; i < expected; i++) {
-            if (!float.TryParse(parts[i], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float val) ||
-                !float.IsFinite(val)) {
-                return null;
-            }
-            bands[i] = Math.Clamp(val, -96f, 6f);
-        }
-        return bands;
-    }
-
-    public bool SaveMicVoiceprintBands(float[] bands) {
-        int expected = Cavern.VocalChain.VocalMixDnaProfile.AnalysisBandHz.Length;
-        if (bands == null || bands.Length < expected) {
-            return false;
-        }
-        string[] tokens = new string[expected];
-        for (int i = 0; i < expected; i++) {
-            if (!float.IsFinite(bands[i])) {
-                return false;
-            }
-            tokens[i] = Math.Clamp(bands[i], -96f, 6f).ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
-        }
-        Edit()
-            .PutString("micVoiceprintBandsV1", string.Join(",", tokens))
-            .PutLong("micVoiceprintUtcV1", DateTimeOffset.UtcNow.ToUnixTimeSeconds())
-            .Apply();
-        return true;
-    }
-
-    public void ClearMicVoiceprint() {
-        Edit()
-            .Remove("micVoiceprintBandsV1")
-            .Remove("micVoiceprintUtcV1")
-            .Apply();
-    }
-
     public string DeviceProfilesJson {
         get => prefs.GetString("deviceProfilesV1", "[]");
-        set => Edit().PutString("deviceProfilesV1", value ?? "[]").Apply();
-    }
-
-    public List<Cavernize.Logic.Spatial.AudioDeviceProfileBinding> GetDeviceProfiles() {
-        try {
-            List<Cavernize.Logic.Spatial.AudioDeviceProfileBinding> list =
-                System.Text.Json.JsonSerializer.Deserialize<List<Cavernize.Logic.Spatial.AudioDeviceProfileBinding>>(DeviceProfilesJson);
-            return list?.Where(b => b != null && !string.IsNullOrWhiteSpace(b.DeviceKey)).ToList() ?? [];
-        } catch {
-            return [];
-        }
-    }
-
-    public Cavernize.Logic.Spatial.AudioDeviceProfileBinding FindDeviceProfile(string deviceKey) {
-        if (string.IsNullOrWhiteSpace(deviceKey)) {
-            return null;
-        }
-        List<Cavernize.Logic.Spatial.AudioDeviceProfileBinding> all = GetDeviceProfiles();
-        for (int i = 0; i < all.Count; i++) {
-            if (string.Equals(all[i].DeviceKey, deviceKey, StringComparison.OrdinalIgnoreCase)) {
-                return all[i];
-            }
-        }
-        return null;
-    }
-
-    public void UpsertDeviceProfile(Cavernize.Logic.Spatial.AudioDeviceProfileBinding binding) {
-        if (binding == null || string.IsNullOrWhiteSpace(binding.DeviceKey)) {
-            return;
-        }
-        List<Cavernize.Logic.Spatial.AudioDeviceProfileBinding> all = GetDeviceProfiles();
-        bool replaced = false;
-        for (int i = 0; i < all.Count; i++) {
-            if (string.Equals(all[i].DeviceKey, binding.DeviceKey, StringComparison.OrdinalIgnoreCase)) {
-                all[i] = binding;
-                replaced = true;
-                break;
-            }
-        }
-        if (!replaced) {
-            all.Add(binding);
-        }
-        DeviceProfilesJson = System.Text.Json.JsonSerializer.Serialize(all);
-    }
-
-    public bool RemoveDeviceProfile(string deviceKey) {
-        if (string.IsNullOrWhiteSpace(deviceKey)) {
-            return false;
-        }
-        List<Cavernize.Logic.Spatial.AudioDeviceProfileBinding> all = GetDeviceProfiles();
-        int removed = all.RemoveAll(b => string.Equals(b.DeviceKey, deviceKey, StringComparison.OrdinalIgnoreCase));
-        if (removed > 0) {
-            DeviceProfilesJson = System.Text.Json.JsonSerializer.Serialize(all);
-            return true;
-        }
-        return false;
+        set => SetString("deviceProfilesV1", value ?? "[]");
     }
 
     public string FFmpegLocation {
         get => SanitizeBundledBinaryPath(prefs.GetString("ffmpegPath", ""));
-        set => Edit().PutString("ffmpegPath", SanitizeBundledBinaryPath(value)).Apply();
+        set => SetString("ffmpegPath", SanitizeBundledBinaryPath(value));
     }
 
     public string InstalledFFmpegVersion {
         get => prefs.GetString("ffmpegVer", "");
-        set => Edit().PutString("ffmpegVer", value ?? "").Apply();
+        set => SetString("ffmpegVer", value ?? "");
     }
 
     public string FFmpegExtraArgs {
         get => prefs.GetString("ffmpegArgs", "");
-        set => Edit().PutString("ffmpegArgs", value ?? "").Apply();
+        set => SetString("ffmpegArgs", value ?? "");
     }
 
     public string TruehddLocation {
         get => SanitizeBundledBinaryPath(prefs.GetString("truehddPath", ""));
-        set => Edit().PutString("truehddPath", SanitizeBundledBinaryPath(value)).Apply();
-    }
-
-    static string SanitizeBundledBinaryPath(string path) {
-        if (string.IsNullOrWhiteSpace(path)) {
-            return "";
-        }
-        string norm = path.Replace('\\', '/');
-        if (norm.Contains("/files/bin/", StringComparison.OrdinalIgnoreCase) ||
-            norm.Contains("/cache/", StringComparison.OrdinalIgnoreCase)) {
-            return "";
-        }
-        return path;
+        set => SetString("truehddPath", SanitizeBundledBinaryPath(value));
     }
 
     public string InstalledTruehddVersion {
         get => prefs.GetString("truehddVer", "");
-        set => Edit().PutString("truehddVer", value ?? "").Apply();
+        set => SetString("truehddVer", value ?? "");
     }
 
     public bool TruehddLicenceAccepted {
         get => prefs.GetBoolean("truehddLicenceAccepted", false);
-        set => Edit().PutBoolean("truehddLicenceAccepted", value).Apply();
+        set => SetBool("truehddLicenceAccepted", value);
     }
 
     public bool AutoCheckUpdates {
         get => prefs.GetBoolean("autoCheckUpdates", true);
-        set => Edit().PutBoolean("autoCheckUpdates", value).Apply();
+        set => SetBool("autoCheckUpdates", value);
     }
 
     public bool RoomPositionLocked {
         get => prefs.GetBoolean("roomPosLocked", false);
-        set => Edit().PutBoolean("roomPosLocked", value).Apply();
+        set => SetBool("roomPosLocked", value);
     }
 
     // W13: 6DoF Walkable 3D Room & Studio Spatial X-Ray Inspector
     public bool PropagationDelay6DoFEnabled {
         get => prefs.GetBoolean("propDelay6DoF", true);
-        set => Edit().PutBoolean("propDelay6DoF", value).Apply();
+        set => SetBool("propDelay6DoF", value);
     }
 
     public bool RoomXRayOverlayEnabled {
         get => prefs.GetBoolean("roomXRayEnabled", false);
-        set => Edit().PutBoolean("roomXRayEnabled", value).Apply();
+        set => SetBool("roomXRayEnabled", value);
     }
 
     public int RoomXRayBandMode {
         get => prefs.GetInt("roomXRayBandMode", 0);
-        set => Edit().PutInt("roomXRayBandMode", Math.Clamp(value, 0, 3)).Apply();
+        set => SetInt("roomXRayBandMode", Math.Clamp(value, 0, 3));
     }
 
     public bool RoomXRayInspectorExpanded {
         get => prefs.GetBoolean("roomXRayInspectorExp", false);
-        set => Edit().PutBoolean("roomXRayInspectorExp", value).Apply();
+        set => SetBool("roomXRayInspectorExp", value);
     }
 
     public bool OnlineAutoSelectBestMatch {
         get => prefs.GetBoolean("onlineAutoBestMatch", true);
-        set => Edit().PutBoolean("onlineAutoBestMatch", value).Apply();
+        set => SetBool("onlineAutoBestMatch", value);
     }
 
     public int LibraryFilterMode {
         get => prefs.GetInt("libraryFilterMode", 0);
-        set => Edit().PutInt("libraryFilterMode", value).Apply();
+        set => SetInt("libraryFilterMode", value);
     }
 
     public bool LibraryHideNonMusic {
         get => prefs.GetBoolean("libraryHideNonMusic", true);
-        set => Edit().PutBoolean("libraryHideNonMusic", value).Apply();
+        set => SetBool("libraryHideNonMusic", value);
     }
 
     public int LibraryFolderFilterMode {
         get => prefs.GetInt("libraryFolderFilterMode", 0); // 0 = All, 1 = AllExcept, 2 = OnlySelected
-        set => Edit().PutInt("libraryFolderFilterMode", value).Apply();
+        set => SetInt("libraryFolderFilterMode", value);
     }
 
     public string LibraryFilterFoldersJson {
         get => prefs.GetString("libraryFilterFolders", "[]");
-        set => Edit().PutString("libraryFilterFolders", value ?? "[]").Apply();
+        set => SetString("libraryFilterFolders", value ?? "[]");
     }
-
-    public List<string> GetLibraryFilterFolders() =>
-        ReadStringSetPref("libraryFilterFolders", trimTrailingSlash: true)
-            .OrderBy(s => s, StringComparer.OrdinalIgnoreCase)
-            .ToList();
-
-    public void SetLibraryFilterFolders(IEnumerable<string> folders) =>
-        WriteStringSetPref("libraryFilterFolders", folders, trimTrailingSlash: true);
 
     // W25-A: Smart Clean v2 Rules & Library Information Architecture Preferences
     public bool SmartCleanHideSystemSfx {
         get => prefs.GetBoolean("smartCleanHideSystemSfx", true);
-        set => Edit().PutBoolean("smartCleanHideSystemSfx", value).Apply();
+        set => SetBool("smartCleanHideSystemSfx", value);
     }
 
     public bool SmartCleanHideMessengers {
         get => prefs.GetBoolean("smartCleanHideMessengers", true);
-        set => Edit().PutBoolean("smartCleanHideMessengers", value).Apply();
+        set => SetBool("smartCleanHideMessengers", value);
     }
 
     public bool SmartCleanHideCameraSocialVideo {
         get => prefs.GetBoolean("smartCleanHideCameraSocialVideo", true);
-        set => Edit().PutBoolean("smartCleanHideCameraSocialVideo", value).Apply();
+        set => SetBool("smartCleanHideCameraSocialVideo", value);
     }
 
     public bool SmartCleanHideStemsAndShort {
         get => prefs.GetBoolean("smartCleanHideStemsAndShort", true);
-        set => Edit().PutBoolean("smartCleanHideStemsAndShort", value).Apply();
+        set => SetBool("smartCleanHideStemsAndShort", value);
     }
 
     public int SmartCleanMinDurationSec {
         get => Math.Clamp(prefs.GetInt("smartCleanMinDurationSec", 25), 0, 180);
-        set => Edit().PutInt("smartCleanMinDurationSec", Math.Clamp(value, 0, 180)).Apply();
+        set => SetInt("smartCleanMinDurationSec", Math.Clamp(value, 0, 180));
     }
 
     public HashSet<string> SmartCleanAllowlistPaths {
@@ -1519,125 +1172,27 @@ public sealed partial class AppSettingsStore {
         set => WriteStringSetPref("smartCleanAllowlistPaths", value, trimTrailingSlash: false);
     }
 
-    public void AllowSmartCleanPath(string path) =>
-        ModifyStringSetPref("smartCleanAllowlistPaths", path, add: true, trimTrailingSlash: false);
-
-    public void RemoveSmartCleanAllowPath(string path) =>
-        ModifyStringSetPref("smartCleanAllowlistPaths", path, add: false, trimTrailingSlash: false);
-
-    public void ClearSmartCleanAllowlist() =>
-        WriteStringSetPref("smartCleanAllowlistPaths", [], trimTrailingSlash: false);
-
     public HashSet<string> SmartCleanHiddenFolders {
         get => ReadStringSetPref("smartCleanHiddenFolders", trimTrailingSlash: true);
         set => WriteStringSetPref("smartCleanHiddenFolders", value, trimTrailingSlash: true);
     }
 
-    public void HideLibraryFolder(string folderPath) =>
-        ModifyStringSetPref("smartCleanHiddenFolders", folderPath, add: true, trimTrailingSlash: true);
-
-    public void UnhideLibraryFolder(string folderPath) =>
-        ModifyStringSetPref("smartCleanHiddenFolders", folderPath, add: false, trimTrailingSlash: true);
-
-    public void ClearHiddenLibraryFolders() =>
-        WriteStringSetPref("smartCleanHiddenFolders", [], trimTrailingSlash: true);
-
     /// <summary>0 = All, 1 = Music, 2 = Videos.</summary>
     public int LibraryMediaTypeFilter {
         get => Math.Clamp(prefs.GetInt("libraryMediaTypeFilter", 0), 0, 2);
-        set => Edit().PutInt("libraryMediaTypeFilter", Math.Clamp(value, 0, 2)).Apply();
+        set => SetInt("libraryMediaTypeFilter", Math.Clamp(value, 0, 2));
     }
 
     /// <summary>0 = TitleAsc, 1 = ArtistAsc, 2 = RecentDesc, 3 = QualityDesc.</summary>
     public int LibrarySortMode {
         get => Math.Clamp(prefs.GetInt("librarySortMode", 0), 0, 3);
-        set => Edit().PutInt("librarySortMode", Math.Clamp(value, 0, 3)).Apply();
-    }
-
-    /// <summary>
-    /// Resets Smart Clean v2 rules back to defaults (and optionally clears user allowlist/hidden-folder overrides).
-    /// </summary>
-    public void ResetSmartCleanToDefaults(bool clearAllowlistAndHiddenFolders = false) {
-        ISharedPreferencesEditor ed = Edit()
-            .PutBoolean("libraryHideNonMusic", true)
-            .PutBoolean("smartCleanHideSystemSfx", true)
-            .PutBoolean("smartCleanHideMessengers", true)
-            .PutBoolean("smartCleanHideCameraSocialVideo", true)
-            .PutBoolean("smartCleanHideStemsAndShort", true)
-            .PutInt("smartCleanMinDurationSec", 25);
-        ed.Apply();
-        if (clearAllowlistAndHiddenFolders) {
-            ClearSmartCleanAllowlist();
-            ClearHiddenLibraryFolders();
-        }
-    }
-
-    /// <summary>
-    /// Resets all Library IA filters, sort order, and Smart Clean v2 settings back to defaults.
-    /// </summary>
-    public void ResetLibraryPreferencesToDefaults(bool clearAllowlistAndHiddenFolders = false) {
-        ResetSmartCleanToDefaults(clearAllowlistAndHiddenFolders);
-        Edit()
-            .PutInt("libraryFilterMode", 0)
-            .PutInt("libraryMediaTypeFilter", 0)
-            .PutInt("librarySortMode", 0)
-            .PutInt("libraryFolderFilterMode", 0)
-            .PutString("libraryFilterFolders", "[]")
-            .Apply();
-    }
-
-    static string NormalizePrefPath(string path, bool trimTrailingSlash) {
-        if (string.IsNullOrWhiteSpace(path)) return "";
-        string trimmed = path.Trim();
-        if (trimmed.StartsWith("content://", StringComparison.OrdinalIgnoreCase) ||
-            trimmed.StartsWith("file://", StringComparison.OrdinalIgnoreCase)) {
-            return trimmed;
-        }
-        string norm = trimmed.Replace('\\', '/');
-        return trimTrailingSlash && norm.Length > 1 ? norm.TrimEnd('/') : norm;
-    }
-
-    HashSet<string> ReadStringSetPref(string prefKey, bool trimTrailingSlash) {
-        HashSet<string> set = new(StringComparer.OrdinalIgnoreCase);
-        try {
-            string json = prefs.GetString(prefKey, "[]");
-            List<string> list = System.Text.Json.JsonSerializer.Deserialize<List<string>>(json);
-            if (list != null) {
-                for (int i = 0; i < list.Count; i++) {
-                    string norm = NormalizePrefPath(list[i], trimTrailingSlash);
-                    if (!string.IsNullOrEmpty(norm)) set.Add(norm);
-                }
-            }
-        } catch {
-            // Fall back to empty set on malformed persisted JSON
-        }
-        return set;
-    }
-
-    void WriteStringSetPref(string prefKey, IEnumerable<string> values, bool trimTrailingSlash) {
-        List<string> clean = values?
-            .Select(v => NormalizePrefPath(v, trimTrailingSlash))
-            .Where(v => !string.IsNullOrEmpty(v))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .OrderBy(v => v, StringComparer.OrdinalIgnoreCase)
-            .ToList() ?? [];
-        Edit().PutString(prefKey, System.Text.Json.JsonSerializer.Serialize(clean)).Apply();
-    }
-
-    void ModifyStringSetPref(string prefKey, string path, bool add, bool trimTrailingSlash) {
-        string norm = NormalizePrefPath(path, trimTrailingSlash);
-        if (string.IsNullOrEmpty(norm)) return;
-        HashSet<string> set = ReadStringSetPref(prefKey, trimTrailingSlash);
-        bool changed = add ? set.Add(norm) : set.Remove(norm);
-        if (changed) {
-            WriteStringSetPref(prefKey, set, trimTrailingSlash);
-        }
+        set => SetInt("librarySortMode", Math.Clamp(value, 0, 3));
     }
 
     // Cloud Diagnostic Telemetry Sync (Cloudflare Unified Hub v3 default + GitHub optional legacy)
     public bool CloudLogSyncEnabled {
         get => prefs.GetBoolean("cloudLogSyncEnabled", false);
-        set => Edit().PutBoolean("cloudLogSyncEnabled", value).Apply();
+        set => SetBool("cloudLogSyncEnabled", value);
     }
 
     /// <summary>
@@ -1646,12 +1201,12 @@ public sealed partial class AppSettingsStore {
     /// </summary>
     public int CloudLogProviderMode {
         get => prefs.GetInt("cloudLogProviderMode", 0);
-        set => Edit().PutInt("cloudLogProviderMode", Math.Clamp(value, 0, 1)).Apply();
+        set => SetInt("cloudLogProviderMode", Math.Clamp(value, 0, 1));
     }
 
     public string CloudLogRepo {
         get => prefs.GetString("cloudLogRepo", "guumachadooo/Cavern");
-        set => Edit().PutString("cloudLogRepo", string.IsNullOrWhiteSpace(value) ? "guumachadooo/Cavern" : value.Trim()).Apply();
+        set => SetString("cloudLogRepo", string.IsNullOrWhiteSpace(value) ? "guumachadooo/Cavern" : value.Trim());
     }
 
     /// <summary>
@@ -1660,69 +1215,69 @@ public sealed partial class AppSettingsStore {
     /// </summary>
     public int CloudLogBranchMode {
         get => prefs.GetInt("cloudLogBranchMode", 0);
-        set => Edit().PutInt("cloudLogBranchMode", Math.Clamp(value, 0, 1)).Apply();
+        set => SetInt("cloudLogBranchMode", Math.Clamp(value, 0, 1));
     }
 
     public string CloudLogEncryptedToken {
         get => prefs.GetString("cloudLogEncToken", "");
-        set => Edit().PutString("cloudLogEncToken", value ?? "").Apply();
+        set => SetString("cloudLogEncToken", value ?? "");
     }
 
     public bool CloudLogAutoOnCrash {
         get => prefs.GetBoolean("cloudLogAutoCrash", true);
-        set => Edit().PutBoolean("cloudLogAutoCrash", value).Apply();
+        set => SetBool("cloudLogAutoCrash", value);
     }
 
     public bool CloudLogAutoOnError {
         get => prefs.GetBoolean("cloudLogAutoError", false);
-        set => Edit().PutBoolean("cloudLogAutoError", value).Apply();
+        set => SetBool("cloudLogAutoError", value);
     }
 
     public string CloudLogLastSyncUtc {
         get => prefs.GetString("cloudLogLastSyncUtc", "");
-        set => Edit().PutString("cloudLogLastSyncUtc", value ?? "").Apply();
+        set => SetString("cloudLogLastSyncUtc", value ?? "");
     }
 
     public string CloudLogLastSyncStatus {
         get => prefs.GetString("cloudLogLastSyncStatus", "");
-        set => Edit().PutString("cloudLogLastSyncStatus", value ?? "").Apply();
+        set => SetString("cloudLogLastSyncStatus", value ?? "");
     }
 
     // Intelligent On-Device Self-Checkup
     public bool AutoSelfCheckAfterUpdate {
         get => prefs.GetBoolean("autoSelfCheckAfterUpdate", true);
-        set => Edit().PutBoolean("autoSelfCheckAfterUpdate", value).Apply();
+        set => SetBool("autoSelfCheckAfterUpdate", value);
     }
 
     public long LastSelfCheckBuildCode {
         get => prefs.GetLong("lastSelfCheckBuildCode", 0L);
-        set => Edit().PutLong("lastSelfCheckBuildCode", value).Apply();
+        set => SetLong("lastSelfCheckBuildCode", value);
     }
 
     public string LastSelfCheckUtc {
         get => prefs.GetString("lastSelfCheckUtc", "");
-        set => Edit().PutString("lastSelfCheckUtc", value ?? "").Apply();
+        set => SetString("lastSelfCheckUtc", value ?? "");
     }
 
     public string LastSelfCheckSummary {
         get => prefs.GetString("lastSelfCheckSummary", "");
-        set => Edit().PutString("lastSelfCheckSummary", value ?? "").Apply();
+        set => SetString("lastSelfCheckSummary", value ?? "");
     }
 
     // Free Live Bridge v2 (Cloudflare Worker HTTPS URL + Keystore-encrypted Pair Secret + Standby Wake)
     public string LiveRelayUrl {
         get => prefs.GetString("liveRelayUrl", "");
-        set => Edit().PutString("liveRelayUrl", (value ?? "").Trim()).Apply();
+        set => SetString("liveRelayUrl", (value ?? "").Trim());
     }
 
     public string LiveBridgeEncryptedPairSecret {
         get => prefs.GetString("liveBridgeEncPairSecret", "");
-        set => Edit().PutString("liveBridgeEncPairSecret", value ?? "").Apply();
+        set => SetString("liveBridgeEncPairSecret", value ?? "");
     }
 
     public bool LiveBridgeStandbyEnabled {
         get => prefs.GetBoolean("liveBridgeStandbyEnabled", false);
-        set => Edit().PutBoolean("liveBridgeStandbyEnabled", value).Apply();
+        set => SetBool("liveBridgeStandbyEnabled", value);
     }
 
     /// <summary>
@@ -1731,7 +1286,7 @@ public sealed partial class AppSettingsStore {
     /// </summary>
     public bool LiveBridgeSmartKnockEnabled {
         get => prefs.GetBoolean("liveBridgeSmartKnockEnabled", true);
-        set => Edit().PutBoolean("liveBridgeSmartKnockEnabled", value).Apply();
+        set => SetBool("liveBridgeSmartKnockEnabled", value);
     }
 
     /// <summary>
@@ -1739,76 +1294,70 @@ public sealed partial class AppSettingsStore {
     /// </summary>
     public int LiveBridgeDefaultTier {
         get => prefs.GetInt("liveBridgeDefaultTier", 1);
-        set => Edit().PutInt("liveBridgeDefaultTier", Math.Clamp(value, 0, 2)).Apply();
+        set => SetInt("liveBridgeDefaultTier", Math.Clamp(value, 0, 2));
     }
 
     public int LiveBridgeSessionMinutes {
         get => prefs.GetInt("liveBridgeSessionMinutes", 30);
-        set => Edit().PutInt("liveBridgeSessionMinutes", Math.Clamp(value, 15, 60)).Apply();
+        set => SetInt("liveBridgeSessionMinutes", Math.Clamp(value, 15, 60));
     }
 
     public string LastExplorerDirectory {
         get => prefs.GetString("lastExplorerDir", "");
-        set => Edit().PutString("lastExplorerDir", value ?? "").Apply();
+        set => SetString("lastExplorerDir", value ?? "");
     }
 
     // Wave D (W53.4 / B10): One UI 9 Modular Editable Quick-Panel Layouts (Play & 3D Room)
     public string ModularPlayLayoutJson {
         get => prefs.GetString("modularPlayLayoutV1", "");
-        set => Edit().PutString("modularPlayLayoutV1", value ?? "").Apply();
+        set => SetString("modularPlayLayoutV1", value ?? "");
     }
 
     public string ModularRoomLayoutJson {
         get => prefs.GetString("modularRoomLayoutV1", "");
-        set => Edit().PutString("modularRoomLayoutV1", value ?? "").Apply();
+        set => SetString("modularRoomLayoutV1", value ?? "");
     }
 
     // Wave E (W53.5 / B12): Mobile ONNX Quantization (0=Auto, 1=FP32, 2=FP16, 3=W8A16) & QNN SoC Context Cache
     public int NeuralQuantizationModeIndex {
         get => prefs.GetInt("neuralQuantizationModeIdx", 0);
-        set => Edit().PutInt("neuralQuantizationModeIdx", Math.Clamp(value, 0, 3)).Apply();
+        set => SetInt("neuralQuantizationModeIdx", Math.Clamp(value, 0, 3));
     }
 
     public bool NeuralQnnContextCacheEnabled {
         get => prefs.GetBoolean("neuralQnnContextCacheEnabled", true);
-        set => Edit().PutBoolean("neuralQnnContextCacheEnabled", value).Apply();
+        set => SetBool("neuralQnnContextCacheEnabled", value);
     }
 
     // Wave F (W53.6 / B13): Physical Transaural XTC Spatializer for Phone & External Stereo Speakers
     public bool TransauralXtcEnabled {
         get => prefs.GetBoolean("transauralXtcEnabled", false);
-        set => Edit().PutBoolean("transauralXtcEnabled", value).Apply();
+        set => SetBool("transauralXtcEnabled", value);
     }
 
     public int TransauralXtcPresetIndex {
         get => prefs.GetInt("transauralXtcPresetIdx", 0);
-        set => Edit().PutInt("transauralXtcPresetIdx", Math.Clamp(value, 0, 4)).Apply();
+        set => SetInt("transauralXtcPresetIdx", Math.Clamp(value, 0, 4));
     }
 
     public float TransauralXtcStrength {
         get => prefs.GetFloat("transauralXtcStrength", 0.85f);
-        set => Edit().PutFloat("transauralXtcStrength", Math.Clamp(value, 0f, 1f)).Apply();
+        set => SetFloat("transauralXtcStrength", Math.Clamp(value, 0f, 1f));
     }
 
     public bool TransauralXtcAutoBypassHeadphones {
         get => prefs.GetBoolean("transauralXtcAutoBypassHeadphones", true);
-        set => Edit().PutBoolean("transauralXtcAutoBypassHeadphones", value).Apply();
+        set => SetBool("transauralXtcAutoBypassHeadphones", value);
     }
 
-    public Cavernize.Logic.Spatial.TransauralXtcConfig BuildTransauralXtcConfig() => new Cavernize.Logic.Spatial.TransauralXtcConfig {
-        Enabled = TransauralXtcEnabled,
-        Preset = (Cavern.Virtualizer.TransauralSpeakerPreset)Math.Clamp(TransauralXtcPresetIndex, 0, 4),
-        Strength = TransauralXtcStrength,
-        AutoBypassOnHeadphones = TransauralXtcAutoBypassHeadphones
-    }.Sanitize();
-
     public AppSettingsStore(Context context) {
-        prefs = context.GetSharedPreferences(PrefsName, FileCreationMode.Private);
+        rawPrefs = context.GetSharedPreferences(PrefsName, FileCreationMode.Private);
+        prefs = new BatchAwareSharedPreferences(rawPrefs, activeBatch);
         string rawFfmpeg = prefs.GetString("ffmpegPath", "");
         string rawTruehdd = prefs.GetString("truehddPath", "");
         if ((!string.IsNullOrEmpty(rawFfmpeg) && string.IsNullOrEmpty(SanitizeBundledBinaryPath(rawFfmpeg))) ||
             (!string.IsNullOrEmpty(rawTruehdd) && string.IsNullOrEmpty(SanitizeBundledBinaryPath(rawTruehdd)))) {
-            ISharedPreferencesEditor ed = Edit();
+            using ISharedPreferencesEditor ed = Edit();
             if (string.IsNullOrEmpty(SanitizeBundledBinaryPath(rawFfmpeg))) {
                 ed.Remove("ffmpegPath");
             }
@@ -1817,9 +1366,7 @@ public sealed partial class AppSettingsStore {
             }
             ed.Apply();
         }
-        if (!string.IsNullOrEmpty(LanguageCode)) {
-            LogicLocalizationSettings.CultureOverride = LanguageSettings.CultureOverride = LanguageCode;
-        }
+        CavernizeAndroid.Language.AndroidStrings.SyncCultureOverride(LanguageCode ?? "");
         MigrateLegacyAutoEqTargetDefault();
         EnforceQaMvsepBootLeaseGuard();
     }
@@ -1835,100 +1382,85 @@ public sealed partial class AppSettingsStore {
 
     public bool FilterStudioEnabled {
         get => prefs.GetBoolean("filterStudioEnabled", false);
-        set => Edit().PutBoolean("filterStudioEnabled", value).Apply();
+        set => SetBool("filterStudioEnabled", value);
     }
 
     public bool FilterStudioNyquistMatched {
         get => prefs.GetBoolean("filterStudioNyquistMatched", true);
-        set => Edit().PutBoolean("filterStudioNyquistMatched", value).Apply();
+        set => SetBool("filterStudioNyquistMatched", value);
     }
 
     public string FilterStudioBandsJson {
         get => prefs.GetString("filterStudioBandsJson", "") ?? "";
-        set => Edit().PutString("filterStudioBandsJson", value ?? "").Apply();
+        set => SetString("filterStudioBandsJson", value ?? "");
     }
 
     // W55.6 + W57.4: Listening/Workspace Presets, Remote SAF/Drive Cache & QuickEQ Room Calibration
     public string ActiveListeningPresetId {
         get => prefs.GetString("activeListeningPresetId", "custom") ?? "custom";
-        set => Edit().PutString("activeListeningPresetId", string.IsNullOrWhiteSpace(value) ? "custom" : value.Trim()).Apply();
+        set => SetString("activeListeningPresetId", string.IsNullOrWhiteSpace(value) ? "custom" : value.Trim());
     }
 
     public string ActiveWorkspacePresetId {
         get => prefs.GetString("activeWorkspacePresetId", "listener") ?? "listener";
-        set => Edit().PutString("activeWorkspacePresetId", string.IsNullOrWhiteSpace(value) ? "listener" : value.Trim()).Apply();
+        set => SetString("activeWorkspacePresetId", string.IsNullOrWhiteSpace(value) ? "listener" : value.Trim());
     }
 
     public string RemoteNeuralCacheTreeUri {
         get => prefs.GetString("remoteNeuralCacheTreeUri", "") ?? "";
-        set => Edit().PutString("remoteNeuralCacheTreeUri", value ?? "").Apply();
+        set => SetString("remoteNeuralCacheTreeUri", value ?? "");
     }
 
     public bool RemoteNeuralCacheAutoSync {
         get => prefs.GetBoolean("remoteNeuralCacheAutoSync", false);
-        set => Edit().PutBoolean("remoteNeuralCacheAutoSync", value).Apply();
+        set => SetBool("remoteNeuralCacheAutoSync", value);
     }
 
     public bool QuickEqEnabled {
         get => prefs.GetBoolean("quickEqEnabled", false);
-        set => Edit().PutBoolean("quickEqEnabled", value).Apply();
+        set => SetBool("quickEqEnabled", value);
     }
 
     public int QuickEqTargetIndex {
         get => Math.Clamp(prefs.GetInt("quickEqTargetIdx", 0), 0, 3);
-        set => Edit().PutInt("quickEqTargetIdx", Math.Clamp(value, 0, 3)).Apply();
+        set => SetInt("quickEqTargetIdx", Math.Clamp(value, 0, 3));
     }
 
     public string QuickEqLastSummary {
         get => prefs.GetString("quickEqLastSummary", "") ?? "";
-        set => Edit().PutString("quickEqLastSummary", value ?? "").Apply();
+        set => SetString("quickEqLastSummary", value ?? "");
     }
 
     public string QuickEqBandsJson {
         get => prefs.GetString("quickEqBandsJson", "") ?? "";
-        set => Edit().PutString("quickEqBandsJson", value ?? "").Apply();
+        set => SetString("quickEqBandsJson", value ?? "");
     }
 
     // W64.2: Floating In-App Diagnostic Flight Recorder
     public bool FloatingRecorderEnabled {
         get => prefs.GetBoolean("floatingRecorderEnabled", false);
-        set => Edit().PutBoolean("floatingRecorderEnabled", value).Apply();
+        set => SetBool("floatingRecorderEnabled", value);
     }
 
     public bool FloatingRecorderIncludeDuplexInput {
         get => prefs.GetBoolean("floatingRecorderIncludeDuplexIn", false);
-        set => Edit().PutBoolean("floatingRecorderIncludeDuplexIn", value).Apply();
+        set => SetBool("floatingRecorderIncludeDuplexIn", value);
     }
 
     public bool FloatingRecorderIncludeVoiceNarration {
         get => prefs.GetBoolean("floatingRecorderIncludeVoiceNarration", false);
-        set => Edit().PutBoolean("floatingRecorderIncludeVoiceNarration", value).Apply();
+        set => SetBool("floatingRecorderIncludeVoiceNarration", value);
     }
 
     public float FloatingRecorderPosXFrac {
         get => Math.Clamp(prefs.GetFloat("floatingRecorderPosXFrac", 1.0f), 0f, 1f);
-        set => Edit().PutFloat("floatingRecorderPosXFrac", Math.Clamp(value, 0f, 1f)).Apply();
+        set => SetFloat("floatingRecorderPosXFrac", Math.Clamp(value, 0f, 1f));
     }
 
     public float FloatingRecorderPosYFrac {
         get => Math.Clamp(prefs.GetFloat("floatingRecorderPosYFrac", 0.24f), 0.06f, 0.88f);
-        set => Edit().PutFloat("floatingRecorderPosYFrac", Math.Clamp(value, 0.06f, 0.88f)).Apply();
+        set => SetFloat("floatingRecorderPosYFrac", Math.Clamp(value, 0.06f, 0.88f));
     }
 
     ISharedPreferencesEditor Edit() => prefs.Edit();
-
-    public void ApplyGlobals() {
-        Listener.EnvironmentType = (Environments)Math.Clamp(EnvironmentTypeIndex, 0, 3);
-        Listener.EnvironmentSize = new Vector3(
-            Math.Clamp(RoomSizeX, 1f, 50f),
-            Math.Clamp(RoomSizeY, 1f, 50f),
-            Math.Clamp(RoomSizeZ, 1f, 50f));
-        RenderTarget.HeightSqueeze = Math.Clamp(HeightSqueezePercent, 0f, 100f) * 0.01f;
-        Cavern.Format.Renderers.MeridianLosslessPackingRenderer.ForcedPresentation = MlpPresentation >= 0 ? MlpPresentation : null;
-        Cavern.Format.Common.CavernFormatGlobal.Pedantic = Pedantic;
-        Cavern.Format.Common.CavernFormatGlobal.Unsafe = Unsafe;
-        RenderingSettings.KeepTempFiles = KeepTempFiles;
-        AndroidRuntimeTelemetry.SetComputeBudgetTier(AiComputeBudgetTier);
-        EnforceQaMvsepBootLeaseGuard();
-    }
 }

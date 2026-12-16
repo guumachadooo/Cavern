@@ -2899,6 +2899,212 @@
           "message": "VariantGroupMerger.cs must use RegexOptions.NonBacktracking to prevent ReDoS"
         }
       ]
+    },
+    {
+      "id": "REG-W3-001",
+      "bug_ref": "W3/SQLite-FTS4",
+      "title": "Preserve SqliteLibraryIndexStore WAL mode, FTS4 virtual search table, legacy JSON migration, and ILibraryIndexStore contract",
+      "domain": "media-native",
+      "severity": "CRITICAL",
+      "status": "frozen",
+      "immutable": true,
+      "mode": "offline",
+      "test_ref": "run_w46_unit_tests.py:PY_T44_W3_SqliteBitmapsBatchedSettings_Contracts",
+      "added_date": "2026-12-15",
+      "offline_checks": [
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Library/SqliteLibraryIndexStore.cs",
+          "pattern": "class\\s+SqliteLibraryIndexStore\\s*:[^\\n{]*ILibraryIndexStore",
+          "message": "SqliteLibraryIndexStore must implement ILibraryIndexStore"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Library/SqliteLibraryIndexStore.cs",
+          "pattern": "EnableWriteAheadLogging\\s*\\(",
+          "message": "SqliteLibraryIndexStore must enable SQLite WAL mode in OnConfigure"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Library/SqliteLibraryIndexStore.cs",
+          "pattern": "tracks_fts\\s+USING\\s+fts4",
+          "message": "SqliteLibraryIndexStore must define tracks_fts USING fts4"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Library/SqliteLibraryIndexStore.cs",
+          "pattern": "MigrateLegacyJsonCacheIfNeededAsync\\s*\\(",
+          "message": "SqliteLibraryIndexStore must keep MigrateLegacyJsonCacheIfNeededAsync"
+        }
+      ]
+    },
+    {
+      "id": "REG-W3-002",
+      "bug_ref": "W3/MusicSources",
+      "title": "Preserve MediaStoreSourceProvider and SafTreeSourceProvider IMusicSourceProvider contracts with ICursor disposal and bounded BFS",
+      "domain": "media-native",
+      "severity": "HIGH",
+      "status": "frozen",
+      "immutable": true,
+      "mode": "offline",
+      "test_ref": "run_w46_unit_tests.py:PY_T44_W3_SqliteBitmapsBatchedSettings_Contracts",
+      "added_date": "2026-12-15",
+      "offline_checks": [
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Library/MediaStoreSourceProvider.cs",
+          "pattern": "class\\s+MediaStoreSourceProvider\\s*:\\s*IMusicSourceProvider",
+          "message": "MediaStoreSourceProvider must implement IMusicSourceProvider"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Library/MediaStoreSourceProvider.cs",
+          "pattern": "using\\s+ICursor\\??\\s+cursor",
+          "message": "MediaStoreSourceProvider must dispose ICursor via using"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Library/SafTreeSourceProvider.cs",
+          "pattern": "class\\s+SafTreeSourceProvider\\s*:\\s*IMusicSourceProvider",
+          "message": "SafTreeSourceProvider must implement IMusicSourceProvider"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Library/SafTreeSourceProvider.cs",
+          "pattern": "using\\s+ICursor\\??\\s+cursor",
+          "message": "SafTreeSourceProvider must dispose ICursor via using"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Library/SafTreeSourceProvider.cs",
+          "pattern": "MaxDepth[\\s\\S]{0,200}MaxEntries",
+          "message": "SafTreeSourceProvider must enforce bounded BFS via MaxDepth and MaxEntries"
+        }
+      ]
+    },
+    {
+      "id": "REG-W3-003",
+      "bug_ref": "W3/BitmapLru",
+      "title": "Preserve BitmapLruCache lease/recycle/trim invariants wired into MediaLibraryService.MetadataAndThumbs.cs",
+      "domain": "ui-oneui9",
+      "severity": "HIGH",
+      "status": "frozen",
+      "immutable": true,
+      "mode": "offline",
+      "test_ref": "run_w46_unit_tests.py:PY_T44_W3_SqliteBitmapsBatchedSettings_Contracts",
+      "added_date": "2026-12-15",
+      "offline_checks": [
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Views/BitmapLruCache.cs",
+          "pattern": "class\\s+BitmapLease\\s*:\\s*IDisposable",
+          "message": "BitmapLruCache must define IDisposable BitmapLease"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Views/BitmapLruCache.cs",
+          "pattern": "TryGet\\([\\s\\S]{0,600}ManagedRecycle\\s*=\\s*false;",
+          "message": "BitmapLruCache.TryGet must set ManagedRecycle = false on legacy non-leased hits"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Views/BitmapLruCache.cs",
+          "pattern": "public\\s+void\\s+TrimToFraction\\s*\\(",
+          "message": "BitmapLruCache must expose TrimToFraction"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Services/MediaLibraryService.MetadataAndThumbs.cs",
+          "pattern": "InvalidateThumbCache\\s*\\(",
+          "message": "MediaLibraryService.MetadataAndThumbs.cs must wire InvalidateThumbCache"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Services/MediaLibraryService.MetadataAndThumbs.cs",
+          "pattern": "TryGetCachedThumbnail\\s*\\(",
+          "message": "MediaLibraryService.MetadataAndThumbs.cs must wire TryGetCachedThumbnail"
+        }
+      ]
+    },
+    {
+      "id": "REG-W3-004",
+      "bug_ref": "W3/BatchedSettings",
+      "title": "Preserve AppSettingsStore BeginBatch/SettingsChangedBus, zero VoidX in AppSettingsStore.cs, and LogicLocalizationSettings.CultureOverride check in AndroidStrings.cs",
+      "domain": "core-logic",
+      "severity": "HIGH",
+      "status": "frozen",
+      "immutable": true,
+      "mode": "offline",
+      "test_ref": "run_w46_unit_tests.py:PY_T44_W3_SqliteBitmapsBatchedSettings_Contracts",
+      "added_date": "2026-12-15",
+      "offline_checks": [
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Services/AppSettingsStore.BatchAndHelpers.cs",
+          "pattern": "public\\s+SettingsBatchScope\\s+BeginBatch\\s*\\(",
+          "message": "AppSettingsStore.BatchAndHelpers.cs must expose BeginBatch()"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Settings/SettingsChangedBus.cs",
+          "pattern": "public\\s+sealed\\s+class\\s+SettingsChangedBus",
+          "message": "SettingsChangedBus.cs must define SettingsChangedBus"
+        },
+        {
+          "kind": "file_forbids_regex",
+          "path": "CavernSamples/CavernizeAndroid/Services/AppSettingsStore.cs",
+          "pattern": "VoidX",
+          "message": "AppSettingsStore.cs must contain zero VoidX references"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Language/AndroidStrings.cs",
+          "pattern": "LogicLocalizationSettings\\.CultureOverride",
+          "message": "AndroidStrings.cs must check LogicLocalizationSettings.CultureOverride"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Services/AppSettingsStore.BatchAndHelpers.cs",
+          "pattern": "class\\s+BatchAwareSharedPreferences\\s*:\\s*Java\\.Lang\\.Object,\\s*ISharedPreferences",
+          "message": "AppSettingsStore.BatchAndHelpers.cs must define BatchAwareSharedPreferences overlay"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Services/AppSettingsStore.BatchAndHelpers.cs",
+          "pattern": "AsyncLocal<BatchState\\?>",
+          "message": "AppSettingsStore.BatchAndHelpers.cs must track activeBatch via AsyncLocal<BatchState?>"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Services/AppSettingsStore.BatchAndHelpers.cs",
+          "pattern": "public\\s+void\\s+Rollback\\s*\\(\\s*\\)",
+          "message": "SettingsBatchScope must expose Rollback()"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Services/AppSettingsStore.BatchAndHelpers.cs",
+          "pattern": "DeleteDeviceProfileAsync\\s*\\(",
+          "message": "RemoveDeviceProfile must delete via DeleteDeviceProfileAsync rather than blank tombstone"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Language/AndroidStrings.cs",
+          "pattern": "public\\s+static\\s+void\\s+SyncCultureOverride\\s*\\(",
+          "message": "AndroidStrings.cs must expose SyncCultureOverride"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Services/AudioDeviceProfileManager.cs",
+          "pattern": "IsSpeakerHardware\\s*=",
+          "message": "AudioDeviceProfileManager.SelectPrimaryOutputRoute must populate IsSpeakerHardware"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": ".agents/scripts/run_w46_unit_tests.py",
+          "pattern": "RunTest\\(\"T89_W3",
+          "message": "run_w46_unit_tests.py must include behavioral test T89_W3"
+        }
+      ]
     }
   ]
 }

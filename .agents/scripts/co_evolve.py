@@ -38,6 +38,7 @@ BRIDGE_SVC_PATH = REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Services" 
 BRIDGE_CMD_PATH = REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Services" / "LiveDiagnosticBridgeService.Commands.cs"
 MAIN_BRIDGE_PATH = REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.LiveBridge.cs"
 SETTINGS_STORE_PATH = REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Services" / "AppSettingsStore.cs"
+SETTINGS_BATCH_PATH = REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Services" / "AppSettingsStore.BatchAndHelpers.cs"
 SETTINGS_SCHEMA_PATH = REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Services" / "AppSettingsStore.Schema.cs"
 NEURAL_MODELS_PATH = REPO_ROOT / "CavernSamples" / "Reusable" / "Cavernize.Logic" / "Spatial" / "NeuralAudioModels.cs"
 ONNX_BRIDGE_PATH = REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Services" / "NativeOnnxRuntimeBridge.cs"
@@ -182,7 +183,11 @@ _RE_CONST_STR = re.compile(r'\bconst\s+string\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*"
 _RE_GET_KEYS = re.compile(r'prefs\.Get(?:Boolean|Int|Long|Float|String)\(\s*"([^"]+)"')
 _RE_READ_SS = re.compile(r'ReadStringSetPref\(\s*"([^"]+)"')
 _RE_CONTAINS = re.compile(r'prefs\.Contains\(\s*"([^"]+)"')
-_RE_PUT_KEYS = re.compile(r'\.Put(?:Boolean|Int|Long|Float|String)\(\s*"([^"]+)"')
+_RE_PUT_KEYS = re.compile(
+    r'(?:\.Put(?:Boolean|Int|Long|Float|String)|'
+    r'\bSet(?:Bool|Int|Long|Float|String)|'
+    r'\b(?:WriteStringSetPref|ModifyStringSetPref|RemovePref))\(\s*"([^"]+)"'
+)
 _RE_PROP = re.compile(r"(?m)^    public\s+([A-Za-z0-9_<>\[\]\.\?]+)\s+([A-Za-z0-9_]+)\s*(\{|=>)")
 _RE_SET_KW = re.compile(r"\bset\b")
 _RE_NOOP_SET = re.compile(r"\bset\s*\{\s*\}")
@@ -625,14 +630,17 @@ def parse_app_settings_store(cache: dict[Path, bytes] | None = None) -> tuple[li
     for cm in _RE_CONST_STR.finditer(src):
         const_map[cm.group(1)] = cm.group(2)
 
-    # Check put-only pref key drift (accounting for ReadStringSetPref & prefs.Contains)
-    get_keys = set(_RE_GET_KEYS.findall(src))
-    get_keys.update(_RE_READ_SS.findall(src))
-    get_keys.update(_RE_CONTAINS.findall(src))
-    put_keys = set(_RE_PUT_KEYS.findall(src))
+    batch_src = _get_text(SETTINGS_BATCH_PATH, cache) if SETTINGS_BATCH_PATH.is_file() else ""
+    combined_pref_src = src + "\n" + batch_src
+
+    # Check put-only pref key drift (accounting for ReadStringSetPref & prefs.Contains across both partials)
+    get_keys = set(_RE_GET_KEYS.findall(combined_pref_src))
+    get_keys.update(_RE_READ_SS.findall(combined_pref_src))
+    get_keys.update(_RE_CONTAINS.findall(combined_pref_src))
+    put_keys = set(_RE_PUT_KEYS.findall(combined_pref_src))
     put_only = sorted(put_keys - get_keys)
     if put_only:
-        errors.append(f"settings_schema: put-only drifted pref keys in AppSettingsStore.cs: {put_only}")
+        errors.append(f"settings_schema: put-only drifted pref keys in AppSettingsStore: {put_only}")
 
     props: list[SettingProp] = []
     for m in _RE_PROP.finditer(src):
