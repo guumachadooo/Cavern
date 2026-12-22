@@ -10130,6 +10130,42 @@ class TestV2310CacheAwareModelAdvisor(unittest.TestCase):
             self.assertEqual(ma.infer_next_handoff_model(repo, roadmap=str(bp), wave="W6", host_id="antigravity-termux")["recommended_model"], "Gemini Neon (High)")
 
 
+class TestV2311AsyncYieldAntiThoughtLeak(unittest.TestCase):
+    """Ensure no plugin rule/skill/hook instructs forced `empty reply (0 text)` async yields."""
+
+    def test_v2311_no_empty_reply_directives_and_clean_polling_guidance(self) -> None:
+        forbidden = ("empty reply (0 text", "+empty reply", "+ empty reply", "w/ empty reply")
+        for rel in (
+            "rules/AGENTS.md",
+            "skills/dynamic-planner/SKILL.md",
+            "hooks/planner_guard_polling.py",
+        ):
+            text = (PLUGIN_ROOT / rel).read_text(encoding="utf-8")
+            low = text.lower()
+            for bad in forbidden:
+                self.assertNotIn(bad, low, f"{rel} still contains `{bad}` which triggers Neon thought leakage")
+
+        rules_text = (PLUGIN_ROOT / "rules/AGENTS.md").read_text(encoding="utf-8")
+        self.assertIn("1 short status line", rules_text)
+        self.assertIn("[Background Task Notification]", rules_text)
+
+        with tempfile.TemporaryDirectory() as td, tempfile.TemporaryDirectory() as art:
+            repo = Path(td)
+            (repo / ".agents").mkdir(parents=True)
+            rc, err, deny_sched = run_hook(
+                "planner_guard_polling.py",
+                {
+                    "workspacePaths": [str(repo)],
+                    "artifactDirectoryPath": art,
+                    "toolCall": {"name": "schedule", "args": {"DurationSeconds": 15, "Prompt": "check build"}},
+                },
+            )
+            self.assertEqual(rc, 0, err)
+            self.assertEqual(deny_sched["decision"], "deny")
+            self.assertIn("brief 1-line status", deny_sched["reason"])
+            self.assertNotIn("w/ empty reply", deny_sched["reason"])
+
+
 def main() -> int:
     global FAST_MODE
     parser = argparse.ArgumentParser(description="Run Dynamic Fractal Planner regression tests.")
