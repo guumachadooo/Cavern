@@ -3105,6 +3105,380 @@
           "message": "run_w46_unit_tests.py must include behavioral test T89_W3"
         }
       ]
+    },
+    {
+      "id": "REG-W4-001",
+      "bug_ref": "W4/ServiceFirstPlayback",
+      "title": "Enforce Service-First CavernizePlaybackService, AudioFocusManager, BecomingNoisyReceiver, PartialWakeLockController, FocusDucking, MainActivity.OnDestroy preservation, and HeadlessPlaybackBridgeHost",
+      "domain": "media-native",
+      "severity": "CRITICAL",
+      "status": "frozen",
+      "immutable": true,
+      "mode": "offline",
+      "test_ref": "run_w46_unit_tests.py:PY_T47_W4_SERVICE_WORKER_FIREWALL + T91_W4_DuckGainAndPlaybackSlice",
+      "added_date": "2026-12-16",
+      "offline_checks": [
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Playback/CavernizePlaybackService.cs",
+          "pattern": "ForegroundService\\.TypeMediaPlayback[\\s\\S]{0,120}TypeMicrophone",
+          "message": "CavernizePlaybackService must declare TypeMediaPlayback | TypeMicrophone foreground service type"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Playback/CavernizePlaybackService.cs",
+          "pattern": "class\\s+CavernizePlaybackBinder\\s*(?:\\([^)]*\\))?\\s*:\\s*Binder",
+          "message": "CavernizePlaybackService must expose CavernizePlaybackBinder"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Playback/CavernizePlaybackService.cs",
+          "pattern": "public\\s+static\\s+void\\s+BindFromContext\\(",
+          "message": "CavernizePlaybackService must expose BindFromContext"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Playback/CavernizePlaybackService.cs",
+          "pattern": "public\\s+static\\s+void\\s+UnbindSafe\\(",
+          "message": "CavernizePlaybackService must expose UnbindSafe"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Playback/PlaybackStateManager.cs",
+          "pattern": "GetOrCreate\\(Context",
+          "message": "PlaybackStateManager must expose GetOrCreate(Context)"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Playback/PlaybackStateManager.cs",
+          "pattern": "ShouldPreserveEngineOnActivityDestroy",
+          "message": "PlaybackStateManager must expose ShouldPreserveEngineOnActivityDestroy"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Playback/PlaybackStateManager.cs",
+          "pattern": "AttachManagedComponents\\(",
+          "message": "PlaybackStateManager must expose AttachManagedComponents"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Playback/PlaybackStateManager.cs",
+          "pattern": "TryGetRetainedComponents\\(",
+          "message": "PlaybackStateManager must expose TryGetRetainedComponents"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Playback/AudioFocusManager.cs",
+          "pattern": "class\\s+AudioFocusManager",
+          "message": "AudioFocusManager must be defined under Playback/"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Playback/BecomingNoisyReceiver.cs",
+          "pattern": "class\\s+BecomingNoisyReceiver",
+          "message": "BecomingNoisyReceiver must be defined under Playback/"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Playback/PartialWakeLockController.cs",
+          "pattern": "class\\s+PartialWakeLockController",
+          "message": "PartialWakeLockController must be defined under Playback/"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Playback/HeadlessPlaybackBridgeHost.cs",
+          "pattern": "class\\s+HeadlessPlaybackBridgeHost",
+          "message": "HeadlessPlaybackBridgeHost must be defined under Playback/"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Audio/AndroidAudioOutput.FocusDucking.cs",
+          "pattern": "ApplyDuckGainRamp",
+          "message": "AndroidAudioOutput.FocusDucking.cs must implement ApplyDuckGainRamp"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/MainActivity.cs",
+          "pattern": "ShouldPreserveEngineOnActivityDestroy",
+          "message": "MainActivity.OnDestroy must consult ShouldPreserveEngineOnActivityDestroy before tearing down audio engine"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Playback/CavernizePlaybackService.cs",
+          "pattern": "StopFromBridge",
+          "message": "CavernizePlaybackService.cs must invoke StopFromBridge on service stop/task-removed"
+        }
+      ]
+    },
+    {
+      "id": "REG-W4-002",
+      "bug_ref": "W4/WorkerFirewall",
+      "title": "Enforce :worker process firewall (AndroidManifest :worker, <64KB WorkerIpcProtocol + SharedMemory/SharedPcmFrameDescriptor, WorkerJobCoordinator LinkToDeath, 0 Audio/NativeProAudioBridge refs in Worker/)",
+      "domain": "runtime-infra",
+      "severity": "CRITICAL",
+      "status": "frozen",
+      "immutable": true,
+      "mode": "offline",
+      "test_ref": "run_w46_unit_tests.py:PY_T47_W4_SERVICE_WORKER_FIREWALL + T90_W4_WorkerContractsAndMemoryGates",
+      "added_date": "2026-12-16",
+      "offline_checks": [
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Properties/AndroidManifest.xml",
+          "pattern": "(?:CavernizeWorkerService[\\s\\S]{0,200}android:process=\":worker\"|android:process=\":worker\"[\\s\\S]{0,200}CavernizeWorkerService)",
+          "message": "AndroidManifest.xml must declare CavernizeWorkerService in android:process=\":worker\""
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Properties/AndroidManifest.xml",
+          "pattern": "CavernizePlaybackService",
+          "message": "AndroidManifest.xml must declare CavernizePlaybackService"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Worker/WorkerIpcProtocol.cs",
+          "pattern": "MaxControlMessageBytes|65536",
+          "message": "WorkerIpcProtocol.cs must enforce <64KB control message limit"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Worker/WorkerIpcProtocol.cs",
+          "pattern": "SharedMemory|SharedPcmFrameDescriptor",
+          "message": "WorkerIpcProtocol.cs must support SharedMemory/SharedPcmFrameDescriptor transport"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Worker/CavernizeWorkerService.cs",
+          "pattern": "class\\s+CavernizeWorkerService",
+          "message": "CavernizeWorkerService.cs must define CavernizeWorkerService"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Worker/WorkerJobCoordinator.cs",
+          "pattern": "class\\s+WorkerJobCoordinator\\s*:\\s*IWorkerExecutionHost,\\s*IDisposable",
+          "message": "WorkerJobCoordinator must implement IWorkerExecutionHost, IDisposable"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Worker/WorkerJobCoordinator.cs",
+          "pattern": "LinkToDeath",
+          "message": "WorkerJobCoordinator must bind IBinder.LinkToDeath"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Worker/WorkerJobCoordinator.cs",
+          "pattern": "public\\s+static\\s+WorkerJobCoordinator\\s+GetShared\\(",
+          "message": "WorkerJobCoordinator must expose GetShared(Context)"
+        },
+        {
+          "kind": "file_forbids_regex",
+          "path": "CavernSamples/CavernizeAndroid/Worker/CavernizeWorkerService.cs",
+          "pattern": "AndroidAudioOutput|NativeProAudioBridge",
+          "message": "CavernizeWorkerService.cs must never reference AndroidAudioOutput or NativeProAudioBridge"
+        },
+        {
+          "kind": "file_forbids_regex",
+          "path": "CavernSamples/CavernizeAndroid/Worker/WorkerJobCoordinator.cs",
+          "pattern": "AndroidAudioOutput|NativeProAudioBridge",
+          "message": "WorkerJobCoordinator.cs must never reference AndroidAudioOutput or NativeProAudioBridge"
+        },
+        {
+          "kind": "file_forbids_regex",
+          "path": "CavernSamples/CavernizeAndroid/Worker/WorkerIpcProtocol.cs",
+          "pattern": "AndroidAudioOutput|NativeProAudioBridge",
+          "message": "WorkerIpcProtocol.cs must never reference AndroidAudioOutput or NativeProAudioBridge"
+        },
+        {
+          "kind": "file_forbids_regex",
+          "path": "CavernSamples/CavernizeAndroid/Worker/AndroidWorkerMemoryProbe.cs",
+          "pattern": "AndroidAudioOutput|NativeProAudioBridge",
+          "message": "AndroidWorkerMemoryProbe.cs must never reference AndroidAudioOutput or NativeProAudioBridge"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Worker/AndroidWorkerMemoryProbe.cs",
+          "pattern": "double\\.NaN",
+          "message": "AndroidWorkerMemoryProbe.cs must return double.NaN when PSS cannot be read so WorkerMemoryBudgetGuard fails closed"
+        }
+      ]
+    },
+    {
+      "id": "REG-W4-003",
+      "bug_ref": "W4/WorkerMemoryAndCrossProcessSafety",
+      "title": "Enforce 3-gate AndroidWorkerMemoryProbe (smaps_rollup, 0 /proc/pressure), NativeOnnxRuntimeBridge 3-gate wiring, AppLogger processTag isolation, atomic PID+GUID .tmp overwrite, and TrueHDDecoderService PID-aware cleanup",
+      "domain": "runtime-infra",
+      "severity": "CRITICAL",
+      "status": "frozen",
+      "immutable": true,
+      "mode": "offline",
+      "test_ref": "run_w46_unit_tests.py:PY_T47_W4_SERVICE_WORKER_FIREWALL + T90_W4_WorkerContractsAndMemoryGates",
+      "added_date": "2026-12-16",
+      "offline_checks": [
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Worker/AndroidWorkerMemoryProbe.cs",
+          "pattern": "class\\s+AndroidWorkerMemoryProbe\\s*:\\s*ILiveMemoryProbe",
+          "message": "AndroidWorkerMemoryProbe must implement ILiveMemoryProbe"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Worker/AndroidWorkerMemoryProbe.cs",
+          "pattern": "smaps_rollup",
+          "message": "AndroidWorkerMemoryProbe must read /proc/self/smaps_rollup"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Worker/AndroidWorkerMemoryProbe.cs",
+          "pattern": "public\\s+static\\s+MemoryGateDecision\\s+EvaluateGate\\(",
+          "message": "AndroidWorkerMemoryProbe must expose static EvaluateGate"
+        },
+        {
+          "kind": "file_forbids_regex",
+          "path": "CavernSamples/CavernizeAndroid/Worker/AndroidWorkerMemoryProbe.cs",
+          "pattern": "/proc/pressure",
+          "message": "AndroidWorkerMemoryProbe.cs must NEVER read /proc/pressure"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Services/NativeOnnxRuntimeBridge.cs",
+          "pattern": "WorkerMemoryGate\\.PreCreateSession",
+          "message": "NativeOnnxRuntimeBridge.cs must enforce WorkerMemoryGate.PreCreateSession"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Services/NativeOnnxRuntimeBridge.cs",
+          "pattern": "WorkerMemoryGate\\.PostExecutionProviderInit",
+          "message": "NativeOnnxRuntimeBridge.cs must enforce WorkerMemoryGate.PostExecutionProviderInit"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Services/NativeOnnxRuntimeBridge.cs",
+          "pattern": "WorkerMemoryGate\\.PreCpuFallbackEscalation",
+          "message": "NativeOnnxRuntimeBridge.cs must enforce WorkerMemoryGate.PreCpuFallbackEscalation"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Services/AppLogger.cs",
+          "pattern": "public\\s+static\\s+void\\s+Initialize\\s*\\(\\s*Context\\s+\\w+,\\s*string\\s+processTag\\s*=",
+          "message": "AppLogger.Initialize must accept processTag for :main vs :worker isolation"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Services/NeuralTrackCacheService.cs",
+          "pattern": "ProcessId[\\s\\S]{0,120}Guid\\.NewGuid[\\s\\S]{0,120}\\.tmp[\\s\\S]{0,400}(?:IOFile|File)\\.Move\\([^;]*overwrite:\\s*true",
+          "message": "NeuralTrackCacheService must use PID+GUID .tmp atomic File.Move(..., overwrite: true)"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Services/NeuralTrackCacheService.cs",
+          "pattern": "IsTempFileOwnedByOtherLiveProcess",
+          "message": "NeuralTrackCacheService.cs must guard *.tmp sweeps via IsTempFileOwnedByOtherLiveProcess"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Services/TrueHDDecoderService.cs",
+          "pattern": "ProcessId",
+          "message": "TrueHDDecoderService.cs must perform PID-aware temporary workdir cleanup"
+        }
+      ]
+    },
+    {
+      "id": "REG-W4-004",
+      "bug_ref": "W4/InProcessTestParallelization",
+      "title": "Enforce 0-extra-proc in-process parallel test harnesses (run_w46_unit_tests.py, run_audio_ground_truth.py, verify_universal.py ThreadPoolExecutor)",
+      "domain": "tests-qa",
+      "severity": "HIGH",
+      "status": "frozen",
+      "immutable": true,
+      "mode": "offline",
+      "test_ref": "run_w46_unit_tests.py:PY_T48_W4_INPROC_PARALLEL_DETERMINISM",
+      "added_date": "2026-12-16",
+      "offline_checks": [
+        {
+          "kind": "file_contains_regex",
+          "path": ".agents/scripts/run_w46_unit_tests.py",
+          "pattern": "max_workers\\s*=\\s*min\\(4,[\\s\\S]{0,200}ThreadPoolExecutor\\(max_workers=max_workers\\)",
+          "message": "run_w46_unit_tests.py must bound Python ThreadPoolExecutor to <=4 workers"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": ".agents/scripts/run_w46_unit_tests.py",
+          "pattern": "Parallel\\.ForEach\\(",
+          "message": "run_w46_unit_tests.py must parallelize C# tests via Parallel.ForEach"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": ".agents/scripts/run_w46_unit_tests.py",
+          "pattern": "CAVERN_TEST_SEQ",
+          "message": "run_w46_unit_tests.py must honor CAVERN_TEST_SEQ=1"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": ".agents/scripts/run_w46_unit_tests.py",
+          "pattern": "RunTest\\(\"T90_W4_",
+          "message": "run_w46_unit_tests.py must register T90_W4_WorkerContractsAndMemoryGates"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": ".agents/scripts/run_w46_unit_tests.py",
+          "pattern": "RunTest\\(\"T91_W4_",
+          "message": "run_w46_unit_tests.py must register T91_W4_DuckGainAndPlaybackSlice"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": ".agents/scripts/run_w46_unit_tests.py",
+          "pattern": "PY_T47_W4_SERVICE_WORKER_FIREWALL",
+          "message": "run_w46_unit_tests.py must register PY_T47_W4_SERVICE_WORKER_FIREWALL"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": ".agents/scripts/run_w46_unit_tests.py",
+          "pattern": "PY_T48_W4_INPROC_PARALLEL_DETERMINISM",
+          "message": "run_w46_unit_tests.py must register PY_T48_W4_INPROC_PARALLEL_DETERMINISM"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": ".agents/scripts/run_audio_ground_truth.py",
+          "pattern": "Parallel\\.ForEach\\(",
+          "message": "run_audio_ground_truth.py must parallelize C# suites via Parallel.ForEach"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": ".agents/scripts/run_audio_ground_truth.py",
+          "pattern": "ThreadPoolExecutor\\(max_workers=2\\)",
+          "message": "run_audio_ground_truth.py must run Python checks via ThreadPoolExecutor(max_workers=2)"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": ".agents/scripts/run_audio_ground_truth.py",
+          "pattern": "CAVERN_TEST_SEQ",
+          "message": "run_audio_ground_truth.py must honor CAVERN_TEST_SEQ=1"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": ".agents/plugins/dynamic-fractal-planner/scripts/verify_universal.py",
+          "pattern": "ThreadPoolExecutor",
+          "message": "verify_universal.py must use in-process ThreadPoolExecutor"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": ".agents/plugins/dynamic-fractal-planner/scripts/verify_universal.py",
+          "pattern": "VERIFY_SEQ",
+          "message": "verify_universal.py must honor VERIFY_SEQ=1"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": ".agents/plugins/dynamic-fractal-planner/scripts/verify_universal.py",
+          "pattern": "max_workers=min\\(4,",
+          "message": "verify_universal.py must bound ThreadPoolExecutor to max_workers=min(4, ...)"
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": ".agents/plugins/dynamic-fractal-planner/scripts/verify_universal.py",
+          "pattern": "_AddedLinesScope",
+          "message": "verify_universal.py must isolate get_added_lines memoization per run via _AddedLinesScope"
+        }
+      ]
     }
   ]
 }

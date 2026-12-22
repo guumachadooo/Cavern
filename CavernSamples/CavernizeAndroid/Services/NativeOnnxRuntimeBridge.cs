@@ -8,6 +8,9 @@ using System.Text.RegularExpressions;
 using Android.Content;
 
 using Cavernize.Logic.Spatial;
+using Cavernize.Logic.WorkerContracts;
+
+using CavernizeAndroid.Worker;
 
 using Path = System.IO.Path;
 
@@ -574,6 +577,20 @@ public sealed partial class NativeOnnxRuntimeBridge : INeuralInferenceRuntime, I
             PreferredQuantizationMode, modelBytes, preferredProvider, IsWebGpuOptimalModel(modelPath));
         EnsureSufficientMemoryForModel(modelPath, modelBytes, plannedQuant);
 
+        long totalModelBytes = ResolveTotalModelSizeBytes(modelPath, modelBytes);
+        double preCreateEstimatedMb = MemoryBudgetGovernor
+            .ComputeTensorMemoryProfile(totalModelBytes, NeuralModelCatalog.FindByFileNameOrId(modelPath), plannedQuant)
+            .TotalEstimatedLoadBytes / (1024.0 * 1024.0);
+        MemoryGateDecision preCreateGate = AndroidWorkerMemoryProbe.EvaluateGate(
+            appContext,
+            WorkerMemoryGate.PreCreateSession,
+            estimatedAdditionalMb: preCreateEstimatedMb,
+            governorCapMb: GetEffectiveGovernorCapMb());
+        if (!preCreateGate.Allowed) {
+            AppLogger.Warn($"ONNX 3-gate PSS blocked CreateSession for '{Path.GetFileName(modelPath)}': {preCreateGate.Reason}");
+            throw new InsufficientMemoryException(preCreateGate.Reason);
+        }
+
         lock (initLock) {
             if (disposeRequested) {
                 throw new ObjectDisposedException(nameof(NativeOnnxRuntimeBridge));
@@ -642,6 +659,27 @@ public sealed partial class NativeOnnxRuntimeBridge : INeuralInferenceRuntime, I
                 // Attempt cached quantized / QNN context / graph-opt load first; if unavailable or rejected, load original FP32 cleanly
                 bool canTryCachedFirst = hasValidQnnCtx || hasValidQuantCache || hasValidCachedOpt;
                 for (int attempt = canTryCachedFirst ? 0 : 1; attempt < 2; attempt++) {
+                    bool isCpuEscalation = c > 0 && candidate == NeuralExecutionProvider.Cpu;
+                    bool isRawFp32Fallback = attempt == 1 && canTryCachedFirst;
+                    if (isCpuEscalation || isRawFp32Fallback) {
+                        NeuralQuantizationMode fallbackQuant = isRawFp32Fallback
+                            ? NeuralQuantizationMode.Fp32
+                            : effectiveQuantMode;
+                        double fallbackEstimatedMb = MemoryBudgetGovernor
+                            .ComputeTensorMemoryProfile(totalModelBytes, NeuralModelCatalog.FindByFileNameOrId(modelPath), fallbackQuant)
+                            .TotalEstimatedLoadBytes / (1024.0 * 1024.0);
+                        MemoryGateDecision fallbackGate = AndroidWorkerMemoryProbe.EvaluateGate(
+                            appContext,
+                            WorkerMemoryGate.PreCpuFallbackEscalation,
+                            estimatedAdditionalMb: fallbackEstimatedMb,
+                            governorCapMb: GetEffectiveGovernorCapMb());
+                        if (!fallbackGate.Allowed) {
+                            AppLogger.Warn($"ONNX 3-gate PSS blocked fallback [{candidate}] attempt={attempt} for '{Path.GetFileName(modelPath)}': {fallbackGate.Reason}");
+                            lastErr = new InsufficientMemoryException(fallbackGate.Reason);
+                            break;
+                        }
+                    }
+
                     bool usingQnnCtx = attempt == 0 && hasValidQnnCtx;
                     bool usingQuantCache = attempt == 0 && !usingQnnCtx && hasValidQuantCache;
                     bool usingCachedOpt = attempt == 0 && !usingQnnCtx && !usingQuantCache && hasValidCachedOpt;
@@ -702,21 +740,42 @@ public sealed partial class NativeOnnxRuntimeBridge : INeuralInferenceRuntime, I
                         IntPtr st = fnCreateSession(ortEnv, loadPath, sessOpts, out IntPtr sessionHandle);
                         swCreate.Stop();
                         if (st == IntPtr.Zero && sessionHandle != IntPtr.Zero) {
-                            if (candidate == NeuralExecutionProvider.QnnHtp && QnnContextCacheEnabled && !usingQnnCtx && !string.IsNullOrEmpty(qnnCtxPath)) {
-                                OnnxQnnContextCacheManager.RecordCompiledContextMetadata(
-                                    appContext, qnnCtxPath, qnnSourcePath, loadedVersion, effectiveQuantMode);
+                            bool transferred = false;
+                            try {
+                                MemoryGateDecision postEpGate = AndroidWorkerMemoryProbe.EvaluateGate(
+                                    appContext,
+                                    WorkerMemoryGate.PostExecutionProviderInit,
+                                    estimatedAdditionalMb: 0.0,
+                                    governorCapMb: GetEffectiveGovernorCapMb());
+                                if (!postEpGate.Allowed) {
+                                    AppLogger.Warn($"ONNX 3-gate PSS aborted post-EP init [{activeEp}] for '{Path.GetFileName(modelPath)}': {postEpGate.Reason}");
+                                    throw new InsufficientMemoryException(postEpGate.Reason);
+                                }
+                                if (candidate == NeuralExecutionProvider.QnnHtp && QnnContextCacheEnabled && !usingQnnCtx && !string.IsNullOrEmpty(qnnCtxPath)) {
+                                    OnnxQnnContextCacheManager.RecordCompiledContextMetadata(
+                                        appContext, qnnCtxPath, qnnSourcePath, loadedVersion, effectiveQuantMode);
+                                }
+                                lock (initLock) {
+                                    lastActiveProvider = activeEp;
+                                }
+                                string cacheTag = usingQnnCtx
+                                    ? " [qnn-soc-ctx-hit]"
+                                    : (usingQuantCache ? $" [quant-{activePrecisionTag.ToLowerInvariant()}]" : (usingCachedOpt ? " [opt-cache-hit]" : ""));
+                                string memTag = ultraHeavy ? " [low-ram:no-arena+no-prepack]" : (memoryHeavy ? " [low-ram:no-arena]" : " [arena-shrink]");
+                                AppLogger.Info($"ONNX session ready [{activeEp}]{cacheTag}{memTag} threads={threads} init={swCreate.ElapsedMilliseconds}ms model='{Path.GetFileName(modelPath)}'");
+                                transferred = true;
+                                NativeOnnxSession session = new(this, modelPath, sessionHandle, activeEp, enableArenaShrinkage: !memoryHeavy);
+                                handoffComplete = true;
+                                return session;
+                            } finally {
+                                if (!transferred) {
+                                    try {
+                                        fnReleaseSession?.Invoke(sessionHandle);
+                                    } catch {
+                                        // Best-effort native session release on post-init abort
+                                    }
+                                }
                             }
-                            lock (initLock) {
-                                lastActiveProvider = activeEp;
-                            }
-                            string cacheTag = usingQnnCtx
-                                ? " [qnn-soc-ctx-hit]"
-                                : (usingQuantCache ? $" [quant-{activePrecisionTag.ToLowerInvariant()}]" : (usingCachedOpt ? " [opt-cache-hit]" : ""));
-                            string memTag = ultraHeavy ? " [low-ram:no-arena+no-prepack]" : (memoryHeavy ? " [low-ram:no-arena]" : " [arena-shrink]");
-                            AppLogger.Info($"ONNX session ready [{activeEp}]{cacheTag}{memTag} threads={threads} init={swCreate.ElapsedMilliseconds}ms model='{Path.GetFileName(modelPath)}'");
-                            NativeOnnxSession session = new(this, modelPath, sessionHandle, activeEp, enableArenaShrinkage: !memoryHeavy);
-                            handoffComplete = true;
-                            return session;
                         }
 
                         string errMsg = ReadAndReleaseStatus(st);
@@ -766,10 +825,19 @@ public sealed partial class NativeOnnxRuntimeBridge : INeuralInferenceRuntime, I
                message.Contains("buffer_manager", StringComparison.OrdinalIgnoreCase);
     }
 
-    internal bool TryRebuildSessionOnCpuAfterWebGpuLoss(string modelPath, out IntPtr newHandle, out string newEp, out bool enableArenaShrink) {
+    internal bool TryRebuildSessionOnCpuAfterWebGpuLoss(string modelPath, out IntPtr newHandle, out string newEp, out bool enableArenaShrink) =>
+        TryRebuildSessionOnCpuAfterWebGpuLoss(modelPath, out newHandle, out newEp, out enableArenaShrink, out _);
+
+    internal bool TryRebuildSessionOnCpuAfterWebGpuLoss(
+        string modelPath,
+        out IntPtr newHandle,
+        out string newEp,
+        out bool enableArenaShrink,
+        out string memoryGateDenialReason) {
         newHandle = IntPtr.Zero;
         newEp = "CPU (ARM64 KleidiAI)";
         enableArenaShrink = false;
+        memoryGateDenialReason = "";
         webGpuDeviceLostThisProcess = true;
         lock (initLock) {
             supportsWebGpu = false;
@@ -784,6 +852,20 @@ public sealed partial class NativeOnnxRuntimeBridge : INeuralInferenceRuntime, I
         IntPtr sessOpts = IntPtr.Zero;
         try {
             long modelBytes = new FileInfo(modelPath).Length;
+            long totalModelBytes = ResolveTotalModelSizeBytes(modelPath, modelBytes);
+            double cpuFallbackEstimatedMb = MemoryBudgetGovernor
+                .ComputeTensorMemoryProfile(totalModelBytes, NeuralModelCatalog.FindByFileNameOrId(modelPath), NeuralQuantizationMode.Fp32)
+                .TotalEstimatedLoadBytes / (1024.0 * 1024.0);
+            MemoryGateDecision cpuFallbackGate = AndroidWorkerMemoryProbe.EvaluateGate(
+                appContext,
+                WorkerMemoryGate.PreCpuFallbackEscalation,
+                estimatedAdditionalMb: cpuFallbackEstimatedMb,
+                governorCapMb: GetEffectiveGovernorCapMb());
+            if (!cpuFallbackGate.Allowed) {
+                memoryGateDenialReason = cpuFallbackGate.Reason;
+                AppLogger.Warn($"ONNX 3-gate PSS blocked WebGPU->CPU fallback for '{Path.GetFileName(modelPath)}': {cpuFallbackGate.Reason}");
+                return false;
+            }
             int headroomCap = Cavern.Neural.MvsepAntiArtifactPipeline.ComputeHeadroomWorkerCap(Environment.ProcessorCount);
             int threads = Math.Min(DetectPerformanceCoreCount(), headroomCap);
             bool memoryHeavy = IsMemoryHeavyModel(modelPath, modelBytes);
@@ -816,9 +898,31 @@ public sealed partial class NativeOnnxRuntimeBridge : INeuralInferenceRuntime, I
             }
             IntPtr st = fnCreateSession(ortEnv, modelPath, sessOpts, out IntPtr rebuilt);
             if (st == IntPtr.Zero && rebuilt != IntPtr.Zero) {
-                newHandle = rebuilt;
-                AppLogger.Info($"ONNX WebGPU recovery succeeded: switched '{Path.GetFileName(modelPath)}' transparently to [{newEp}] threads={threads}.");
-                return true;
+                bool transferred = false;
+                try {
+                    MemoryGateDecision postEpGate = AndroidWorkerMemoryProbe.EvaluateGate(
+                        appContext,
+                        WorkerMemoryGate.PostExecutionProviderInit,
+                        estimatedAdditionalMb: 0.0,
+                        governorCapMb: GetEffectiveGovernorCapMb());
+                    if (!postEpGate.Allowed) {
+                        memoryGateDenialReason = postEpGate.Reason;
+                        AppLogger.Warn($"ONNX 3-gate PSS aborted WebGPU->CPU post-EP init for '{Path.GetFileName(modelPath)}': {postEpGate.Reason}");
+                        return false;
+                    }
+                    newHandle = rebuilt;
+                    transferred = true;
+                    AppLogger.Info($"ONNX WebGPU recovery succeeded: switched '{Path.GetFileName(modelPath)}' transparently to [{newEp}] threads={threads}.");
+                    return true;
+                } finally {
+                    if (!transferred) {
+                        try {
+                            fnReleaseSession?.Invoke(rebuilt);
+                        } catch {
+                            // Best-effort native session release on post-init abort
+                        }
+                    }
+                }
             }
             string err = ReadAndReleaseStatus(st);
             AppLogger.Warn($"ONNX WebGPU->CPU recovery session creation failed: {err}");
@@ -831,6 +935,13 @@ public sealed partial class NativeOnnxRuntimeBridge : INeuralInferenceRuntime, I
                 fnReleaseSessionOptions?.Invoke(sessOpts);
             }
         }
+    }
+
+    double GetEffectiveGovernorCapMb() {
+        long latched = Interlocked.Read(ref latchedPssCapBytes);
+        return latched > 0L
+            ? Math.Min(latched / (1024.0 * 1024.0), WorkerMemoryBudgetGuard.HardCeilingMb)
+            : WorkerMemoryBudgetGuard.HardCeilingMb;
     }
 
     void EnsureSufficientMemoryForModel(

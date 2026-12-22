@@ -923,7 +923,7 @@ public sealed partial class AndroidAudioOutput : IDisposable {
             }
             return false;
         }
-        int retryWritten = WriteBlockZeroGc(frames);
+        int retryWritten = WriteBlockZeroGc(frames, applyDuckGain: false);
         if (retryWritten > 0) {
             audioTrackFramesWritten += retryWritten / 2;
             UpdateLegacyTrackLiveLatency(audioTrack);
@@ -1111,6 +1111,7 @@ public sealed partial class AndroidAudioOutput : IDisposable {
                         Volatile.Write(ref dspSampleRate, actualDspSr);
                         int hwFrames = ConvertDspToHardwareRate(floatRenderBuffer, rendered, actualDspSr, sr, out float[] hwBuf);
                         if (hwFrames > 0) {
+                            ApplyDuckGainRamp(hwBuf, hwFrames, sr);
                             spscRingHandoff.Write(hwBuf, 0, hwFrames);
                         }
                     } else if (spscRingHandoff.AvailableReadFrames == 0) {
@@ -1542,6 +1543,7 @@ public sealed partial class AndroidAudioOutput : IDisposable {
                 if (hwFrames <= 0) {
                     continue;
                 }
+                ApplyDuckGainRamp(hwBuf, hwFrames, safeHwSr);
                 int written;
                 lock (sinkIoLock) {
                     if (disposed || !running || activeBackend == ActiveProAudioBackendKind.LegacyAudioTrack) {
@@ -1584,7 +1586,7 @@ public sealed partial class AndroidAudioOutput : IDisposable {
         return wasPathB;
     }
 
-    int WriteBlockZeroGc(int frames) {
+    int WriteBlockZeroGc(int frames, bool applyDuckGain = true) {
         if (!running || disposed || !(engine.IsPlaying || engine.IsLiveMonitoringOrCalibrating)) {
             return 0;
         }
@@ -1606,6 +1608,9 @@ public sealed partial class AndroidAudioOutput : IDisposable {
             int hwFrames = ConvertDspToHardwareRate(floatRenderBuffer, frames, actualDspSr, safeHwSr, out float[] hwBuf);
             if (hwFrames <= 0) {
                 return 0;
+            }
+            if (applyDuckGain || !ReferenceEquals(hwBuf, floatRenderBuffer)) {
+                ApplyDuckGainRamp(hwBuf, hwFrames, safeHwSr);
             }
             srcBuf = hwBuf;
             totalSamples = hwFrames * 2;

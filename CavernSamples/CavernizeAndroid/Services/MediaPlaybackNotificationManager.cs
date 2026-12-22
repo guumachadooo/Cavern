@@ -5,6 +5,7 @@ using Android.Media;
 using Android.Media.Session;
 using Android.OS;
 
+using CavernizeAndroid.Playback;
 using CavernizeAndroid.Theme;
 using CavernizeAndroid.Views;
 
@@ -285,7 +286,7 @@ public sealed class MediaPlaybackNotificationManager : IDisposable {
                     if (needStart) {
                         serviceStartRequested = true;
                     }
-                } else if (wasPlaying && (instSnapshot != null || serviceStartRequested)) {
+                } else if (wasPlaying && !PlaybackStateManager.IsMicrophoneCaptureActive && (instSnapshot != null || serviceStartRequested)) {
                     needDetach = true;
                 }
             }
@@ -326,26 +327,124 @@ public sealed class MediaPlaybackNotificationManager : IDisposable {
         }
     }
 
+    public void RefreshForegroundServiceTypeForMic(bool micActive) {
+        if (disposed) {
+            return;
+        }
+        try {
+            bool playbackActive;
+            bool hadNotification;
+            bool hadInstance;
+            bool startRequested;
+            bool isPendingStop;
+            bool hasActiveNotif;
+            CavernizePlaybackService instSnapshot;
+            lock (ServiceStateLock) {
+                playbackActive = isPlaybackActive;
+                hadNotification = isNotificationPosted;
+                instSnapshot = activeInstance;
+                hadInstance = instSnapshot != null;
+                startRequested = serviceStartRequested;
+                isPendingStop = pendingStop;
+                hasActiveNotif = activeServiceNotification != null;
+            }
+
+            if (micActive || playbackActive) {
+                Notification notif = hasActiveNotif ? null : BuildNotification(currentIsPlaying);
+                lock (ServiceStateLock) {
+                    if (disposed) {
+                        return;
+                    }
+                    if (activeServiceNotification == null && notif != null) {
+                        activeServiceNotification = notif;
+                    }
+                    pendingStop = false;
+                    serviceStartRequested = true;
+                }
+                try {
+                    Intent svc = new(appContext, typeof(CavernizePlaybackService));
+                    svc.SetAction(CavernizePlaybackService.ActionStart);
+                    if (OperatingSystem.IsAndroidVersionAtLeast(26)) {
+                        appContext.StartForegroundService(svc);
+                    } else {
+                        appContext.StartService(svc);
+                    }
+                } catch (Exception ex) {
+                    lock (ServiceStateLock) {
+                        if (activeInstance == null) {
+                            serviceStartRequested = false;
+                        }
+                    }
+                    if (OperatingSystem.IsAndroidVersionAtLeast(31) && ex is ForegroundServiceStartNotAllowedException) {
+                        AppLogger.Warn($"CavernizePlaybackService.StartForegroundService(mic) restricted: {ex.Message}");
+                    } else {
+                        AppLogger.Warn($"CavernizePlaybackService.StartForegroundService(mic) failed: {ex.Message}");
+                    }
+                }
+            } else if ((hadInstance || startRequested) && !isPendingStop) {
+                if (hadNotification) {
+                    try {
+                        Intent detachIntent = new(appContext, typeof(CavernizePlaybackService));
+                        detachIntent.SetAction(CavernizePlaybackService.ActionDetach);
+                        appContext.StartService(detachIntent);
+                    } catch {
+                        if (instSnapshot != null) {
+                            Notification fallbackNotif = BuildNotification(false);
+                            mainHandler.Post(() => instSnapshot.DetachFromForeground(fallbackNotif));
+                        }
+                    }
+                } else {
+                    int stopStartId;
+                    lock (ServiceStateLock) {
+                        pendingStop = true;
+                        activeServiceNotification = null;
+                        instSnapshot = activeInstance;
+                        stopStartId = lastStartId;
+                    }
+                    if (instSnapshot != null) {
+                        mainHandler.Post(() => instSnapshot.StopFromManager(stopStartId));
+                    }
+                }
+            } else if (!micActive && !playbackActive && !hadNotification) {
+                try {
+                    notificationManager?.Cancel(NotificationId);
+                } catch {
+                    // Ignore
+                }
+            }
+        } catch (Exception ex) {
+            AppLogger.Warn($"MediaPlaybackNotificationManager.RefreshForegroundServiceTypeForMic: {ex.Message}");
+        }
+    }
+
     public void CancelNotification() {
-        CavernizePlaybackService svcToStop;
-        int stopStartId;
+        CavernizePlaybackService svcToStop = null;
+        int stopStartId = 0;
+        bool micActive;
         lock (ServiceStateLock) {
+            micActive = PlaybackStateManager.IsMicrophoneCaptureActive;
             isNotificationPosted = false;
             isPlaybackActive = false;
             lastNotifiedIsPlaying = false;
             lastNotifiedMetaKey = "";
-            activeServiceNotification = null;
-            pendingStop = true;
-            svcToStop = activeInstance;
-            stopStartId = lastStartId;
+            if (!micActive) {
+                activeServiceNotification = null;
+                pendingStop = true;
+                svcToStop = activeInstance;
+                stopStartId = lastStartId;
+            } else {
+                pendingStop = false;
+            }
         }
-        try {
-            notificationManager?.Cancel(NotificationId);
-        } catch {
-            // Ignore
-        }
-        if (svcToStop != null) {
-            mainHandler.Post(() => svcToStop.StopFromManager(stopStartId));
+        if (!micActive) {
+            try {
+                notificationManager?.Cancel(NotificationId);
+            } catch {
+                // Ignore
+            }
+            if (svcToStop != null) {
+                mainHandler.Post(() => svcToStop.StopFromManager(stopStartId));
+            }
         }
     }
 
@@ -557,209 +656,5 @@ public sealed class MediaPlaybackNotificationManager : IDisposable {
                     break;
             }
         }
-    }
-}
-
-[Service(Exported = false, ForegroundServiceType = Android.Content.PM.ForegroundService.TypeMediaPlayback)]
-public sealed class CavernizePlaybackService : Service {
-    internal const string ActionStart = "hu.sbence.cavern.cavernize.PLAYBACK_FGS_START";
-    internal const string ActionDetach = "hu.sbence.cavern.cavernize.PLAYBACK_FGS_DETACH";
-    internal const string ActionStop = "hu.sbence.cavern.cavernize.PLAYBACK_FGS_STOP";
-
-    public override IBinder OnBind(Intent intent) => null;
-
-    public override StartCommandResult OnStartCommand(Intent intent, StartCommandFlags flags, int startId) {
-        string action = intent?.Action;
-        bool isStopAction = string.Equals(action, ActionStop, StringComparison.Ordinal);
-        bool isDetachAction = string.Equals(action, ActionDetach, StringComparison.Ordinal);
-
-        Notification activeNotif;
-        bool shouldStop;
-        bool shouldDetach;
-        lock (MediaPlaybackNotificationManager.ServiceStateLock) {
-            MediaPlaybackNotificationManager.activeInstance = this;
-            MediaPlaybackNotificationManager.lastStartId = startId;
-            MediaPlaybackNotificationManager.serviceStartRequested = false;
-            if (isStopAction) {
-                MediaPlaybackNotificationManager.isPlaybackActive = false;
-                MediaPlaybackNotificationManager.pendingStop = true;
-            } else if (isDetachAction) {
-                MediaPlaybackNotificationManager.isPlaybackActive = false;
-            }
-            activeNotif = MediaPlaybackNotificationManager.activeServiceNotification;
-            shouldStop = isStopAction || intent == null || MediaPlaybackNotificationManager.pendingStop;
-            shouldDetach = !shouldStop && (isDetachAction || !MediaPlaybackNotificationManager.isPlaybackActive);
-        }
-
-        Notification notif = activeNotif ?? MediaPlaybackNotificationManager.BuildFallbackNotification(this);
-        bool fgOk = TryStartForegroundCompat(MediaPlaybackNotificationManager.NotificationId, notif);
-
-        if (shouldStop || !fgOk) {
-            lock (MediaPlaybackNotificationManager.ServiceStateLock) {
-                if (!MediaPlaybackNotificationManager.isPlaybackActive) {
-                    MediaPlaybackNotificationManager.pendingStop = false;
-                }
-            }
-            if (fgOk) {
-                StopForegroundCompat(removeNotification: true);
-            }
-            StopSelfCompat(startId);
-            return StartCommandResult.NotSticky;
-        }
-
-        if (shouldDetach) {
-            StopForegroundCompat(removeNotification: false);
-            return StartCommandResult.NotSticky;
-        }
-
-        return StartCommandResult.Sticky;
-    }
-
-    internal void DetachFromForeground(Notification updatedNotif) {
-        lock (MediaPlaybackNotificationManager.ServiceStateLock) {
-            if (MediaPlaybackNotificationManager.isPlaybackActive ||
-                MediaPlaybackNotificationManager.pendingStop ||
-                !ReferenceEquals(MediaPlaybackNotificationManager.activeInstance, this)) {
-                return;
-            }
-        }
-        StopForegroundCompat(removeNotification: false);
-    }
-
-    internal void StopFromManager(int expectedStartId) {
-        int startIdToStop;
-        lock (MediaPlaybackNotificationManager.ServiceStateLock) {
-            if (!MediaPlaybackNotificationManager.pendingStop ||
-                MediaPlaybackNotificationManager.isPlaybackActive ||
-                !ReferenceEquals(MediaPlaybackNotificationManager.activeInstance, this)) {
-                return;
-            }
-            MediaPlaybackNotificationManager.pendingStop = false;
-            startIdToStop = MediaPlaybackNotificationManager.lastStartId != 0
-                ? MediaPlaybackNotificationManager.lastStartId
-                : expectedStartId;
-        }
-        StopForegroundCompat(removeNotification: true);
-        StopSelfCompat(startIdToStop);
-    }
-
-    [System.Runtime.Versioning.SupportedOSPlatform("android34.0")]
-    public override void OnTimeout(int startId) {
-        if (OperatingSystem.IsAndroidVersionAtLeast(34)) {
-            base.OnTimeout(startId);
-        }
-        HandleServiceTimeout(startId, Android.Content.PM.ForegroundService.TypeShortService);
-    }
-
-    [System.Runtime.Versioning.SupportedOSPlatform("android35.0")]
-    public override void OnTimeout(int startId, Android.Content.PM.ForegroundService fgsType) {
-        if (OperatingSystem.IsAndroidVersionAtLeast(35)) {
-            base.OnTimeout(startId, fgsType);
-        }
-        HandleServiceTimeout(startId, fgsType);
-    }
-
-    void HandleServiceTimeout(int startId, Android.Content.PM.ForegroundService fgsType) {
-        AppLogger.Warn($"CavernizePlaybackService.OnTimeout(startId={startId}, fgsType={fgsType})");
-        lock (MediaPlaybackNotificationManager.ServiceStateLock) {
-            MediaPlaybackNotificationManager.isPlaybackActive = false;
-            MediaPlaybackNotificationManager.pendingStop = false;
-        }
-        StopForegroundCompat(removeNotification: true);
-        StopSelfCompat(startId);
-    }
-
-    [System.Runtime.Versioning.SupportedOSPlatform("android29.0")]
-    Android.Content.PM.ForegroundService ResolveForegroundServiceType() {
-        Android.Content.PM.ForegroundService fgsType = Android.Content.PM.ForegroundService.TypeMediaPlayback;
-        if (OperatingSystem.IsAndroidVersionAtLeast(35) &&
-            CheckSelfPermission("android.permission.FOREGROUND_SERVICE_MEDIA_PROCESSING") == Android.Content.PM.Permission.Granted) {
-            try {
-#pragma warning disable CS0618, CA1422
-                var info = PackageManager?.GetServiceInfo(
-                    new ComponentName(this, Java.Lang.Class.FromType(typeof(CavernizePlaybackService))),
-                    Android.Content.PM.PackageInfoFlags.MatchDefaultOnly);
-#pragma warning restore CS0618, CA1422
-                if (info != null && (info.ForegroundServiceType & Android.Content.PM.ForegroundService.TypeMediaProcessing) != 0) {
-                    fgsType |= Android.Content.PM.ForegroundService.TypeMediaProcessing;
-                }
-            } catch {
-                // Keep declared mediaPlayback type
-            }
-        }
-        return fgsType;
-    }
-
-    bool TryStartForegroundCompat(int id, Notification notification) {
-        try {
-            if (OperatingSystem.IsAndroidVersionAtLeast(29)) {
-                StartForeground(id, notification, ResolveForegroundServiceType());
-            } else {
-                StartForeground(id, notification);
-            }
-            return true;
-        } catch (Exception ex) {
-            if (OperatingSystem.IsAndroidVersionAtLeast(31) && ex is ForegroundServiceStartNotAllowedException) {
-                AppLogger.Warn($"CavernizePlaybackService.StartForeground blocked: {ex.Message}");
-                return false;
-            }
-            AppLogger.Warn($"CavernizePlaybackService.StartForeground failed: {ex.Message}");
-            return false;
-        }
-    }
-
-    void StopForegroundCompat(bool removeNotification) {
-        try {
-            if (OperatingSystem.IsAndroidVersionAtLeast(24)) {
-                StopForeground(removeNotification ? StopForegroundFlags.Remove : StopForegroundFlags.Detach);
-            } else {
-#pragma warning disable CS0618, CA1422
-                StopForeground(removeNotification);
-#pragma warning restore CS0618, CA1422
-            }
-        } catch {
-            // Ignore
-        }
-    }
-
-    void StopSelfCompat(int startId) {
-        try {
-            if (startId > 0) {
-                StopSelfResult(startId);
-            } else {
-                StopSelf();
-            }
-        } catch {
-            try {
-                StopSelf();
-            } catch {
-                // Ignore
-            }
-        }
-    }
-
-    public override void OnTaskRemoved(Intent rootIntent) {
-        int startId;
-        lock (MediaPlaybackNotificationManager.ServiceStateLock) {
-            MediaPlaybackNotificationManager.isPlaybackActive = false;
-            MediaPlaybackNotificationManager.pendingStop = true;
-            startId = MediaPlaybackNotificationManager.lastStartId;
-        }
-        MediaPlaybackNotificationManager.onTaskRemovedCallback?.Invoke();
-        StopForegroundCompat(removeNotification: true);
-        StopSelfCompat(startId);
-        base.OnTaskRemoved(rootIntent);
-    }
-
-    public override void OnDestroy() {
-        lock (MediaPlaybackNotificationManager.ServiceStateLock) {
-            if (ReferenceEquals(MediaPlaybackNotificationManager.activeInstance, this)) {
-                MediaPlaybackNotificationManager.activeInstance = null;
-                MediaPlaybackNotificationManager.lastStartId = 0;
-            }
-            MediaPlaybackNotificationManager.serviceStartRequested = false;
-            MediaPlaybackNotificationManager.pendingStop = false;
-        }
-        base.OnDestroy();
     }
 }

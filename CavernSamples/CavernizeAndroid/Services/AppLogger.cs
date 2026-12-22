@@ -41,6 +41,8 @@ public static class AppLogger {
     static string sharedLogPath;
     static string crashMarkerPath;
     static string pendingStartupCrashMarker;
+    static string activeProcessTag = "main";
+    static string activeTrimSuffix = ".trim.tmp";
     static bool initialized;
     static int mainManagedThreadId = -1;
 
@@ -104,6 +106,14 @@ public static class AppLogger {
     /// </summary>
     public static event Action<string, string, string, string> LineLogged;
 
+#nullable enable
+    /// <summary>
+    /// Optional cross-process log forwarding hook (e.g. <c>:worker</c> forwarding structured events to <c>:main</c>),
+    /// invoked strictly OUTSIDE <c>sync</c> with <c>(level, category, sanitizedMessage)</c>.
+    /// </summary>
+    public static Action<string, string, string>? ForwardWorkerLogHook { get; set; }
+#nullable restore
+
     public static string SharedLogPath {
         get {
             if (!string.IsNullOrEmpty(sharedLogPath) && File.Exists(sharedLogPath)) {
@@ -116,18 +126,37 @@ public static class AppLogger {
         }
     }
 
-    public static void Initialize(Context context) {
+    public static void Initialize(Context context, string processTag = "main") {
+        if (context == null) {
+            return;
+        }
         lock (sync) {
             if (mainManagedThreadId < 0) {
                 mainManagedThreadId = System.Environment.CurrentManagedThreadId;
             }
 
+            string requestedTag = NormalizeProcessTag(processTag);
+            if (string.Equals(requestedTag, "main", StringComparison.Ordinal) && IsWorkerProcess()) {
+                requestedTag = "worker";
+            }
+            if (!initialized) {
+                activeProcessTag = requestedTag;
+            } else if (!string.Equals(requestedTag, "main", StringComparison.Ordinal) &&
+                       string.Equals(activeProcessTag, "main", StringComparison.Ordinal)) {
+                activeProcessTag = requestedTag;
+            }
+
+            bool isMainProcess = string.Equals(activeProcessTag, "main", StringComparison.Ordinal);
+            string logFileName = isMainProcess ? "cavernize_log.txt" : "cavernize_worker_log.txt";
+            string crashMarkerFileName = isMainProcess ? "last_crash_marker.txt" : "last_worker_crash_marker.txt";
+            activeTrimSuffix = isMainProcess ? ".trim.tmp" : ".worker.trim.tmp";
+
             try {
                 string intDir = Path.Combine(context.FilesDir.AbsolutePath, "logs");
                 Directory.CreateDirectory(intDir);
                 ensuredDirs.Add(intDir);
-                internalLogPath = Path.Combine(intDir, "cavernize_log.txt");
-                crashMarkerPath = Path.Combine(intDir, "last_crash_marker.txt");
+                internalLogPath = Path.Combine(intDir, logFileName);
+                crashMarkerPath = Path.Combine(intDir, crashMarkerFileName);
             } catch {
                 // Keep best-effort internal log path
             }
@@ -136,7 +165,7 @@ public static class AppLogger {
                 string extDir = AndroidFileHelper.GetWorkingOutputDir(context, "Logs");
                 Directory.CreateDirectory(extDir);
                 ensuredDirs.Add(extDir);
-                sharedLogPath = Path.Combine(extDir, "cavernize_log.txt");
+                sharedLogPath = Path.Combine(extDir, logFileName);
             } catch {
                 sharedLogPath = internalLogPath;
             }
@@ -182,7 +211,7 @@ public static class AppLogger {
 
                 // Matches log_digest.py RUN_START_RE: ^[\d{4}-\d{2}-\d{2}...] === Session started ... ===
                 WriteSessionBannerLocked(
-                    $"Session started [sid={sessionId}] | Cavernize v{ver} (build {code}) | {Build.Manufacturer} {Build.Model} | Android {Build.VERSION.Release} (SDK {(int)Build.VERSION.SdkInt}) | ABI={abis} | CPU={cores}");
+                    $"Session started [sid={sessionId}] [proc:{activeProcessTag}] | Cavernize v{ver} (build {code}) | {Build.Manufacturer} {Build.Model} | Android {Build.VERSION.Release} (SDK {(int)Build.VERSION.SdkInt}) | ABI={abis} | CPU={cores}");
 
                 string memLine = BuildMemorySnapshotText(context);
                 string nativeLine = BuildNativeLibsAuditText(context);
@@ -478,7 +507,7 @@ public static class AppLogger {
             Interlocked.Exchange(ref cachedLogSizeBytes, 0);
             (string ver, long code) = AppUpdateService.GetInstalledVersion(context);
             WriteSessionBannerLocked(
-                $"Session started [sid={sessionId}] (Log reset) | Cavernize v{ver} (build {code}) | {Build.Manufacturer} {Build.Model}");
+                $"Session started [sid={sessionId}] [proc:{activeProcessTag}] (Log reset) | Cavernize v{ver} (build {code}) | {Build.Manufacturer} {Build.Model}");
         }
     }
 
@@ -593,13 +622,20 @@ public static class AppLogger {
 
     static void NotifyLineLogged(string level, string category, string safeMsg, string formattedLine) {
         Action<string, string, string, string> handler = LineLogged;
-        if (handler == null) {
-            return;
+        if (handler != null) {
+            try {
+                handler(level, category, safeMsg, formattedLine);
+            } catch {
+                // Never let subscriber failures affect logging
+            }
         }
-        try {
-            handler(level, category, safeMsg, formattedLine);
-        } catch {
-            // Never let subscriber failures affect logging
+        Action<string, string, string> workerHook = ForwardWorkerLogHook;
+        if (workerHook != null) {
+            try {
+                workerHook(level, category, safeMsg);
+            } catch {
+                // Never let subscriber failures affect logging
+            }
         }
     }
 
@@ -721,7 +757,7 @@ public static class AppLogger {
                 string text = System.Text.Encoding.UTF8.GetString(tailBuf, 0, read);
                 int nl = text.IndexOf('\n');
                 string trimmed = nl >= 0 && nl + 1 < text.Length ? text[(nl + 1)..] : text;
-                string tmpPath = path + ".trim.tmp";
+                string tmpPath = path + $".{System.Environment.ProcessId}.{Guid.NewGuid():N}{activeTrimSuffix}";
                 try {
                     File.WriteAllText(tmpPath, trimmed, System.Text.Encoding.UTF8);
                     File.Move(tmpPath, path, overwrite: true);
@@ -746,6 +782,61 @@ public static class AppLogger {
         } catch {
             // Avoid secondary failures during logging
         }
+    }
+
+    static bool IsWorkerProcess() {
+        try {
+            if (OperatingSystem.IsAndroidVersionAtLeast(28)) {
+                string procName = Android.App.Application.ProcessName;
+                if (!string.IsNullOrEmpty(procName) &&
+                    procName.Contains(":worker", StringComparison.OrdinalIgnoreCase)) {
+                    return true;
+                }
+            }
+        } catch {
+            // Fall back to /proc/self/cmdline
+        }
+        try {
+            if (File.Exists("/proc/self/cmdline")) {
+                byte[] raw = File.ReadAllBytes("/proc/self/cmdline");
+                if (raw.Length > 0) {
+                    int end = Array.IndexOf(raw, (byte)0);
+                    int len = end >= 0 ? end : raw.Length;
+                    if (len > 0) {
+                        string cmdline = Encoding.UTF8.GetString(raw, 0, len);
+                        if (cmdline.Contains(":worker", StringComparison.OrdinalIgnoreCase)) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        } catch {
+            // Best-effort process detection
+        }
+        return false;
+    }
+
+    static string NormalizeProcessTag(string processTag) {
+        if (string.IsNullOrWhiteSpace(processTag)) {
+            return "main";
+        }
+        string raw = processTag.Trim().TrimStart(':').Trim();
+        if (string.IsNullOrEmpty(raw) || string.Equals(raw, "main", StringComparison.OrdinalIgnoreCase)) {
+            return "main";
+        }
+        StringBuilder sb = new(raw.Length);
+        for (int i = 0; i < raw.Length; i++) {
+            char c = raw[i];
+            if (char.IsLetterOrDigit(c) || c == '_' || c == '-') {
+                sb.Append(char.ToLowerInvariant(c));
+            } else {
+                sb.Append('_');
+            }
+        }
+        string clean = sb.ToString().Trim('_');
+        return string.IsNullOrEmpty(clean) || string.Equals(clean, "main", StringComparison.Ordinal)
+            ? "main"
+            : clean;
     }
 
     static string GetThreadTag() {

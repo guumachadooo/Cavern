@@ -20,6 +20,7 @@ namespace CavernizeAndroid.Services;
 /// </summary>
 public sealed class NeuralTrackCacheService : INeuralTrackCache {
     const string FileExtension = ".ntc";
+    static readonly TimeSpan TempFileMinDeleteAge = TimeSpan.FromMinutes(10);
 
     readonly string cacheDir;
     readonly object cacheLock = new();
@@ -660,14 +661,11 @@ public sealed class NeuralTrackCacheService : INeuralTrackCache {
             }
 
             for (int attempt = 0; attempt < 2; attempt++) {
-                string tmpPath = destPath + $".{Guid.NewGuid():N}.tmp";
+                string tmpPath = destPath + $".{System.Environment.ProcessId}.{Guid.NewGuid():N}.tmp";
                 try {
                     NeuralTrackCacheCodec.WriteTrackFile(tmpPath, track, choreoTrack, CompressionMode, token);
                     token.ThrowIfCancellationRequested();
-                    if (IOFile.Exists(destPath)) {
-                        IOFile.Delete(destPath);
-                    }
-                    IOFile.Move(tmpPath, destPath);
+                    IOFile.Move(tmpPath, destPath, overwrite: true);
                     EvictToLimitLocked(maxBytes);
                     return;
                 } catch (System.OperationCanceledException) {
@@ -730,6 +728,9 @@ public sealed class NeuralTrackCacheService : INeuralTrackCache {
                     return;
                 }
                 foreach (string file in Directory.GetFiles(cacheDir)) {
+                    if (IsTempFileOwnedByOtherLiveProcess(file)) {
+                        continue;
+                    }
                     TryDeleteQuietly(file);
                 }
             } catch (Exception ex) {
@@ -784,9 +785,7 @@ public sealed class NeuralTrackCacheService : INeuralTrackCache {
                 return;
             }
             // Sweep any abandoned temp files first
-            foreach (string tmp in Directory.GetFiles(cacheDir, "*.tmp")) {
-                TryDeleteQuietly(tmp);
-            }
+            SweepStaleTempFilesLocked();
 
             List<FileInfo> entries = [];
             long totalBytes = 0L;
@@ -870,7 +869,18 @@ public sealed class NeuralTrackCacheService : INeuralTrackCache {
             if (!Directory.Exists(cacheDir)) {
                 return;
             }
+            DateTime nowUtc = DateTime.UtcNow;
             foreach (string tmp in Directory.GetFiles(cacheDir, "*.tmp")) {
+                if (IsTempFileOwnedByOtherLiveProcess(tmp)) {
+                    continue;
+                }
+                try {
+                    if (nowUtc - IOFile.GetLastWriteTimeUtc(tmp) < TempFileMinDeleteAge) {
+                        continue;
+                    }
+                } catch {
+                    continue;
+                }
                 TryDeleteQuietly(tmp);
             }
         } catch {
@@ -890,6 +900,40 @@ public sealed class NeuralTrackCacheService : INeuralTrackCache {
         }
         string safe = sb.Length > 0 ? sb.ToString() : "track";
         return IOPath.Combine(cacheDir, safe + FileExtension);
+    }
+
+    static bool IsTempFileOwnedByOtherLiveProcess(string path) {
+        if (string.IsNullOrEmpty(path)) {
+            return false;
+        }
+        string fileName = IOPath.GetFileName(path);
+        if (string.IsNullOrEmpty(fileName) || !fileName.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase)) {
+            return false;
+        }
+        ReadOnlySpan<char> stem = fileName.AsSpan(0, fileName.Length - 4);
+        int guidDot = stem.LastIndexOf('.');
+        if (guidDot <= 0) {
+            return false;
+        }
+        ReadOnlySpan<char> beforeGuid = stem[..guidDot];
+        int pidDot = beforeGuid.LastIndexOf('.');
+        if (pidDot < 0) {
+            return false;
+        }
+        if (!int.TryParse(
+                beforeGuid[(pidDot + 1)..],
+                System.Globalization.NumberStyles.Integer,
+                System.Globalization.CultureInfo.InvariantCulture,
+                out int pid) ||
+            pid <= 0 ||
+            pid == System.Environment.ProcessId) {
+            return false;
+        }
+        try {
+            return Directory.Exists($"/proc/{pid}");
+        } catch {
+            return false;
+        }
     }
 
     static long ClampBudget(long bytes) =>
@@ -984,7 +1028,7 @@ public sealed class NeuralTrackCacheService : INeuralTrackCache {
                 }
 
                 for (int attempt = 0; attempt < 2; attempt++) {
-                    string tmpPath = destPath + $".{Guid.NewGuid():N}.tmp";
+                    string tmpPath = destPath + $".{System.Environment.ProcessId}.{Guid.NewGuid():N}.tmp";
                     try {
                         using Stream src = cr.OpenInputStream(remote.Uri);
                         if (src == null) { errors++; break; }
@@ -997,8 +1041,7 @@ public sealed class NeuralTrackCacheService : INeuralTrackCache {
                         }
                         if (written <= 0L || NeuralTrackCacheCodec.PeekHeader(tmpPath) == null) { TryDeleteQuietly(tmpPath); errors++; break; }
                         lock (cacheLock) {
-                            if (IOFile.Exists(destPath)) IOFile.Delete(destPath);
-                            IOFile.Move(tmpPath, destPath);
+                            IOFile.Move(tmpPath, destPath, overwrite: true);
                             if (remote.LastModifiedMs > 0L) {
                                 try { IOFile.SetLastWriteTimeUtc(destPath, DateTimeOffset.FromUnixTimeMilliseconds(remote.LastModifiedMs).UtcDateTime); } catch { }
                             }

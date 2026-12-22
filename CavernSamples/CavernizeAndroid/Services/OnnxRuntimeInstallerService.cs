@@ -101,6 +101,12 @@ public static class OnnxRuntimeInstallerService {
         return dir;
     }
 
+    public static string GetPidScopedTempWorkDir(Context context) {
+        string dir = Path.Combine(GetTempWorkDir(context), $"p{System.Environment.ProcessId}_work");
+        Directory.CreateDirectory(dir);
+        return dir;
+    }
+
     public static string GetManagedLibraryPath(Context context) {
         string dir = GetRuntimeDir(context);
         return string.IsNullOrEmpty(dir) ? "" : Path.Combine(dir, "libonnxruntime.so");
@@ -795,15 +801,47 @@ public static class OnnxRuntimeInstallerService {
         try {
             string dir = Path.Combine(context.CacheDir.AbsolutePath, "neural_work");
             if (Directory.Exists(dir)) {
+                DateTime nowUtc = DateTime.UtcNow;
                 foreach (string f in Directory.GetFiles(dir)) {
-                    try { File.Delete(f); } catch { }
+                    try {
+                        if (nowUtc - File.GetLastWriteTimeUtc(f) > TimeSpan.FromMinutes(10)) {
+                            File.Delete(f);
+                        }
+                    } catch { }
                 }
                 foreach (string sub in Directory.GetDirectories(dir)) {
+                    if (IsOtherLivePidWorkDir(Path.GetFileName(sub))) {
+                        continue;
+                    }
                     try { Directory.Delete(sub, true); } catch { }
                 }
             }
         } catch {
             // Best-effort cleanup
+        }
+    }
+
+    static bool IsOtherLivePidWorkDir(string dirName) {
+        if (string.IsNullOrEmpty(dirName) || !dirName.StartsWith("p", StringComparison.OrdinalIgnoreCase)) {
+            return false;
+        }
+        int sep = dirName.IndexOf('_');
+        if (sep <= 1) {
+            return false;
+        }
+        if (!int.TryParse(
+                dirName.AsSpan(1, sep - 1),
+                System.Globalization.NumberStyles.Integer,
+                System.Globalization.CultureInfo.InvariantCulture,
+                out int otherPid) ||
+            otherPid <= 0 ||
+            otherPid == System.Environment.ProcessId) {
+            return false;
+        }
+        try {
+            return Directory.Exists($"/proc/{otherPid}");
+        } catch {
+            return false;
         }
     }
 

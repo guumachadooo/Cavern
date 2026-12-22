@@ -81,6 +81,9 @@ public static class TrueHDDecoderService {
             string thdRoot = Path.Combine(context.CacheDir.AbsolutePath, "truehdd_work");
             if (Directory.Exists(thdRoot)) {
                 foreach (string sub in Directory.GetDirectories(thdRoot)) {
+                    if (TryParseSessionPid(Path.GetFileName(sub), out int ownerPid) && IsOtherProcessAlive(ownerPid)) {
+                        continue;
+                    }
                     bool keepSub = keep.Any(k => k.StartsWith(Path.GetFullPath(sub), StringComparison.OrdinalIgnoreCase));
                     if (!keepSub) {
                         TryDeleteDirectory(sub);
@@ -91,8 +94,9 @@ public static class TrueHDDecoderService {
             // Best-effort cleanup
         }
 
-        CleanFolderFiles(Path.Combine(context.CacheDir.AbsolutePath, "decoded_fallback"), keep);
-        CleanFolderFiles(Path.Combine(context.CacheDir.AbsolutePath, "opened"), keep);
+        TimeSpan sharedFolderMinAge = TimeSpan.FromMinutes(10);
+        CleanFolderFiles(Path.Combine(context.CacheDir.AbsolutePath, "decoded_fallback"), keep, sharedFolderMinAge);
+        CleanFolderFiles(Path.Combine(context.CacheDir.AbsolutePath, "opened"), keep, sharedFolderMinAge);
         OnnxRuntimeInstallerService.CleanupTempCache(context);
     }
 
@@ -302,7 +306,7 @@ public static class TrueHDDecoderService {
         TruehddInstallerService.EnsureExecutable(truehddPath);
 
         string workRoot = GetWorkRoot(context);
-        string sessionDir = Path.Combine(workRoot, $"sess_{Guid.NewGuid():N}");
+        string sessionDir = Path.Combine(workRoot, $"sess_{System.Environment.ProcessId}_{Guid.NewGuid():N}");
         Directory.CreateDirectory(sessionDir);
 
         try {
@@ -609,22 +613,49 @@ public static class TrueHDDecoderService {
         return string.Join('\n', lines.TakeLast(Math.Min(maxLines, lines.Length)));
     }
 
-    static void CleanFolderFiles(string folder, HashSet<string> keep) {
+    static void CleanFolderFiles(string folder, HashSet<string> keep, TimeSpan? minAge = null) {
         try {
             if (!Directory.Exists(folder)) {
                 return;
             }
+            DateTime nowUtc = DateTime.UtcNow;
             foreach (string file in Directory.GetFiles(folder)) {
-                if (!keep.Contains(Path.GetFullPath(file))) {
-                    try {
-                        File.Delete(file);
-                    } catch {
-                        // Ignore locked temp file
+                if (keep.Contains(Path.GetFullPath(file))) {
+                    continue;
+                }
+                try {
+                    if (minAge.HasValue && nowUtc - File.GetLastWriteTimeUtc(file) <= minAge.Value) {
+                        continue;
                     }
+                    File.Delete(file);
+                } catch {
+                    // Ignore locked temp file
                 }
             }
         } catch {
             // Ignore
+        }
+    }
+
+    static bool TryParseSessionPid(string dirName, out int pid) {
+        pid = 0;
+        if (string.IsNullOrEmpty(dirName) || !dirName.StartsWith("sess_", StringComparison.OrdinalIgnoreCase)) {
+            return false;
+        }
+        string[] parts = dirName.Split('_', StringSplitOptions.RemoveEmptyEntries);
+        return parts.Length >= 3 &&
+               int.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out pid) &&
+               pid > 0;
+    }
+
+    static bool IsOtherProcessAlive(int pid) {
+        if (pid <= 0 || pid == System.Environment.ProcessId) {
+            return false;
+        }
+        try {
+            return Directory.Exists($"/proc/{pid}");
+        } catch {
+            return false;
         }
     }
 

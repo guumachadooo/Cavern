@@ -258,9 +258,14 @@ public static class OnnxQnnContextCacheManager {
             };
             string json = JsonSerializer.Serialize(meta);
             string metaPath = contextPath + ".meta.json";
-            string tmp = metaPath + ".tmp";
-            File.WriteAllText(tmp, json, Encoding.UTF8);
-            File.Move(tmp, metaPath, overwrite: true);
+            string tmp = metaPath + $".{System.Environment.ProcessId}.{Guid.NewGuid():N}.tmp";
+            try {
+                File.WriteAllText(tmp, json, Encoding.UTF8);
+                File.Move(tmp, metaPath, overwrite: true);
+            } catch {
+                TryDeleteQuietly(tmp);
+                throw;
+            }
 
             lock (CacheLock) {
                 EvictDirectoryLruLocked(GetQnnCacheDir(context), MaxQnnCacheBytes);

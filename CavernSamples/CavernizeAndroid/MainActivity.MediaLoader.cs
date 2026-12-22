@@ -24,6 +24,7 @@ using Cavernize.Logic.Rendering;
 
 using CavernizeAndroid.Audio;
 using CavernizeAndroid.Language;
+using CavernizeAndroid.Playback;
 using CavernizeAndroid.Services;
 using CavernizeAndroid.Theme;
 using CavernizeAndroid.Views;
@@ -102,7 +103,7 @@ public partial class MainActivity {
                 file = OpenAudioFileResilient(resolved, out newFallbackSessionDir);
 
                 RunOnUiThread(() => {
-                    if (uiDestroyed || myGen != Volatile.Read(ref variantSwitchGeneration)) {
+                    if (!IsActiveUiOwner() || myGen != Volatile.Read(ref variantSwitchGeneration)) {
                         DisposeBitmapSafe(extractedMeta);
                         OffloadBackgroundCleanup(oldFile: file, oldDir1: newFallbackSessionDir);
                         return;
@@ -548,7 +549,7 @@ public partial class MainActivity {
                 }
                 file = OpenAudioFileResilient(path, out fallbackDir);
                 RunOnUiThread(() => {
-                    if (uiDestroyed || myGen != Volatile.Read(ref variantSwitchGeneration)) {
+                    if (!IsActiveUiOwner() || myGen != Volatile.Read(ref variantSwitchGeneration)) {
                         DisposeBitmapSafe(meta);
                         OffloadBackgroundCleanup(oldFile: file, oldDir1: fallbackDir);
                         return;
@@ -620,7 +621,7 @@ public partial class MainActivity {
                 file = OpenAudioFileResilient(path, out newFallbackSessionDir);
                 RunOnUiThread(() => {
                     try {
-                        if (uiDestroyed || myGen != Volatile.Read(ref variantSwitchGeneration)) {
+                        if (!IsActiveUiOwner() || myGen != Volatile.Read(ref variantSwitchGeneration)) {
                             DisposeBitmapSafe(meta);
                             OffloadBackgroundCleanup(oldFile: file, oldDir1: newFallbackSessionDir);
                             tcs.TrySetResult((false, "Load superseded or MainActivity destroyed."));
@@ -893,7 +894,8 @@ public partial class MainActivity {
                                     updateLosslessReference: true,
                                     armLgsrStandbyDelay: armStandby);
                                 lastLoudnessMeasuredPath = targetResolvedPath ?? "";
-                                if (uiDestroyed || myGen != Volatile.Read(ref variantSwitchGeneration)) {
+                                bool engineRetained = playbackStateManager != null && ReferenceEquals(playbackStateManager.Engine, playerEngine);
+                                if (!(uiDestroyed && engineRetained) && (uiDestroyed || myGen != Volatile.Read(ref variantSwitchGeneration))) {
                                     try { if (playerEngine != null) playerEngine.IsPlaying = false; } catch { }
                                     swapped = false;
                                 } else {
@@ -924,8 +926,42 @@ public partial class MainActivity {
                 }
 
                 RunOnUiThread(() => {
-                    if (uiDestroyed || myGen != Volatile.Read(ref variantSwitchGeneration) || readyTrack == null) {
-                        DisposeBitmapSafe(meta);
+                    if (!IsActiveUiOwner() || myGen != Volatile.Read(ref variantSwitchGeneration) || readyTrack == null) {
+                        bool engineRetainedNow = playbackStateManager != null && ReferenceEquals(playbackStateManager.Engine, playerEngine);
+                        bool canUpdateRetained = swapped && uiDestroyed && engineRetainedNow && playbackStateManager.IsCurrentOwner(playbackOwnerToken);
+                        if (canUpdateRetained) {
+                            playbackStateManager.TryGetRetainedMediaState(out RetainedMediaSessionState prevRetained);
+                            MediaArtworkMetadata nextMeta = meta ?? currentMediaMeta ?? prevRetained?.CurrentMediaMeta;
+                            Bitmap nextArt = nextMeta?.ArtworkBitmap;
+                            Bitmap prevArt = prevMetaSnap?.ArtworkBitmap;
+                            if (prevArt != null && !ReferenceEquals(prevArt, nextArt) && !prevArt.IsRecycled) {
+                                try { prevArt.Dispose(); } catch { }
+                                prevMetaSnap.ArtworkBitmap = null;
+                            }
+                            Bitmap prevRetArt = prevRetained?.CurrentMediaMeta?.ArtworkBitmap;
+                            if (prevRetArt != null && !ReferenceEquals(prevRetArt, nextArt) && !ReferenceEquals(prevRetArt, prevArt) && !prevRetArt.IsRecycled) {
+                                try { prevRetArt.Dispose(); } catch { }
+                                prevRetained.CurrentMediaMeta.ArtworkBitmap = null;
+                            }
+                            LoadedFile = newFile;
+                            selectedTrack = bestTrack;
+                            decodedTrueHDTrack = newDecodedTrueHD;
+                            activeTrueHDSessionDir = newTrueHDSession;
+                            activeFallbackSessionDir = newFallbackDir;
+                            currentMediaMeta = nextMeta;
+                            currentMediaUri = targetVariant.ContentUri;
+                            playbackStateManager.SaveRetainedMediaState(new RetainedMediaSessionState(
+                                newFile,
+                                bestTrack,
+                                newDecodedTrueHD,
+                                newTrueHDSession,
+                                newFallbackDir,
+                                preboundTwin ?? activeTwinSnap ?? prevRetained?.ActiveLosslessTwin,
+                                nextMeta,
+                                targetVariant.ContentUri), playbackOwnerToken);
+                        } else {
+                            DisposeBitmapSafe(meta);
+                        }
                         if (!swapped) {
                             OffloadBackgroundCleanup(
                                 oldFile: newFile,
@@ -933,33 +969,59 @@ public partial class MainActivity {
                                 oldDir1: newTrueHDSession,
                                 oldDir2: newFallbackDir);
                         } else {
+                            RetainedMediaSessionState liveRetained = null;
+                            if (uiDestroyed && engineRetainedNow && !canUpdateRetained) {
+                                playbackStateManager.TryGetRetainedMediaState(out liveRetained);
+                                MediaArtworkMetadata nextMeta = meta ?? currentMediaMeta ?? liveRetained?.CurrentMediaMeta;
+                                RetainedMediaSessionState handedOff = new(
+                                    newFile,
+                                    bestTrack,
+                                    newDecodedTrueHD,
+                                    newTrueHDSession,
+                                    newFallbackDir,
+                                    preboundTwin ?? activeTwinSnap ?? liveRetained?.ActiveLosslessTwin,
+                                    nextMeta,
+                                    targetVariant.ContentUri);
+                                playbackStateManager.ApplyExternalMediaSwap(handedOff);
+                                LoadedFile = newFile;
+                                selectedTrack = bestTrack;
+                                decodedTrueHDTrack = newDecodedTrueHD;
+                                activeTrueHDSessionDir = newTrueHDSession;
+                                activeFallbackSessionDir = newFallbackDir;
+                            }
                             // playerEngine already bound newFile/newDecodedTrueHD -> NEVER dispose them while alive; only clean detached old handles
                             ExternalDecodedTrack staleDecoded = (swappedOldDecoded != null &&
                                 !ReferenceEquals(swappedOldDecoded, decodedTrueHDTrack) &&
                                 !ReferenceEquals(swappedOldDecoded, newDecodedTrueHD) &&
+                                !ReferenceEquals(swappedOldDecoded, liveRetained?.DecodedTrueHDTrack) &&
                                 !IsSessionProtectedByQueue(swappedOldTrueHDSession))
                                 ? swappedOldDecoded
                                 : null;
                             AudioFile staleFile = (swappedOldFile != null &&
                                 !ReferenceEquals(swappedOldFile, LoadedFile) &&
                                 !ReferenceEquals(swappedOldFile, newFile) &&
+                                !ReferenceEquals(swappedOldFile, liveRetained?.LoadedFile) &&
                                 renderQueue.Jobs.FirstOrDefault(x => x.IsUsingFile(swappedOldFile)) == null)
                                 ? swappedOldFile
                                 : null;
                             string staleTrueHd = (!string.IsNullOrEmpty(swappedOldTrueHDSession) &&
                                 !string.Equals(swappedOldTrueHDSession, activeTrueHDSessionDir, StringComparison.Ordinal) &&
                                 !string.Equals(swappedOldTrueHDSession, newTrueHDSession, StringComparison.Ordinal) &&
+                                !string.Equals(swappedOldTrueHDSession, liveRetained?.ActiveTrueHDSessionDir, StringComparison.Ordinal) &&
                                 !IsSessionProtectedByQueue(swappedOldTrueHDSession))
                                 ? swappedOldTrueHDSession
                                 : null;
                             string staleFallback = (!string.IsNullOrEmpty(swappedOldFallback) &&
                                 !string.Equals(swappedOldFallback, activeFallbackSessionDir, StringComparison.Ordinal) &&
                                 !string.Equals(swappedOldFallback, newFallbackDir, StringComparison.Ordinal) &&
+                                !string.Equals(swappedOldFallback, liveRetained?.ActiveFallbackSessionDir, StringComparison.Ordinal) &&
                                 !IsSessionProtectedByQueue(swappedOldFallback))
                                 ? swappedOldFallback
                                 : null;
-                            OffloadBackgroundCleanup(oldFile: staleFile, oldDecoded: staleDecoded, oldDir1: staleTrueHd, oldDir2: staleFallback);
-                            if (uiDestroyed) {
+                            if (!(uiDestroyed && engineRetainedNow && !canUpdateRetained)) {
+                                OffloadBackgroundCleanup(oldFile: staleFile, oldDecoded: staleDecoded, oldDir1: staleTrueHd, oldDir2: staleFallback);
+                            }
+                            if (uiDestroyed && !engineRetainedNow) {
                                 var leaked = TakeEngineOwnedResources();
                                 OffloadBackgroundCleanup(
                                     oldFile: leaked.oldFile,
@@ -1013,6 +1075,7 @@ public partial class MainActivity {
                     currentMediaUri = targetVariant.ContentUri;
                     SyncTrackLyricsMoodToEngine();
                     SetLiveTrackSourceItems();
+                    SyncRetainedMediaStateToService();
 
                     // Keep current stage mode (Cover or Lyrics) intact without flashing
                     if (sameSong && meta?.HasVideo != true && musicStageMode != PlayerStageMode.Video) {
@@ -1020,8 +1083,29 @@ public partial class MainActivity {
                     }
 
                     if (wasPlaying && !playerEngine.IsPlaying) {
-                        playerEngine.IsPlaying = true;
-                        audioOutput.Start();
+                        bool focusOk = playbackStateManager == null || playbackStateManager.PrepareForPlaybackStart(
+                            playerEngine.CurrentSeconds,
+                            playerEngine.TotalSeconds,
+                            currentMediaUri?.ToString() ?? LoadedFile?.Path,
+                            currentMediaMeta?.Title,
+                            audioDeviceProfileManager?.CurrentDevice?.DisplayName,
+                            audioOutput?.Diagnostics.SampleRate ?? 48000);
+                        if (focusOk) {
+                            playerEngine.IsPlaying = true;
+                            audioOutput.Start();
+                        } else {
+                            AppLogger.Warn("AUDIO", "SwitchActiveTrackVariant: audio focus denied by system.");
+                        }
+                    } else if (playerEngine.IsPlaying) {
+                        playbackStateManager?.NotifyPlaybackStateChanged(
+                            true,
+                            playerEngine.CurrentSeconds,
+                            playerEngine.TotalSeconds,
+                            currentMediaUri?.ToString() ?? LoadedFile?.Path,
+                            currentMediaMeta?.Title,
+                            audioDeviceProfileManager?.CurrentDevice?.DisplayName,
+                            audioOutput?.Diagnostics.SampleRate ?? 48000,
+                            hasSession: true);
                     }
                     if (meta?.HasVideo == true) {
                         musicVideoStage?.SeekTo(liveSec);
@@ -1038,6 +1122,9 @@ public partial class MainActivity {
                         !string.IsNullOrWhiteSpace(meta?.Album) ? meta.Album : readyTrack.FormatHeader,
                         playerEngine.TotalSeconds,
                         meta?.ArtworkBitmap);
+                    if (wasPlaying || playerEngine.IsPlaying) {
+                        mediaNotification?.UpdatePlaybackState(playerEngine.IsPlaying, playerEngine.CurrentSeconds, showNotification: true);
+                    }
 
                     RebuildInlineTrackList();
                     RefreshConverterTrackInfo();
@@ -1052,6 +1139,7 @@ public partial class MainActivity {
                         lastLgsrSyncedPath = targetResolvedPath;
                         lastLgsrSyncedConfigHash = lgsrCfgHash;
                         playerEngine.LgsrStage.SetActiveTrackLosslessStatus(false);
+                        SyncRetainedMediaStateToService();
                         RefreshLgsrUi();
                     } else {
                         StartLosslessTwinDiscoveryAsync(readyTrack, startupDelayMs: wasPlaying ? 4500 : 1200);
@@ -1194,6 +1282,7 @@ public partial class MainActivity {
 
         // Track current engine-owned handles AFTER StopPlayback & SelectedTrack binding
         SwapEngineOwnedResources(file, decodedTrueHDTrack, activeFallbackSessionDir, activeTrueHDSessionDir);
+        SyncRetainedMediaStateToService();
 
         // D7: deterministically dispose superseded container/file handles off-UI AFTER playerEngine stopped/detached
         ExternalDecodedTrack supersededDecoded = (prevDecoded != null && !ReferenceEquals(prevDecoded, decodedTrueHDTrack) && !IsSessionProtectedByQueue(prevTrueHDSession))
@@ -1240,12 +1329,13 @@ public partial class MainActivity {
             _ = Task.Run(() => {
                 MediaArtworkMetadata extracted = MediaMetadataHelper.Extract(this, null, extractPath, extractName);
                 RunOnUiThread(() => {
-                    if (uiDestroyed || LoadedFile != targetFile) {
+                    if (!IsActiveUiOwner() || LoadedFile != targetFile) {
                         DisposeBitmapSafe(extracted);
                         return;
                     }
                     MediaArtworkMetadata stale = currentMediaMeta;
                     currentMediaMeta = extracted;
+                    SyncRetainedMediaStateToService();
                     SetWorkspaceHeaderText(!string.IsNullOrWhiteSpace(extracted?.Title)
                         ? extracted.Title
                         : Path.GetFileName(targetFile.Path));
@@ -1435,6 +1525,7 @@ public partial class MainActivity {
         SetWorkspaceHeaderText(S["SelectFilePill"]);
         SetWorkspaceSummaryText("");
         mediaNotification?.CancelNotification();
+        SyncRetainedMediaStateToService();
         RefreshMusicPlayerUi();
         Bitmap oldBmp = oldMeta?.ArtworkBitmap;
         if (oldBmp != null && !ReferenceEquals(oldBmp, currentMediaMeta?.ArtworkBitmap) && !oldBmp.IsRecycled) {
@@ -1675,6 +1766,7 @@ public partial class MainActivity {
             RefreshConverterTrackInfo();
             RebuildInlineTrackList();
             RefreshNeuralPrepUi();
+            SyncRetainedMediaStateToService();
             return;
         }
 
@@ -1694,6 +1786,7 @@ public partial class MainActivity {
             RefreshConverterTrackInfo();
             RefreshContainerOptions();
             RefreshMusicPlayerUi();
+            SyncRetainedMediaStateToService();
             if (!suppressAutoTrueHDPrepare) {
                 PrepareSelectedTrueHDTrackAsync(selectedTrack, autoPlayAfter: shouldAutoPlay);
             }

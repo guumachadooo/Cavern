@@ -392,7 +392,7 @@ public sealed partial class MainActivity {
                 playerEngine.Seek(initialSeekSec);
             }
             RunOnUiThread(() => {
-                if (uiDestroyed || ct.IsCancellationRequested || myGen != Volatile.Read(ref trackBindGeneration) ||
+                if (!IsActiveUiOwner() || ct.IsCancellationRequested || myGen != Volatile.Read(ref trackBindGeneration) ||
                     GetActiveTrack() != activeTrack) {
                     return;
                 }
@@ -442,6 +442,7 @@ public sealed partial class MainActivity {
         TryLoadCachedSongVocalDnaAsync(activeTrack, startupDelayMs: 1500);
         TryAutoBindCachedNeuralStemsAsync(activeTrack, startupDelayMs: 1800);
         ScheduleNextTrackLoudnessPreScan(activeSourcePath);
+        SyncRetainedMediaStateToService();
         NotifyUiDomainChanged(
             UiStateDomain.Room3D | UiStateDomain.Playback | UiStateDomain.StudioExport | UiStateDomain.Neural | UiStateDomain.Upmix,
             immediate: true);
@@ -492,14 +493,40 @@ public sealed partial class MainActivity {
                 if (sec > 0) {
                     playerEngine.Seek(sec);
                 }
-                if (wasPlaying) {
-                    playerEngine.IsPlaying = true;
-                }
                 RunOnUiThread(() => {
-                    if (uiDestroyed || ct.IsCancellationRequested || myGen != Volatile.Read(ref trackBindGeneration)) {
+                    if (!IsActiveUiOwner() || ct.IsCancellationRequested || myGen != Volatile.Read(ref trackBindGeneration)) {
                         return;
                     }
                     SetLiveTrackSourceItems();
+                    if (wasPlaying) {
+                        bool focusOk = playbackStateManager == null || playbackStateManager.PrepareForPlaybackStart(
+                            playerEngine.CurrentSeconds,
+                            playerEngine.TotalSeconds,
+                            currentMediaUri?.ToString() ?? LoadedFile?.Path,
+                            currentMediaMeta?.Title,
+                            audioDeviceProfileManager?.CurrentDevice?.DisplayName,
+                            audioOutput?.Diagnostics.SampleRate ?? 48000);
+                        if (focusOk) {
+                            playerEngine.IsPlaying = true;
+                            audioOutput?.Start();
+                            mediaNotification?.UpdatePlaybackState(true, playerEngine.CurrentSeconds, showNotification: true);
+                        } else {
+                            AppLogger.Warn("AUDIO", "ReattachPlayerTrackV42: audio focus denied by system.");
+                            mediaNotification?.UpdatePlaybackState(false, playerEngine.CurrentSeconds, showNotification: true);
+                        }
+                    } else {
+                        playbackStateManager?.NotifyPlaybackStateChanged(
+                            false,
+                            playerEngine.CurrentSeconds,
+                            playerEngine.TotalSeconds,
+                            currentMediaUri?.ToString() ?? LoadedFile?.Path,
+                            currentMediaMeta?.Title,
+                            audioDeviceProfileManager?.CurrentDevice?.DisplayName,
+                            audioOutput?.Diagnostics.SampleRate ?? 48000,
+                            hasSession: true);
+                    }
+                    SyncRetainedMediaStateToService();
+                    SyncPlaybackUi(playerEngine.IsPlaying, playerEngine.HeardSeconds, playerEngine.TotalSeconds);
                     NotifyUiDomainChanged(
                         UiStateDomain.Room3D | UiStateDomain.StudioExport | UiStateDomain.Upmix,
                         immediate: true);

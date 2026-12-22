@@ -1257,9 +1257,26 @@ public partial class MainActivity {
             double heardSec = playerEngine?.HeardSeconds ?? playerEngine?.CurrentSeconds ?? 0;
             SyncPlaybackUi(false, heardSec, playerEngine.TotalSeconds);
             mediaNotification?.UpdatePlaybackState(false, playerEngine.CurrentSeconds, showNotification: true);
+            playbackStateManager?.NotifyUserPaused(
+                playerEngine.CurrentSeconds,
+                playerEngine.TotalSeconds,
+                currentMediaUri?.ToString() ?? LoadedFile?.Path,
+                currentMediaMeta?.Title,
+                audioDeviceProfileManager?.CurrentDevice?.DisplayName,
+                audioOutput?.Diagnostics.SampleRate ?? 48000);
         } else {
             if (playerEngine.TotalSeconds > 0 && playerEngine.CurrentSeconds >= playerEngine.TotalSeconds - 0.05) {
                 playerEngine.Seek(0);
+            }
+            if (playbackStateManager != null && !playbackStateManager.PrepareForPlaybackStart(
+                playerEngine.CurrentSeconds,
+                playerEngine.TotalSeconds,
+                currentMediaUri?.ToString() ?? LoadedFile?.Path,
+                currentMediaMeta?.Title,
+                audioDeviceProfileManager?.CurrentDevice?.DisplayName,
+                audioOutput?.Diagnostics.SampleRate ?? 48000)) {
+                AppLogger.Warn("AUDIO", "TogglePlayPause: audio focus denied by system.");
+                return;
             }
             playerEngine.IsPlaying = true;
             audioOutput.Start();
@@ -1271,6 +1288,7 @@ public partial class MainActivity {
 
     void StopPlayback() {
         StopStudioPerformanceRecording(autoSelectInExport: false);
+        double totalSec = playerEngine?.TotalSeconds ?? 0;
         if (playerEngine != null) {
             playerEngine.SetPerformancePreviewTake(null, enabled: false);
             playerEngine.IsPlaying = false;
@@ -1280,7 +1298,11 @@ public partial class MainActivity {
         musicVideoStage?.SeekTo(0);
         musicVideoStage?.SyncPlaybackState(false, 0);
         mediaNotification?.UpdatePlaybackState(false, 0, showNotification: false);
-        SyncPlaybackUi(false, 0, playerEngine?.TotalSeconds ?? 0);
+        playbackStateManager?.NotifyPlaybackStopped(
+            totalSec,
+            audioDeviceProfileManager?.CurrentDevice?.DisplayName,
+            audioOutput?.Diagnostics.SampleRate ?? 48000);
+        SyncPlaybackUi(false, 0, totalSec);
         RefreshStudioRecorderUi();
     }
 
@@ -1300,6 +1322,15 @@ public partial class MainActivity {
         musicVideoStage?.SeekTo(target);
         SyncPlaybackUi(playerEngine.IsPlaying, target, playerEngine.TotalSeconds);
         mediaNotification?.UpdatePlaybackState(playerEngine.IsPlaying, target, showNotification: true);
+        playbackStateManager?.NotifyPlaybackStateChanged(
+            playerEngine.IsPlaying,
+            target,
+            playerEngine.TotalSeconds,
+            currentMediaUri?.ToString() ?? LoadedFile?.Path,
+            currentMediaMeta?.Title,
+            audioDeviceProfileManager?.CurrentDevice?.DisplayName,
+            audioOutput?.Diagnostics.SampleRate ?? 48000,
+            hasSession: true);
     }
 
     void OnPlayerCompleted() {
@@ -1307,8 +1338,24 @@ public partial class MainActivity {
             PlayLibraryQueueStep(+1);
             return;
         }
-        SyncPlaybackUi(false, playerEngine?.TotalSeconds ?? 0, playerEngine?.TotalSeconds ?? 0);
-        mediaNotification?.UpdatePlaybackState(false, playerEngine?.TotalSeconds ?? 0, showNotification: selectedTrack != null);
+        double totalSec = playerEngine?.TotalSeconds ?? 0;
+        bool keepSession = selectedTrack != null;
+        if (keepSession) {
+            playbackStateManager?.NotifyUserPaused(
+                totalSec,
+                totalSec,
+                currentMediaUri?.ToString() ?? LoadedFile?.Path,
+                currentMediaMeta?.Title,
+                audioDeviceProfileManager?.CurrentDevice?.DisplayName,
+                audioOutput?.Diagnostics.SampleRate ?? 48000);
+        } else {
+            playbackStateManager?.NotifyPlaybackStopped(
+                totalSec,
+                audioDeviceProfileManager?.CurrentDevice?.DisplayName,
+                audioOutput?.Diagnostics.SampleRate ?? 48000);
+        }
+        SyncPlaybackUi(false, totalSec, totalSec);
+        mediaNotification?.UpdatePlaybackState(false, totalSec, showNotification: keepSession);
     }
 
     void ToggleLoopMode() {
@@ -1557,7 +1604,7 @@ public partial class MainActivity {
     void StartTelemetryTimer() {
         int loudnessMeterTick = 0;
         telemetryTickRunnable ??= new Java.Lang.Runnable(() => {
-            if (uiDestroyed || !isActivityResumed) {
+            if (!IsActiveUiOwner() || !isActivityResumed) {
                 isTelemetryTimerActive = false;
                 return;
             }

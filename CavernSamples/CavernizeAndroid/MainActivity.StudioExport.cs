@@ -666,10 +666,23 @@ public partial class MainActivity {
             ShowError(S["StudioRecMicFailedToast"]);
             return;
         }
+        playbackStateManager?.NotifyLiveMicActive(true);
 
         if (!playerEngine.IsPlaying) {
             if (playerEngine.TotalSeconds > 0 && playerEngine.CurrentSeconds >= playerEngine.TotalSeconds - 0.1) {
                 playerEngine.Seek(0);
+            }
+            if (playbackStateManager != null && !playbackStateManager.PrepareForPlaybackStart(
+                playerEngine.CurrentSeconds,
+                playerEngine.TotalSeconds,
+                currentMediaUri?.ToString() ?? LoadedFile?.Path,
+                currentMediaMeta?.Title,
+                audioDeviceProfileManager?.CurrentDevice?.DisplayName,
+                audioOutput?.Diagnostics.SampleRate ?? 48000)) {
+                audioOutput?.EnsureStudioRecordingCapture(false);
+                playbackStateManager.NotifyLiveMicActive(playerEngine.IsLiveMonitoringOrCalibrating);
+                AppLogger.Warn("AUDIO", "OnStudioRecordToggleClicked: audio focus denied by system.");
+                return;
             }
             playerEngine.IsPlaying = true;
             audioOutput?.Start();
@@ -687,26 +700,31 @@ public partial class MainActivity {
     void StopStudioPerformanceRecording(bool autoSelectInExport) {
         StopStudioRecUiTimer();
         if (playerEngine == null) {
+            playbackStateManager?.NotifyLiveMicActive(false);
             return;
         }
         LiveMicrophoneBridge mic = playerEngine.LiveMicBridge;
         if (!mic.IsRecordingPerformance) {
+            playbackStateManager?.NotifyLiveMicActive(playerEngine.IsLiveMonitoringOrCalibrating);
             return;
         }
         PerformanceRecordingTake take = mic.StopPerformanceRecording();
         audioOutput?.EnsureStudioRecordingCapture(false);
+        playbackStateManager?.NotifyLiveMicActive(playerEngine.IsLiveMonitoringOrCalibrating);
 
         if (take != null && take.HasAudio) {
             if (autoSelectInExport && store != null) {
                 store.StudioOptPerformance = true;
-                if (studioOptPerformanceSwitch != null && !studioOptPerformanceSwitch.Checked) {
+                if (!uiDestroyed && studioOptPerformanceSwitch != null && !studioOptPerformanceSwitch.Checked) {
                     studioOptPerformanceSwitch.Checked = true;
                 }
             }
-            Toast.MakeText(
-                this,
-                string.Format(S["StudioRecStoppedToastFmt"], FormatMmSs(take.DurationSeconds)),
-                ToastLength.Short).Show();
+            if (!uiDestroyed) {
+                Toast.MakeText(
+                    this,
+                    string.Format(S["StudioRecStoppedToastFmt"], FormatMmSs(take.DurationSeconds)),
+                    ToastLength.Short).Show();
+            }
         }
         RefreshStudioRecorderUi();
         RefreshStudioW12ContextUi();
@@ -728,6 +746,13 @@ public partial class MainActivity {
             audioOutput?.Pause();
             SyncPlaybackUi(false, playerEngine.CurrentSeconds, playerEngine.TotalSeconds);
             mediaNotification?.UpdatePlaybackState(false, playerEngine.CurrentSeconds, showNotification: true);
+            playbackStateManager?.NotifyUserPaused(
+                playerEngine.CurrentSeconds,
+                playerEngine.TotalSeconds,
+                currentMediaUri?.ToString() ?? LoadedFile?.Path,
+                currentMediaMeta?.Title,
+                audioDeviceProfileManager?.CurrentDevice?.DisplayName,
+                audioOutput?.Diagnostics.SampleRate ?? 48000);
             RefreshStudioRecorderUi();
             return;
         }
@@ -740,6 +765,16 @@ public partial class MainActivity {
             startSec = Math.Clamp(startSec, 0.0, Math.Max(0.0, playerEngine.TotalSeconds - 0.1));
         }
         playerEngine.Seek(startSec);
+        if (playbackStateManager != null && !playbackStateManager.PrepareForPlaybackStart(
+            startSec,
+            playerEngine.TotalSeconds,
+            currentMediaUri?.ToString() ?? LoadedFile?.Path,
+            currentMediaMeta?.Title,
+            audioDeviceProfileManager?.CurrentDevice?.DisplayName,
+            audioOutput?.Diagnostics.SampleRate ?? 48000)) {
+            AppLogger.Warn("AUDIO", "OnStudioPreviewToggleClicked: audio focus denied by system.");
+            return;
+        }
         playerEngine.SetPerformancePreviewTake(take, enabled: true);
         playerEngine.IsPlaying = true;
         audioOutput?.Start();
@@ -764,7 +799,9 @@ public partial class MainActivity {
         }
         RefreshStudioRecorderUi();
         RefreshStudioW12ContextUi();
-        Toast.MakeText(this, S["StudioRecDiscardedToast"], ToastLength.Short).Show();
+        if (!uiDestroyed) {
+            Toast.MakeText(this, S["StudioRecDiscardedToast"], ToastLength.Short).Show();
+        }
     }
 
     void StartStudioRecUiTimer() {

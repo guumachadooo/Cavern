@@ -7,6 +7,7 @@ using Android.Provider;
 
 using Cavernize.Logic.Models;
 using Cavernize.Logic.Rendering;
+using Cavernize.Logic.WorkerContracts;
 using CavernizeAndroid.Audio;
 
 using IOPath = System.IO.Path;
@@ -53,6 +54,24 @@ public sealed class ExportMediaProcessingService : Service {
 
     /// <summary>Raised on export progress changes (<c>(progress 0..1, statusLabel)</c>).</summary>
     public static event Action<double, string> ExportProgress;
+
+    /// <summary>
+    /// Returns the shared out-of-process <see cref="IWorkerExecutionHost"/> coordinating <c>:worker</c> jobs.
+    /// </summary>
+    public static IWorkerExecutionHost GetWorkerExecutionHost(Context context) =>
+        CavernizeAndroid.Worker.WorkerJobCoordinator.GetShared(context);
+
+    /// <summary>
+    /// Returns true when the out-of-process <c>:worker</c> execution host is currently connected.
+    /// </summary>
+    public static bool IsWorkerHostConnected(Context context) {
+        try {
+            Context appCtx = context?.ApplicationContext ?? context ?? Application.Context;
+            return appCtx != null && GetWorkerExecutionHost(appCtx)?.IsWorkerConnected == true;
+        } catch {
+            return false;
+        }
+    }
 
     /// <summary>
     /// Enqueues a single <see cref="StudioBatchExportJob"/> on the service-owned background worker

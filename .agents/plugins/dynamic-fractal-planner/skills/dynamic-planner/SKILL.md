@@ -10,8 +10,8 @@ description: >-
 
 Scripts (`~/.gemini/config/plugins/dynamic-fractal-planner/scripts/`): `plan_tool.py` | `coherence_engine.py` | `meta_governance.py` | `fitness_ratchet.py` | `blueprint_engine.py` | `wave_scheduler.py` | `verify_universal.py` | `log_digest.py` | `repo_map.py`
 
-<!--AUTO:START:dfp-cli-domains:sha256=250d3ad39e46-->
-AUTO_SSOT|plugin=v2.30.2|triage_domains=agent-infra,api-backend,build-ci,core-logic,plugin-self,runtime-infra,tests-qa,ui-frontend|verify_checks=25
+<!--AUTO:START:dfp-cli-domains:sha256=72f6771129fc-->
+AUTO_SSOT|plugin=v2.30.3|triage_domains=agent-infra,api-backend,build-ci,core-logic,plugin-self,runtime-infra,tests-qa,ui-frontend|verify_checks=25
 AUTO_CLI|`plan_tool.py`: `triage|bootstrap|migrate|docs-migrated|init|add-module|expand-step|start|done|req-verify|pause|status|next|audit|finish|handoff|recon|undo-turn|stats|diagnostics|model-mode|evolve|learn|live-diag|blueprint|wave|qa|coherence|token-audit|closeout|host-classify|preflight|postflight|shims|map|read|exec|jail|host-boot|host-status|host-audit`
 <!--AUTO:END:dfp-cli-domains-->
 

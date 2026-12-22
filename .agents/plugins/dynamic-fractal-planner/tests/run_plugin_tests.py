@@ -9905,6 +9905,127 @@ class TestV2300SotaOssPartialRatchetShardedQa(unittest.TestCase):
             self.assertFalse(hs_after_epm.get("pending_l3_planner_handoff"))
 
 
+class TestV2303ParallelStaticVerify(unittest.TestCase):
+    """Regression suite for v2.30.3: parallel deterministic run_static_checks & memoized get_added_lines."""
+
+    def test_parallel_run_static_checks_matches_sequential_order_and_memoizes_added_lines(self) -> None:
+        from types import SimpleNamespace  # noqa: E402
+        from unittest import mock  # noqa: E402
+
+        vu_lines = (PLUGIN_ROOT / "scripts" / "verify_universal.py").read_text(encoding="utf-8").splitlines()
+        self.assertLess(len(vu_lines), 1500)
+
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            (repo / ".agents" / "docs").mkdir(parents=True)
+            (repo / "src").mkdir(parents=True)
+            (repo / "bad.py").write_text("def broken(:\n    pass\n", encoding="utf-8")
+            (repo / "src" / "app.cs").write_text("// ok\nvar x = legacyApi();\n", encoding="utf-8")
+            (repo / ".agents" / "docs" / "EXTRA_REQUESTS.md").write_text("- REQ|qa -> verify\n", encoding="utf-8")
+            profile: dict[str, Any] = {
+                "schema_version": 5,
+                "extra_requests_file": ".agents/docs/EXTRA_REQUESTS.md",
+                "diff_rules": [
+                    {
+                        "path_prefix": "src/",
+                        "forbid_regex": r"legacyApi\(",
+                        "message": "Avoid legacyApi().",
+                    }
+                ],
+                "key_parity_rules": [
+                    {
+                        "path": "src/app.cs",
+                        "target_section_regex": r"(.*)",
+                        "added_key_regex": r"missingKey_(\w+)",
+                        "ref_regex": r"legacyApi",
+                        "ref_path_prefixes": ["src/"],
+                        "ref_message": "Ref `{key}` missing.",
+                    }
+                ],
+            }
+            changed = ["bad.py", "src/app.cs"]
+
+            with mock.patch.dict(os.environ, {"VERIFY_SEQ": "1"}):
+                seq_res = verify_universal.run_static_checks(repo, profile, changed=changed)
+            with mock.patch.dict(os.environ, {"VERIFY_SEQ": "0"}):
+                par_res = verify_universal.run_static_checks(repo, profile, changed=changed)
+
+            self.assertEqual(seq_res, par_res)
+            self.assertGreaterEqual(len(par_res[1]), 2, par_res[1])
+            self.assertGreaterEqual(len(par_res[2]), 1, par_res[2])
+
+            (repo / ".git").mkdir()
+            diff_calls: list[str] = []
+            orig_compute = verify_universal._compute_added_lines
+
+            def _fake_compute(r: Path, rel: str) -> list[tuple[int, str]]:
+                diff_calls.append(rel)
+                if rel == "src/app.cs":
+                    return [(1, "var x = legacyApi();")]
+                return orig_compute(r, rel)
+
+            with mock.patch.object(verify_universal, "_compute_added_lines", side_effect=_fake_compute):
+                with mock.patch.dict(os.environ, {"VERIFY_SEQ": "0"}):
+                    r1 = verify_universal.run_static_checks(repo, profile, changed=["src/app.cs"])
+                    self.assertEqual(diff_calls.count("src/app.cs"), 1, diff_calls)
+                    r2 = verify_universal.run_static_checks(repo, profile, changed=["src/app.cs"])
+                    self.assertEqual(diff_calls.count("src/app.cs"), 2, diff_calls)
+                    self.assertEqual(r1, r2)
+                    r_ov = verify_universal.run_static_checks(
+                        repo,
+                        profile,
+                        changed=["src/app.cs"],
+                        added_lines_override={"src/app.cs": [(77, "var y = okApi();")]},
+                    )
+                    self.assertEqual(diff_calls.count("src/app.cs"), 2, diff_calls)
+                    self.assertFalse(any("Avoid legacyApi" in f for f in r_ov[1]), r_ov[1])
+
+    def test_concurrent_run_static_checks_isolated_scopes(self) -> None:
+        import concurrent.futures  # noqa: E402
+        import threading  # noqa: E402
+        from unittest import mock  # noqa: E402
+
+        with tempfile.TemporaryDirectory() as td1, tempfile.TemporaryDirectory() as td2:
+            repo1 = Path(td1)
+            repo2 = Path(td2)
+            for repo, api in ((repo1, "legacyApi()"), (repo2, "okApi()")):
+                (repo / ".git").mkdir()
+                (repo / "src").mkdir()
+                (repo / "src" / "app.cs").write_text(f"var x = {api};\n", encoding="utf-8")
+
+            prof: dict[str, Any] = {
+                "schema_version": 5,
+                "diff_rules": [{"path_prefix": "src/", "forbid_regex": r"legacyApi\(", "message": "Avoid legacyApi()."}],
+            }
+            barrier = threading.Barrier(2)
+            lock = threading.Lock()
+            seen: dict[str, int] = {}
+
+            def _fake_compute(r: Path, rel: str) -> list[tuple[int, str]]:
+                with lock:
+                    seen[str(r)] = seen.get(str(r), 0) + 1
+                if str(r) == str(repo1):
+                    return [(1, "var x = legacyApi();")]
+                return [(1, "var x = okApi();")]
+
+            def _worker(r: Path) -> tuple[list[str], list[str], list[str]]:
+                barrier.wait(timeout=5)
+                return verify_universal.run_static_checks(r, prof, changed=["src/app.cs"])
+
+            with mock.patch.object(verify_universal, "_compute_added_lines", side_effect=_fake_compute):
+                with mock.patch.dict(os.environ, {"VERIFY_SEQ": "0"}):
+                    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+                        f1 = pool.submit(_worker, repo1)
+                        f2 = pool.submit(_worker, repo2)
+                        res1 = f1.result(timeout=10)
+                        res2 = f2.result(timeout=10)
+
+            self.assertTrue(any("Avoid legacyApi" in f for f in res1[1]), res1[1])
+            self.assertFalse(any("Avoid legacyApi" in f for f in res2[1]), res2[1])
+            self.assertEqual(seen.get(str(repo1)), 1, seen)
+            self.assertEqual(seen.get(str(repo2)), 1, seen)
+
+
 def _stamp_plugin_tests_passed() -> None:
     art_dir = (os.environ.get("PLANNER_ARTIFACT_DIR") or os.environ.get("CAVERN_ARTIFACT_DIR") or "").strip()
     if not art_dir or os.environ.get("PLANNER_NO_HOOK_STAMP"):

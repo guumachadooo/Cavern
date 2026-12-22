@@ -1,8 +1,8 @@
 # Session Handoff
-ts=1797442636|branch=master|head=6fa5bbb9|dirty=16|host=antigravity-termux|fmt=1
+ts=1797952934|branch=master|head=9310bab7|dirty=41|host=antigravity-termux|fmt=1
 ROADMAP|.agents/docs/blueprints/BP_CAVERNIZE_TARGET_ARCHITECTURE.md
-WAVE|W4
+WAVE|W5
 ARCHIVE|.agents/docs/archive/{PROJECT_HISTORY_ARCHIVE,EXTERNAL_AI_SYNC_ARCHIVE,BLUEPRINTS_DONE_LEDGER}.md + {completed_roadmaps_and_reports,blueprints_done}.tar.gz (!read_full; slice only on demand)
-summary|Completed SLICE|W3 (SqliteLibraryIndexStore WAL+FTS4+migration, MediaStoreSourceProvider, SafTreeSourceProvider, ref-counted BitmapLruCache, batched AppSettingsStore<1500L/0-VoidX + SettingsChangedBus + BatchAwareSharedPreferences, co_evolve partial scan, 88/88 W46 + 44/44 PY + 16/16+3 GT + 96 contr
-next|Execute SLICE|W4 (Service-First CavernizePlaybackService + :worker firewall) + integrated in-process test parallelization (run_w46_unit_tests 41/46 PY + 69/88 C# DOP<=4, run_audio_ground_truth 14/16 C# DOP<=4, verify_universal 25/25 ThreadPoolExecutor(4); 0 extra OS procs, dual-project+plugin).
-files|M .agents/docs/EXTERNAL_AI_SYNC.md, M .agents/docs/PLANS_HUB.md, M .agents/docs/PROJECT_HISTORY.md, M .agents/docs/blueprints/BP_CAVERNIZE_TARGET_ARCHITECTURE.md, M .agents/qa/regression_contracts.json (+11)
+summary|Completed SLICE|W4 (Service-First CavernizePlaybackService + PlaybackStateManager/Focus/Noisy/WakeLock/TrackLoad/HeadlessBridge + FocusDucking, :worker CavernizeWorkerService/Coordinator/IPC/MemoryProbe 3-gate PSS, cross-proc AppLogger/tmp/PID cleanup, 0-extra-proc parallel tests DFP v2.30.3, 48 PY+
+next|Execute SLICE|W5 (Thin UI Cutover: MainActivity <=500L, Controllers/ViewModels <=600L, FloatingRecorderController <=450L, UiModalRunner, drop DrainVariantSwapBeforeMutation/MediaLoader:850 GetAwaiter().GetResult()) per BP_CAVERNIZE_TARGET_ARCHITECTURE.md
+files|M .agents/docs/COHERENCE_HUB.md, M .agents/docs/EXTERNAL_AI_ONBOARDING.md, M .agents/docs/EXTERNAL_AI_SYNC.md, M .agents/docs/PLANS_HUB.md, M .agents/docs/PROJECT_HISTORY.md (+36)

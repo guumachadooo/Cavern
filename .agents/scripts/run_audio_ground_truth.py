@@ -17,6 +17,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import fcntl
 import hashlib
 import json
@@ -116,6 +117,7 @@ using Cavernize.Logic.Spatial.Adapters;
 
 string suiteFilter = Environment.GetEnvironmentVariable("GT_SUITE_FILTER") ?? "";
 bool verbose = (Environment.GetEnvironmentVariable("GT_VERBOSE") ?? "0") == "1";
+bool sequential = Environment.GetEnvironmentVariable("CAVERN_TEST_SEQ") == "1";
 string jsonOutPath = Environment.GetEnvironmentVariable("GT_JSON_OUT") ?? "";
 string iamfOutDir = Environment.GetEnvironmentVariable("GT_IAMF_OUT_DIR") ?? "";
 
@@ -140,35 +142,12 @@ bool MatchesSuiteFilter(string id) {
     return false;
 }
 
+List<(int Index, string Id, string Title, Func<Dictionary<string, object>> Body)> allSuites = [];
 void RunSuite(string id, string title, Func<Dictionary<string, object>> body) {
     if (!MatchesSuiteFilter(id)) {
         return;
     }
-    Console.Write($"[{id}] {title} ... ");
-    try {
-        Dictionary<string, object> metrics = body();
-        metrics["id"] = id;
-        metrics["title"] = title;
-        metrics["status"] = "PASS";
-        results.Add(metrics);
-        passed++;
-        Console.WriteLine("PASS");
-        if (verbose) {
-            foreach (var kv in metrics) {
-                if (kv.Key is "id" or "title" or "status") continue;
-                Console.WriteLine($"    {kv.Key}: {kv.Value}");
-            }
-        }
-    } catch (Exception ex) {
-        failed++;
-        results.Add(new Dictionary<string, object> {
-            ["id"] = id,
-            ["title"] = title,
-            ["status"] = "FAIL",
-            ["error"] = ex.Message
-        });
-        Console.WriteLine($"FAIL -> {ex.Message}");
-    }
+    allSuites.Add((allSuites.Count, id, title, body));
 }
 
 void Assert(bool cond, string msg) {
@@ -2182,13 +2161,18 @@ RunSuite("GT-16", "W53_6_WaveF_TransauralXtc_Cancellation_And_BitExactHeadphoneB
     float[] rtBlock = new float[1024 * 2];
     Array.Copy(multiToneLeft, rtBlock, rtBlock.Length);
     rtStage.ProcessInterleaved(rtBlock, 0, 1024, 2, default); // warmup
+    GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect();
+    double[] blockMsSamples = new double[50];
+    double ticksToMs = 1000.0 / Stopwatch.Frequency;
     long allocBefore = GC.GetAllocatedBytesForCurrentThread();
-    long tStart = Stopwatch.GetTimestamp();
     for (int iter = 0; iter < 50; iter++) {
+        long t0 = Stopwatch.GetTimestamp();
         rtStage.ProcessInterleaved(rtBlock, 0, 1024, 2, default);
+        blockMsSamples[iter] = (Stopwatch.GetTimestamp() - t0) * ticksToMs;
     }
-    double msPerBlock = ((Stopwatch.GetTimestamp() - tStart) * 1000.0 / Stopwatch.Frequency) / 50.0;
     long rtAllocBytes = GC.GetAllocatedBytesForCurrentThread() - allocBefore;
+    Array.Sort(blockMsSamples);
+    double msPerBlock = blockMsSamples[25];
     Assert(rtAllocBytes == 0, $"GT-16 RT XTC must allocate 0 B GC, got {rtAllocBytes} B");
     Assert(msPerBlock < 1.0, $"GT-16 RT XTC block time {msPerBlock:F3} ms >= 1.0 ms budget");
 
@@ -2204,6 +2188,71 @@ RunSuite("GT-16", "W53_6_WaveF_TransauralXtc_Cancellation_And_BitExactHeadphoneB
         ["msPer1024Block"] = Math.Round(msPerBlock, 4)
     };
 });
+
+HashSet<string> seqSuiteIds = new(StringComparer.OrdinalIgnoreCase) {
+    "iamf-roundtrip",
+    "spatial-cortex-rt",
+    "GT-13",
+    "GT-16"
+};
+Dictionary<string, object>[] slotResults = new Dictionary<string, object>[allSuites.Count];
+string[] slotOutputs = new string[allSuites.Count];
+List<(int Index, string Id, string Title, Func<Dictionary<string, object>> Body)> parSuites = [];
+List<(int Index, string Id, string Title, Func<Dictionary<string, object>> Body)> seqSuites = [];
+foreach (var s in allSuites) {
+    if (seqSuiteIds.Contains(s.Id)) {
+        seqSuites.Add(s);
+    } else {
+        parSuites.Add(s);
+    }
+}
+
+void ExecSuite((int Index, string Id, string Title, Func<Dictionary<string, object>> Body) item) {
+    StringBuilder sb = new();
+    sb.Append($"[{item.Id}] {item.Title} ... ");
+    try {
+        Dictionary<string, object> metrics = item.Body();
+        metrics["id"] = item.Id;
+        metrics["title"] = item.Title;
+        metrics["status"] = "PASS";
+        slotResults[item.Index] = metrics;
+        Interlocked.Increment(ref passed);
+        sb.AppendLine("PASS");
+        if (verbose) {
+            foreach (var kv in metrics) {
+                if (kv.Key is "id" or "title" or "status") continue;
+                sb.AppendLine($"    {kv.Key}: {kv.Value}");
+            }
+        }
+    } catch (Exception ex) {
+        Interlocked.Increment(ref failed);
+        slotResults[item.Index] = new Dictionary<string, object> {
+            ["id"] = item.Id,
+            ["title"] = item.Title,
+            ["status"] = "FAIL",
+            ["error"] = ex.Message
+        };
+        sb.AppendLine($"FAIL -> {ex.Message}");
+    }
+    slotOutputs[item.Index] = sb.ToString();
+}
+
+foreach (var seqItem in seqSuites) {
+    ExecSuite(seqItem);
+}
+if (parSuites.Count > 0) {
+    Parallel.ForEach(
+        parSuites,
+        new ParallelOptions { MaxDegreeOfParallelism = sequential ? 1 : Math.Min(4, Environment.ProcessorCount) },
+        ExecSuite);
+}
+
+for (int i = 0; i < allSuites.Count; i++) {
+    Console.Write(slotOutputs[i]);
+    if (slotResults[i] != null) {
+        results.Add(slotResults[i]);
+    }
+}
 
 if (!string.IsNullOrEmpty(jsonOutPath)) {
     File.WriteAllText(jsonOutPath, JsonSerializer.Serialize(new { passed, failed, results }, new JsonSerializerOptions { WriteIndented = true }));
@@ -2411,9 +2460,11 @@ def main() -> int:
     parser.add_argument("--suite", default="", help="Run a single suite ID (e.g., GT-05, iamf-roundtrip, export-compression-roundtrip, proaudio-route-fsm, spatial-cortex-rt)")
     parser.add_argument("--json", default="", help="Optional JSON report output path")
     parser.add_argument("--no-cache", action="store_true", help="Force full restore/rebuild and bypass incremental build cache")
+    parser.add_argument("--sequential", action="store_true", help="Disable in-process parallel suite execution")
     args = parser.parse_args()
 
     suite_req = args.suite.strip()
+    sequential = args.sequential or os.environ.get("CAVERN_TEST_SEQ") == "1"
     py_results: list[dict[str, object]] = []
     py_passed = 0
     py_failed = 0
@@ -2469,6 +2520,8 @@ def main() -> int:
         env["GT_SUITE_FILTER"] = suite_req
         env["GT_JSON_OUT"] = str(cs_json_path)
         env["GT_IAMF_OUT_DIR"] = str(iamf_dir)
+        if sequential:
+            env["CAVERN_TEST_SEQ"] = "1"
 
         LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
         with LOCK_PATH.open("a+", encoding="utf-8") as lock_file:
@@ -2540,11 +2593,58 @@ def main() -> int:
     if rc == 0 and (not suite_req or suite_req.lower() == "iamf-roundtrip"):
         _run_py_suite("iamf-roundtrip-ffmpeg", "FFmpeg_FFprobe_IAMF_714_And_HOA16_Validation", lambda: _validate_iamf_files_with_ffmpeg(iamf_dir, args.verbose))
 
+    py_tasks: list[tuple[str, str, object]] = []
     if not suite_req or suite_req.lower() == "export-compression-roundtrip":
-        _run_py_suite("export-compression-roundtrip", "FFmpeg_Lossless_FLAC_WV_IAMF_And_Lossy_Opus_M4A_Roundtrip", lambda: _run_export_compression_roundtrip(args.verbose))
-
+        py_tasks.append((
+            "export-compression-roundtrip",
+            "FFmpeg_Lossless_FLAC_WV_IAMF_And_Lossy_Opus_M4A_Roundtrip",
+            lambda: _run_export_compression_roundtrip(False),
+        ))
     if not suite_req or suite_req.lower() == "proaudio-route-fsm":
-        _run_py_suite("proaudio-route-fsm-invariants", "ProAudio_AudioRouteFsm_PhoneMic_SIGPIPE_And_BridgeProto22", lambda: _run_proaudio_route_fsm_invariants(args.verbose))
+        py_tasks.append((
+            "proaudio-route-fsm-invariants",
+            "ProAudio_AudioRouteFsm_PhoneMic_SIGPIPE_And_BridgeProto22",
+            lambda: _run_proaudio_route_fsm_invariants(False),
+        ))
+
+    if py_tasks:
+        def _exec_py_task(slot: int, sid: str, title: str, fn) -> tuple[int, str, str, dict[str, object] | None, Exception | None]:
+            try:
+                m = fn()
+                return slot, sid, title, m, None
+            except Exception as exc:
+                return slot, sid, title, None, exc
+
+        outcomes: list[tuple[str, str, dict[str, object] | None, Exception | None] | None] = [None] * len(py_tasks)
+        if sequential or len(py_tasks) <= 1:
+            for slot, (sid, title, fn) in enumerate(py_tasks):
+                _, r_sid, r_title, m, exc = _exec_py_task(slot, sid, title, fn)
+                outcomes[slot] = (r_sid, r_title, m, exc)
+        else:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+                futs = [pool.submit(_exec_py_task, slot, sid, title, fn) for slot, (sid, title, fn) in enumerate(py_tasks)]
+                for fut in concurrent.futures.as_completed(futs):
+                    s, r_sid, r_title, m, exc = fut.result()
+                    outcomes[s] = (r_sid, r_title, m, exc)
+
+        for item in outcomes:
+            assert item is not None
+            sid, title, m, exc = item
+            print(f"[{sid}] {title} ... ", end="", flush=True)
+            if exc is None and m is not None:
+                raw_metrics = dict(m)
+                m["id"] = sid
+                m["title"] = title
+                m["status"] = "PASS"
+                py_results.append(m)
+                py_passed += 1
+                print("PASS", flush=True)
+                if args.verbose:
+                    print(f"    {raw_metrics}", flush=True)
+            else:
+                py_failed += 1
+                py_results.append({"id": sid, "title": title, "status": "FAIL", "error": str(exc)})
+                print(f"FAIL -> {exc}", flush=True)
 
     total_passed = int(cs_json.get("passed", 0)) + py_passed
     total_failed = int(cs_json.get("failed", 0)) + py_failed

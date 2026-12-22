@@ -383,7 +383,9 @@ public sealed partial class RealtimePlayerEngine : IDisposable {
     /// </summary>
     public bool IsLiveMonitoringOrCalibrating =>
         (proAudioConfig.Enabled && proAudioConfig.LiveMicEnabled && proAudioConfig.MicRouting != LiveMicRoutingMode.Off) ||
-        liveMicBridge.IsCalibratingLatency;
+        liveMicBridge.IsCalibratingLatency ||
+        liveMicBridge.IsRecordingPerformance ||
+        liveMicBridge.IsCapturingVoiceprint;
 
     /// <summary>
     /// Applies updated W10 Pro-Audio full-duplex &amp; live microphone parameters cleanly in real time.

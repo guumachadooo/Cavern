@@ -196,7 +196,7 @@ public sealed partial class NativeOnnxRuntimeBridge {
                                 bridge.fnReleaseSession?.Invoke(sessionHandle);
                                 sessionHandle = IntPtr.Zero;
                             }
-                            if (bridge.TryRebuildSessionOnCpuAfterWebGpuLoss(ModelPath, out IntPtr rebuiltHandle, out string rebuiltEp, out bool rebuildArenaShrink)) {
+                            if (bridge.TryRebuildSessionOnCpuAfterWebGpuLoss(ModelPath, out IntPtr rebuiltHandle, out string rebuiltEp, out bool rebuildArenaShrink, out string gateDenialReason)) {
                                 sessionHandle = rebuiltHandle;
                                 ExecutionProvider = rebuiltEp;
                                 if (rebuildArenaShrink && bridge.fnCreateRunOptions != null && bridge.fnAddRunConfig != null && bridge.fnReleaseRunOptions != null) {
@@ -223,6 +223,8 @@ public sealed partial class NativeOnnxRuntimeBridge {
                                     outNamePtrs,
                                     (UIntPtr)outCount,
                                     outValPtrs));
+                            } else if (!string.IsNullOrEmpty(gateDenialReason)) {
+                                throw new InsufficientMemoryException($"ONNX Runtime error (WebGPU lost & CPU fallback blocked by memory gate): {gateDenialReason}");
                             } else {
                                 throw new InvalidOperationException($"ONNX Runtime error (WebGPU lost & CPU recovery failed): {runErr}");
                             }

@@ -24,6 +24,7 @@ using Cavernize.Logic.Rendering;
 
 using CavernizeAndroid.Audio;
 using CavernizeAndroid.Language;
+using CavernizeAndroid.Playback;
 using CavernizeAndroid.Services;
 using CavernizeAndroid.Theme;
 using CavernizeAndroid.Views;
@@ -68,9 +69,32 @@ public partial class MainActivity : Activity, ICavernizeApp {
     AudioDeviceProfileManager audioDeviceProfileManager;
     UsbProAudioDeviceManager usbProAudioManager;
     HeadTrackingManager headTrackingManager;
+    PlaybackStateManager playbackStateManager;
+    PlaybackServiceConnection playbackServiceConnection;
+    long playbackOwnerToken;
+    bool playbackServiceBound;
     NativeOnnxRuntimeBridge neuralRuntime;
     NeuralTrackCacheService neuralTrackCache;
     Cavernize.Logic.Spatial.NeuralPipelineOrchestrator neuralOrchestrator;
+    Action playerPlaybackCompletedHandler;
+    Action playerSourcesRebuiltHandler;
+    Action<Cavernize.Logic.Spatial.AudioOutputDiagnostics> audioDiagnosticsUpdatedHandler;
+    Action<Cavernize.Logic.Spatial.ProAudioDuplexDiagnostics> proAudioDiagnosticsUpdatedHandler;
+    Action<UsbProAudioDeviceSnapshot> usbDeviceStateChangedHandler;
+    Action mediaPlayRequestedHandler;
+    Action mediaPauseRequestedHandler;
+    Action mediaPlayPauseRequestedHandler;
+    Action mediaStopRequestedHandler;
+    Action mediaSkipPrevRequestedHandler;
+    Action mediaSkipNextRequestedHandler;
+    Action mediaRewind10RequestedHandler;
+    Action mediaForward10RequestedHandler;
+    Action<long> mediaSeekRequestedHandler;
+    Action headTrackingStatusChangedHandler;
+    Action<AudioDeviceRouteInfo, Cavernize.Logic.Spatial.AudioDeviceProfileBinding, bool> audioDeviceRouteChangedHandler;
+    Action<bool> externalPlaybackStateChangedHandler;
+    Action<RetainedMediaSessionState> retainedMediaSwappedHandler;
+    bool managedEventsAttached;
 
     AndroidStrings S => AndroidStrings.Active;
 
@@ -223,35 +247,40 @@ public partial class MainActivity : Activity, ICavernizeApp {
     protected override void OnCreate(Bundle savedInstanceState) {
         base.OnCreate(savedInstanceState);
 
+        Context appContext = ApplicationContext ?? this;
         OneUiTheme.Initialize(this);
-        AppLogger.Initialize(this);
-        AndroidRuntimeTelemetry.InstallGlobalComputeQoSHooks(ApplicationContext ?? this);
-        _ = Task.Run(() => AudioQualityAnalyzer.EnsureCacheLoaded(ApplicationContext));
+        AppLogger.Initialize(appContext);
+        AndroidRuntimeTelemetry.InstallGlobalComputeQoSHooks(appContext);
+        _ = Task.Run(() => AudioQualityAnalyzer.EnsureCacheLoaded(appContext));
+
+        playbackStateManager = PlaybackStateManager.GetOrCreate(appContext);
+        playbackServiceConnection = new PlaybackServiceConnection(this);
+        CavernizeAndroid.Playback.CavernizePlaybackService.BindFromContext(appContext, playbackServiceConnection);
 
         ConfigureEdgeToEdgeWindow(Window);
         VolumeControlStream = Android.Media.Stream.Music;
         AndroidRuntimeTelemetry.AttachFrameMetrics(this);
 
-        store = new AppSettingsStore(this);
+        store = new AppSettingsStore(appContext);
         store.ApplyGlobals();
         LiveDiagnosticBridgeService.PrewarmPairSecretCacheAsync(store);
-        OnnxRuntimeInstallerService.PrewarmStatusCacheAsync(this);
+        OnnxRuntimeInstallerService.PrewarmStatusCacheAsync(appContext);
         AppLogger.LogAudioConfigSnapshot(store);
         upmixingSettings = new AndroidUpmixingSettings(store);
         renderingSettings = new AndroidRenderingSettings(store);
         ffmpeg = new AndroidFFmpegRunner(_ => { });
-        string resolvedFfmpeg = FFmpegInstallerService.ResolveExistingFFmpegPath(this, store);
+        string resolvedFfmpeg = FFmpegInstallerService.ResolveExistingFFmpegPath(appContext, store);
         if (!string.IsNullOrEmpty(resolvedFfmpeg)) {
             ffmpeg.Location = resolvedFfmpeg;
             AppLogger.Info($"FFmpeg resolved at '{resolvedFfmpeg}' (Found={ffmpeg.Found})");
         }
 
-        string resolvedTruehdd = TruehddInstallerService.ResolveExistingTruehddPath(this, store);
+        string resolvedTruehdd = TruehddInstallerService.ResolveExistingTruehddPath(appContext, store);
         if (!string.IsNullOrEmpty(resolvedTruehdd)) {
             Truehdd.CustomExecutablePath = resolvedTruehdd;
             AppLogger.Info($"truehdd resolved at '{resolvedTruehdd}'");
         }
-        Truehdd.TempWorkingDirectory = TrueHDDecoderService.GetWorkRoot(this);
+        Truehdd.TempWorkingDirectory = TrueHDDecoderService.GetWorkRoot(appContext);
         Truehdd.OnCommandCompleted = AppLogger.LogTruehdd;
         Truehdd.FallbackTrackExtractor = (srcTrack, destThd, prog, ct) => {
             if (!ffmpeg.Found) {
@@ -272,7 +301,7 @@ public partial class MainActivity : Activity, ICavernizeApp {
                 (p, _) => prog?.Invoke(p), ct);
         };
         _ = Task.Run(() => {
-            try { TrueHDDecoderService.CleanupOrphanedCache(this); } catch { }
+            try { TrueHDDecoderService.CleanupOrphanedCache(appContext); } catch { }
             try { CleanupOrphanedMvsepTempFiles(); } catch { }
         });
 
@@ -285,72 +314,85 @@ public partial class MainActivity : Activity, ICavernizeApp {
         report = new PostRenderReport(environment.Listener);
         renderQueue = new Cavernize.Logic.Models.Queue(this);
 
-        playerEngine = new RealtimePlayerEngine {
-            HeadphoneVirtualizer = store.HeadphoneVirtualizer,
-            DistanceSimulation = store.DistanceSimulation,
-            VolumeRolloff = (Rolloffs)Math.Clamp(store.VolumeRolloffIndex, 0, 3),
-            Volume = 1.0f,
-            LFEVolume = store.LfeVolume,
-            EnvironmentType = (Environments)Math.Clamp(store.EnvironmentTypeIndex, 0, 3),
-            EnvironmentSize = new System.Numerics.Vector3(store.RoomSizeX, store.RoomSizeY, store.RoomSizeZ),
-            AudioQuality = (QualityModes)Math.Clamp(store.AudioQualityIndex, 0, 3),
-            UsbDacNativeSampleRateEnabled = store.UsbDacNativeSampleRate,
-            HeadTrackingPredictionMs = store.HeadTrackingPredictionMs,
-            PropagationDelay6DoFEnabled = store.PropagationDelay6DoFEnabled
-        };
-        playerEngine.PlaybackCompleted += () => RunOnUiThread(OnPlayerCompleted);
-        playerEngine.SourcesRebuilt += () => RunOnUiThread(() => {
-            if (uiDestroyed || selectedTrack == null || (selectedTrack.Codec == Codec.TrueHD && decodedTrueHDTrack == null)) {
-                return;
+        bool hasRetained = playbackStateManager.TryGetRetainedComponents(
+            out RealtimePlayerEngine retEngine,
+            out AndroidAudioOutput retAudio,
+            out UsbProAudioDeviceManager retUsb,
+            out HeadTrackingManager retHead,
+            out AudioDeviceProfileManager retProfiles,
+            out MediaPlaybackNotificationManager retNotif) &&
+            retEngine != null &&
+            retAudio != null &&
+            retUsb != null &&
+            retHead != null &&
+            retProfiles != null &&
+            retNotif != null;
+
+        if (hasRetained) {
+            playerEngine = retEngine;
+            audioOutput = retAudio;
+            usbProAudioManager = retUsb;
+            headTrackingManager = retHead;
+            audioDeviceProfileManager = retProfiles;
+            mediaNotification = retNotif;
+            if (playbackStateManager.TryGetRetainedMediaState(out RetainedMediaSessionState retainedMedia) &&
+                retainedMedia != null) {
+                LoadedFile = retainedMedia.LoadedFile;
+                selectedTrack = retainedMedia.SelectedTrack;
+                decodedTrueHDTrack = retainedMedia.DecodedTrueHDTrack;
+                activeTrueHDSessionDir = retainedMedia.ActiveTrueHDSessionDir;
+                activeFallbackSessionDir = retainedMedia.ActiveFallbackSessionDir;
+                activeLosslessTwin = retainedMedia.ActiveLosslessTwin;
+                currentMediaMeta = retainedMedia.CurrentMediaMeta;
+                currentMediaUri = retainedMedia.CurrentMediaUri;
+                SwapEngineOwnedResources(
+                    LoadedFile,
+                    decodedTrueHDTrack,
+                    activeFallbackSessionDir,
+                    activeTrueHDSessionDir);
             }
-            SetLiveTrackSourceItems();
-            NotifyUiDomainChanged(
-                UiStateDomain.Room3D | UiStateDomain.StudioExport | UiStateDomain.Neural | UiStateDomain.Playback,
-                immediate: true);
-        });
-        audioOutput = new AndroidAudioOutput(playerEngine) {
-            LowLatencyMode = store.LowLatencyAudio,
-            UsbDacNativeSampleRate = store.UsbDacNativeSampleRate
-        };
-        audioOutput.DiagnosticsUpdated += _ => RunOnUiThread(RefreshHeadTrackingUi);
-        audioOutput.ProAudioDiagnosticsUpdated += _ => RunOnUiThread(() => {
-            RefreshProAudioUi();
-            SyncUiFromSystemMediaVolume(updateEngine: true);
-        });
+        } else {
+            playerEngine = new RealtimePlayerEngine {
+                HeadphoneVirtualizer = store.HeadphoneVirtualizer,
+                DistanceSimulation = store.DistanceSimulation,
+                VolumeRolloff = (Rolloffs)Math.Clamp(store.VolumeRolloffIndex, 0, 3),
+                Volume = 1.0f,
+                LFEVolume = store.LfeVolume,
+                EnvironmentType = (Environments)Math.Clamp(store.EnvironmentTypeIndex, 0, 3),
+                EnvironmentSize = new System.Numerics.Vector3(store.RoomSizeX, store.RoomSizeY, store.RoomSizeZ),
+                AudioQuality = (QualityModes)Math.Clamp(store.AudioQualityIndex, 0, 3),
+                UsbDacNativeSampleRateEnabled = store.UsbDacNativeSampleRate,
+                HeadTrackingPredictionMs = store.HeadTrackingPredictionMs,
+                PropagationDelay6DoFEnabled = store.PropagationDelay6DoFEnabled
+            };
+            audioOutput = new AndroidAudioOutput(playerEngine) {
+                LowLatencyMode = store.LowLatencyAudio,
+                UsbDacNativeSampleRate = store.UsbDacNativeSampleRate
+            };
+            usbProAudioManager = new UsbProAudioDeviceManager(appContext);
+            audioOutput.AttachUsbManager(usbProAudioManager);
+            audioOutput.ApplyProAudioConfig(store.BuildProAudioConfig());
 
-        usbProAudioManager = new UsbProAudioDeviceManager(this);
-        usbProAudioManager.DeviceStateChanged += _ => RunOnUiThread(RefreshProAudioUi);
-        audioOutput.AttachUsbManager(usbProAudioManager);
-        audioOutput.ApplyProAudioConfig(store.BuildProAudioConfig());
+            mediaNotification?.Dispose();
+            mediaNotification = new MediaPlaybackNotificationManager(appContext);
 
-        mediaNotification?.Dispose();
-        mediaNotification = new MediaPlaybackNotificationManager(this);
-        mediaNotification.PlayRequested += () => {
-            if (!playerEngine.IsPlaying) TogglePlayPause();
-        };
-        mediaNotification.PauseRequested += () => {
-            if (playerEngine.IsPlaying) TogglePlayPause();
-        };
-        mediaNotification.PlayPauseRequested += TogglePlayPause;
-        mediaNotification.StopRequested += StopPlayback;
-        mediaNotification.SkipPreviousRequested += HandleMusicSkipPrevious;
-        mediaNotification.SkipNextRequested += HandleMusicSkipNext;
-        mediaNotification.Rewind10Requested += () => SeekRelative(-10);
-        mediaNotification.Forward10Requested += () => SeekRelative(10);
-        mediaNotification.SeekRequestedMs += ms => SeekAbsoluteSeconds(ms / 1000.0);
+            BinauralProfileService.SyncToSceneHub(playerEngine.SceneHub, store, S);
+            playerEngine.HeadphoneVirtualizer = store.HeadphoneVirtualizer;
+            playerEngine.ApplyPersonalizationConfig(store.BuildPersonalizationConfig());
+            playerEngine.ApplyLoudnessConfig(store.BuildLoudnessConfig());
+            playerEngine.ApplyTransauralXtcConfig(store.BuildTransauralXtcConfig());
+            ApplyArbitratedExternalizationAndBrirBypass();
 
-        BinauralProfileService.SyncToSceneHub(playerEngine.SceneHub, store, S);
-        playerEngine.HeadphoneVirtualizer = store.HeadphoneVirtualizer;
-        playerEngine.ApplyPersonalizationConfig(store.BuildPersonalizationConfig());
-        playerEngine.ApplyLoudnessConfig(store.BuildLoudnessConfig());
-        playerEngine.ApplyTransauralXtcConfig(store.BuildTransauralXtcConfig());
-        ApplyArbitratedExternalizationAndBrirBypass();
+            audioDeviceProfileManager = new AudioDeviceProfileManager(appContext, store, playerEngine);
+            headTrackingManager = new HeadTrackingManager(appContext, store, playerEngine, audioOutput);
+        }
+
         StemExtractor.TextResolver = key => AndroidStrings.Active[key];
-        neuralRuntime = new NativeOnnxRuntimeBridge(this) {
+        neuralRuntime = new NativeOnnxRuntimeBridge(appContext) {
             PreferredQuantizationMode = (Cavernize.Logic.Spatial.NeuralQuantizationMode)Math.Clamp(store.NeuralQuantizationModeIndex, 0, 3),
             QnnContextCacheEnabled = store.NeuralQnnContextCacheEnabled
         };
-        neuralTrackCache = new NeuralTrackCacheService(this, (long)store.NeuralTrackCacheMaxMb * 1024L * 1024L) {
+        neuralTrackCache = new NeuralTrackCacheService(appContext, (long)store.NeuralTrackCacheMaxMb * 1024L * 1024L) {
             IsEnabled = store.NeuralTrackCacheEnabled,
             CompressionMode = (Cavernize.Logic.Spatial.NeuralTrackCacheCompressionMode)store.NeuralTrackCacheCompressionIndex
         };
@@ -360,34 +402,56 @@ public partial class MainActivity : Activity, ICavernizeApp {
             try { cacheRef.EvictToLimit(initialCacheLimitBytes); } catch { }
         });
         neuralOrchestrator = new Cavernize.Logic.Spatial.NeuralPipelineOrchestrator(neuralRuntime, neuralRuntime, neuralTrackCache);
-        playerEngine.ApplyNeuralConfig(store.BuildNeuralAudioConfig());
-        playerEngine.ApplyLgsrConfig(store.BuildLgsrConfig());
-        float[] savedVoiceprint = store.GetMicVoiceprintBands();
-        if (savedVoiceprint != null) {
-            playerEngine.VocalMixMatchStage.ApplyMicVoiceprint(savedVoiceprint, store.BuildVocalMacroSettings());
-        } else {
-            playerEngine.VocalMixMatchStage.ApplyVocalProfile(
-                playerEngine.VocalMixMatchStage.ActiveDna,
-                store.BuildVocalMacroSettings());
+        if (!hasRetained) {
+            playerEngine.ApplyNeuralConfig(store.BuildNeuralAudioConfig());
+            playerEngine.ApplyLgsrConfig(store.BuildLgsrConfig());
+            float[] savedVoiceprint = store.GetMicVoiceprintBands();
+            if (savedVoiceprint != null) {
+                playerEngine.VocalMixMatchStage.ApplyMicVoiceprint(savedVoiceprint, store.BuildVocalMacroSettings());
+            } else {
+                playerEngine.VocalMixMatchStage.ApplyVocalProfile(
+                    playerEngine.VocalMixMatchStage.ActiveDna,
+                    store.BuildVocalMacroSettings());
+            }
         }
         SyncNeuralRuntimeDiagnostics();
 
         StartOffUiSceneAndOnnxWarmupAsync();
-        audioDeviceProfileManager = new AudioDeviceProfileManager(this, store, playerEngine);
-        audioDeviceProfileManager.ActiveDeviceChanged += OnAudioDeviceRouteChanged;
-
-        headTrackingManager = new HeadTrackingManager(this, store, playerEngine, audioOutput);
-        headTrackingManager.StatusChanged += () => RunOnUiThread(RefreshHeadTrackingUi);
+        AttachManagedComponentEventHandlers();
+        playbackOwnerToken = playbackStateManager.AttachManagedComponents(
+            playerEngine,
+            audioOutput,
+            usbProAudioManager,
+            headTrackingManager,
+            audioDeviceProfileManager,
+            mediaNotification,
+            store);
 
         uiHandler = new Handler(Looper.MainLooper);
         BuildRootUi();
         RegisterSystemVolumeListeners();
         SyncUiFromSystemMediaVolume(updateEngine: true);
-        audioDeviceProfileManager.Start();
-        usbProAudioManager.Start();
-        audioOutput.UpdateOutputRoute(audioDeviceProfileManager.CurrentDevice);
-        headTrackingManager.ApplySettings();
-        NotifyUiDomainChanged(UiStateDomain.SpatialOutput | UiStateDomain.Neural | UiStateDomain.Settings, immediate: true);
+        if (!hasRetained) {
+            audioDeviceProfileManager.Start();
+            usbProAudioManager.Start();
+            audioOutput.UpdateOutputRoute(audioDeviceProfileManager.CurrentDevice);
+            headTrackingManager.ApplySettings();
+            NotifyUiDomainChanged(UiStateDomain.SpatialOutput | UiStateDomain.Neural | UiStateDomain.Settings, immediate: true);
+        } else {
+            if (playerEngine.SourceItems != null && playerEngine.SourceItems.Count > 0) {
+                SetLiveTrackSourceItems();
+            }
+            if (LoadedFile != null) {
+                SetWorkspaceHeaderText(!string.IsNullOrWhiteSpace(currentMediaMeta?.Title)
+                    ? currentMediaMeta.Title
+                    : Path.GetFileName(LoadedFile.Path));
+                RebuildInlineTrackList();
+                RefreshMusicPlayerUi();
+            }
+            NotifyUiDomainChanged(
+                UiStateDomain.Room3D | UiStateDomain.StudioExport | UiStateDomain.SpatialOutput | UiStateDomain.Neural | UiStateDomain.Settings | UiStateDomain.Playback,
+                immediate: true);
+        }
         RequestMediaPermissionsIfNeeded();
         ScheduleLibraryLoadAndRenderAsync(loadCacheFromDisk: true);
         uiHandler?.PostDelayed(() => {
@@ -492,6 +556,11 @@ public partial class MainActivity : Activity, ICavernizeApp {
         floatingRecorderOverlay?.OnActivityResumed();
         LiveDiagnosticBridgeService.StartDirectAgentBridge(this, store);
         SyncUiFromSystemMediaVolume(updateEngine: true);
+        if (IsActiveUiOwner() && playerEngine != null) {
+            double heardSec = playerEngine.HeardSeconds;
+            SyncPlaybackUi(playerEngine.IsPlaying, heardSec, playerEngine.TotalSeconds);
+            musicVideoStage?.SyncPlaybackState(playerEngine.IsPlaying, playerEngine.CurrentSeconds);
+        }
         if (!string.IsNullOrEmpty(pendingInstallApkPath) &&
             File.Exists(pendingInstallApkPath) &&
             AppUpdateService.CanInstallPackages(this)) {
@@ -688,14 +757,301 @@ public partial class MainActivity : Activity, ICavernizeApp {
         base.OnPause();
     }
 
+    protected override void OnStop() {
+        SyncRetainedMediaStateToService();
+        base.OnStop();
+    }
+
     protected override void OnNewIntent(Intent intent) {
         base.OnNewIntent(intent);
         HandleIncomingIntent(intent);
     }
 
+    bool IsActiveUiOwner() =>
+        !uiDestroyed && (playbackStateManager == null || playbackStateManager.IsCurrentOwner(playbackOwnerToken));
+
+    void SyncRetainedMediaStateToService() {
+        if (playbackStateManager == null || !playbackStateManager.IsCurrentOwner(playbackOwnerToken)) {
+            return;
+        }
+        playbackStateManager.SaveRetainedMediaState(new RetainedMediaSessionState(
+            LoadedFile,
+            selectedTrack,
+            decodedTrueHDTrack,
+            activeTrueHDSessionDir,
+            activeFallbackSessionDir,
+            activeLosslessTwin,
+            currentMediaMeta,
+            currentMediaUri), playbackOwnerToken);
+    }
+
+    void AttachManagedComponentEventHandlers() {
+        DetachManagedComponentEventHandlers();
+
+        playerPlaybackCompletedHandler = () => {
+            if (IsActiveUiOwner()) {
+                RunOnUiThread(() => {
+                    if (IsActiveUiOwner()) OnPlayerCompleted();
+                });
+            }
+        };
+        playerSourcesRebuiltHandler = () => {
+            if (IsActiveUiOwner()) {
+                RunOnUiThread(() => {
+                    if (!IsActiveUiOwner() || selectedTrack == null || (selectedTrack.Codec == Codec.TrueHD && decodedTrueHDTrack == null)) {
+                        return;
+                    }
+                    SetLiveTrackSourceItems();
+                    NotifyUiDomainChanged(
+                        UiStateDomain.Room3D | UiStateDomain.StudioExport | UiStateDomain.Neural | UiStateDomain.Playback,
+                        immediate: true);
+                });
+            }
+        };
+        audioDiagnosticsUpdatedHandler = _ => {
+            if (IsActiveUiOwner()) {
+                RunOnUiThread(() => {
+                    if (IsActiveUiOwner()) RefreshHeadTrackingUi();
+                });
+            }
+        };
+        proAudioDiagnosticsUpdatedHandler = _ => {
+            if (IsActiveUiOwner()) {
+                RunOnUiThread(() => {
+                    if (IsActiveUiOwner()) {
+                        RefreshProAudioUi();
+                        SyncUiFromSystemMediaVolume(updateEngine: true);
+                    }
+                });
+            }
+        };
+        usbDeviceStateChangedHandler = _ => {
+            if (IsActiveUiOwner()) {
+                RunOnUiThread(() => {
+                    if (IsActiveUiOwner()) RefreshProAudioUi();
+                });
+            }
+        };
+        mediaPlayRequestedHandler = () => {
+            if (IsActiveUiOwner()) {
+                RunOnUiThread(() => {
+                    if (IsActiveUiOwner() && playerEngine != null && !playerEngine.IsPlaying) {
+                        TogglePlayPause();
+                    }
+                });
+            }
+        };
+        mediaPauseRequestedHandler = () => {
+            if (IsActiveUiOwner()) {
+                RunOnUiThread(() => {
+                    if (IsActiveUiOwner() && playerEngine != null && playerEngine.IsPlaying) {
+                        TogglePlayPause();
+                    }
+                });
+            }
+        };
+        mediaPlayPauseRequestedHandler = () => {
+            if (IsActiveUiOwner()) {
+                RunOnUiThread(() => {
+                    if (IsActiveUiOwner()) TogglePlayPause();
+                });
+            }
+        };
+        mediaStopRequestedHandler = () => {
+            if (IsActiveUiOwner()) {
+                RunOnUiThread(() => {
+                    if (IsActiveUiOwner()) StopPlayback();
+                });
+            }
+        };
+        mediaSkipPrevRequestedHandler = () => {
+            if (IsActiveUiOwner()) {
+                RunOnUiThread(() => {
+                    if (IsActiveUiOwner()) HandleMusicSkipPrevious();
+                });
+            }
+        };
+        mediaSkipNextRequestedHandler = () => {
+            if (IsActiveUiOwner()) {
+                RunOnUiThread(() => {
+                    if (IsActiveUiOwner()) HandleMusicSkipNext();
+                });
+            }
+        };
+        mediaRewind10RequestedHandler = () => {
+            if (IsActiveUiOwner()) {
+                RunOnUiThread(() => {
+                    if (IsActiveUiOwner()) SeekRelative(-10);
+                });
+            }
+        };
+        mediaForward10RequestedHandler = () => {
+            if (IsActiveUiOwner()) {
+                RunOnUiThread(() => {
+                    if (IsActiveUiOwner()) SeekRelative(10);
+                });
+            }
+        };
+        mediaSeekRequestedHandler = ms => {
+            if (IsActiveUiOwner()) {
+                RunOnUiThread(() => {
+                    if (IsActiveUiOwner()) SeekAbsoluteSeconds(ms / 1000.0);
+                });
+            }
+        };
+        headTrackingStatusChangedHandler = () => {
+            if (IsActiveUiOwner()) {
+                RunOnUiThread(() => {
+                    if (IsActiveUiOwner()) RefreshHeadTrackingUi();
+                });
+            }
+        };
+        audioDeviceRouteChangedHandler = (dev, binding, autoMatched) => {
+            if (IsActiveUiOwner()) {
+                OnAudioDeviceRouteChanged(dev, binding, autoMatched);
+            }
+        };
+        externalPlaybackStateChangedHandler = isPlaying => {
+            if (IsActiveUiOwner()) {
+                RunOnUiThread(() => {
+                    if (!IsActiveUiOwner() || playerEngine == null) {
+                        return;
+                    }
+                    double heardSec = playerEngine.HeardSeconds;
+                    SyncPlaybackUi(isPlaying, heardSec, playerEngine.TotalSeconds);
+                    musicVideoStage?.SyncPlaybackState(isPlaying, playerEngine.CurrentSeconds);
+                });
+            }
+        };
+        retainedMediaSwappedHandler = nextState => {
+            if (IsActiveUiOwner() && nextState != null) {
+                RunOnUiThread(() => {
+                    if (!IsActiveUiOwner() || nextState == null) {
+                        return;
+                    }
+                    var prevFile = LoadedFile;
+                    var prevDecoded = decodedTrueHDTrack;
+                    var prevTrueHdDir = activeTrueHDSessionDir;
+                    var prevFallbackDir = activeFallbackSessionDir;
+                    var prevTwin = activeLosslessTwin;
+                    LoadedFile = nextState.LoadedFile;
+                    selectedTrack = nextState.SelectedTrack;
+                    decodedTrueHDTrack = nextState.DecodedTrueHDTrack;
+                    activeTrueHDSessionDir = nextState.ActiveTrueHDSessionDir;
+                    activeFallbackSessionDir = nextState.ActiveFallbackSessionDir;
+                    activeLosslessTwin = nextState.ActiveLosslessTwin;
+                    currentMediaMeta = nextState.CurrentMediaMeta;
+                    currentMediaUri = nextState.CurrentMediaUri;
+                    SwapEngineOwnedResources(nextState.LoadedFile, nextState.DecodedTrueHDTrack, nextState.ActiveFallbackSessionDir, nextState.ActiveTrueHDSessionDir);
+                    OffloadBackgroundCleanup(
+                        oldFile: !ReferenceEquals(prevFile, nextState.LoadedFile) ? prevFile : null,
+                        oldDecoded: !ReferenceEquals(prevDecoded, nextState.DecodedTrueHDTrack) ? prevDecoded : null,
+                        oldDir1: !string.Equals(prevTrueHdDir, nextState.ActiveTrueHDSessionDir, StringComparison.Ordinal) ? prevTrueHdDir : null,
+                        oldDir2: !string.Equals(prevFallbackDir, nextState.ActiveFallbackSessionDir, StringComparison.Ordinal) ? prevFallbackDir : null);
+                    if (prevTwin != null && !ReferenceEquals(prevTwin, nextState.ActiveLosslessTwin)) {
+                        try { prevTwin.Dispose(); } catch { }
+                    }
+                });
+            }
+        };
+
+        if (playerEngine != null) {
+            playerEngine.PlaybackCompleted += playerPlaybackCompletedHandler;
+            playerEngine.SourcesRebuilt += playerSourcesRebuiltHandler;
+        }
+        if (audioOutput != null) {
+            audioOutput.DiagnosticsUpdated += audioDiagnosticsUpdatedHandler;
+            audioOutput.ProAudioDiagnosticsUpdated += proAudioDiagnosticsUpdatedHandler;
+        }
+        if (usbProAudioManager != null) {
+            usbProAudioManager.DeviceStateChanged += usbDeviceStateChangedHandler;
+        }
+        if (mediaNotification != null) {
+            mediaNotification.PlayRequested += mediaPlayRequestedHandler;
+            mediaNotification.PauseRequested += mediaPauseRequestedHandler;
+            mediaNotification.PlayPauseRequested += mediaPlayPauseRequestedHandler;
+            mediaNotification.StopRequested += mediaStopRequestedHandler;
+            mediaNotification.SkipPreviousRequested += mediaSkipPrevRequestedHandler;
+            mediaNotification.SkipNextRequested += mediaSkipNextRequestedHandler;
+            mediaNotification.Rewind10Requested += mediaRewind10RequestedHandler;
+            mediaNotification.Forward10Requested += mediaForward10RequestedHandler;
+            mediaNotification.SeekRequestedMs += mediaSeekRequestedHandler;
+        }
+        if (audioDeviceProfileManager != null) {
+            audioDeviceProfileManager.ActiveDeviceChanged += audioDeviceRouteChangedHandler;
+        }
+        if (headTrackingManager != null) {
+            headTrackingManager.StatusChanged += headTrackingStatusChangedHandler;
+        }
+        if (playbackStateManager != null) {
+            playbackStateManager.ExternalPlaybackStateChanged += externalPlaybackStateChangedHandler;
+            playbackStateManager.RetainedMediaSwapped += retainedMediaSwappedHandler;
+        }
+        managedEventsAttached = true;
+    }
+
+    void DetachManagedComponentEventHandlers() {
+        if (!managedEventsAttached) {
+            return;
+        }
+        managedEventsAttached = false;
+
+        if (playerEngine != null) {
+            if (playerPlaybackCompletedHandler != null) playerEngine.PlaybackCompleted -= playerPlaybackCompletedHandler;
+            if (playerSourcesRebuiltHandler != null) playerEngine.SourcesRebuilt -= playerSourcesRebuiltHandler;
+        }
+        if (audioOutput != null) {
+            if (audioDiagnosticsUpdatedHandler != null) audioOutput.DiagnosticsUpdated -= audioDiagnosticsUpdatedHandler;
+            if (proAudioDiagnosticsUpdatedHandler != null) audioOutput.ProAudioDiagnosticsUpdated -= proAudioDiagnosticsUpdatedHandler;
+        }
+        if (usbProAudioManager != null && usbDeviceStateChangedHandler != null) {
+            usbProAudioManager.DeviceStateChanged -= usbDeviceStateChangedHandler;
+        }
+        if (mediaNotification != null) {
+            if (mediaPlayRequestedHandler != null) mediaNotification.PlayRequested -= mediaPlayRequestedHandler;
+            if (mediaPauseRequestedHandler != null) mediaNotification.PauseRequested -= mediaPauseRequestedHandler;
+            if (mediaPlayPauseRequestedHandler != null) mediaNotification.PlayPauseRequested -= mediaPlayPauseRequestedHandler;
+            if (mediaStopRequestedHandler != null) mediaNotification.StopRequested -= mediaStopRequestedHandler;
+            if (mediaSkipPrevRequestedHandler != null) mediaNotification.SkipPreviousRequested -= mediaSkipPrevRequestedHandler;
+            if (mediaSkipNextRequestedHandler != null) mediaNotification.SkipNextRequested -= mediaSkipNextRequestedHandler;
+            if (mediaRewind10RequestedHandler != null) mediaNotification.Rewind10Requested -= mediaRewind10RequestedHandler;
+            if (mediaForward10RequestedHandler != null) mediaNotification.Forward10Requested -= mediaForward10RequestedHandler;
+            if (mediaSeekRequestedHandler != null) mediaNotification.SeekRequestedMs -= mediaSeekRequestedHandler;
+        }
+        if (audioDeviceProfileManager != null && audioDeviceRouteChangedHandler != null) {
+            audioDeviceProfileManager.ActiveDeviceChanged -= audioDeviceRouteChangedHandler;
+        }
+        if (headTrackingManager != null && headTrackingStatusChangedHandler != null) {
+            headTrackingManager.StatusChanged -= headTrackingStatusChangedHandler;
+        }
+        if (playbackStateManager != null) {
+            if (externalPlaybackStateChangedHandler != null) playbackStateManager.ExternalPlaybackStateChanged -= externalPlaybackStateChangedHandler;
+            if (retainedMediaSwappedHandler != null) playbackStateManager.RetainedMediaSwapped -= retainedMediaSwappedHandler;
+        }
+    }
+
+    sealed class PlaybackServiceConnection(MainActivity activity) : Java.Lang.Object, IServiceConnection {
+        readonly WeakReference<MainActivity> activityRef = new(activity);
+
+        public void OnServiceConnected(ComponentName name, IBinder service) {
+            if (activityRef.TryGetTarget(out MainActivity target) && !target.uiDestroyed) {
+                target.playbackServiceBound = service is CavernizeAndroid.Playback.CavernizePlaybackService.CavernizePlaybackBinder;
+            }
+        }
+
+        public void OnServiceDisconnected(ComponentName name) {
+            if (activityRef.TryGetTarget(out MainActivity target)) {
+                target.playbackServiceBound = false;
+            }
+        }
+    }
+
     protected override void OnDestroy() {
+        bool preserveAudio = playbackStateManager != null && playbackStateManager.ShouldPreserveEngineOnActivityDestroy;
+        bool ownsSharedSession = playbackStateManager == null || playbackStateManager.IsCurrentOwner(playbackOwnerToken);
         uiDestroyed = true;
         try { uiTeardownCts.Cancel(); } catch { }
+        DetachManagedComponentEventHandlers();
         PauseTelemetryTimer();
         floatingRecorderOverlay?.Dispose();
         floatingRecorderOverlay = null;
@@ -708,10 +1064,12 @@ public partial class MainActivity : Activity, ICavernizeApp {
         AppLogger.CriticalEventLogged -= OnCriticalLogEvent;
         LiveDiagnosticBridgeService.StateChanged -= OnLiveBridgeStateChanged;
         DetachOnnxModelCacheWarmedHook();
-        LiveDiagnosticBridgeService.StopDirectAgentBridge();
         LiveDiagnosticBridgeService.UnregisterAppHost(this);
-        if (store == null || !store.LiveBridgeStandbyEnabled) {
-            _ = LiveDiagnosticBridgeService.StopSessionAsync();
+        if (playbackServiceConnection != null) {
+            CavernizeAndroid.Playback.CavernizePlaybackService.UnbindSafe(ApplicationContext ?? this, playbackServiceConnection);
+            playbackServiceBound = false;
+            playbackServiceConnection.Dispose();
+            playbackServiceConnection = null;
         }
         if (OperatingSystem.IsAndroidVersionAtLeast(33) && isPredictiveBackRegistered && predictiveBackCallback != null) {
             try {
@@ -721,10 +1079,10 @@ public partial class MainActivity : Activity, ICavernizeApp {
             }
             isPredictiveBackRegistered = false;
         }
-        StopCalibrationTonePlayback();
+        if (!preserveAudio && ownsSharedSession) {
+            StopNonPreservedActivityTasks();
+        }
         CancelV42BackgroundTasks();
-        activeCts?.Cancel();
-        activeCts?.Dispose();
         truehdPrepareCts?.Cancel();
         truehdPrepareCts?.Dispose();
         try { losslessTwinCts?.Cancel(); } catch { }
@@ -732,25 +1090,53 @@ public partial class MainActivity : Activity, ICavernizeApp {
         CancellationTokenSource oldPrepCts = Interlocked.Exchange(ref neuralPrepCts, null);
         try { oldPrepCts?.Cancel(); } catch { }
         CancelLibraryRenderPump();
-        ClearSessionLosslessTwinCache(disposeActive: true);
-        activeLosslessTwin = null;
+        ClearSessionLosslessTwinCache(disposeActive: !preserveAudio && ownsSharedSession);
+        if (!preserveAudio && ownsSharedSession) {
+            activeLosslessTwin = null;
+        }
         tabIndicatorPill?.Animate()?.Cancel();
         formatPillAnimator?.Cancel();
         formatPillAnimator?.Dispose();
-        mediaNotification?.Dispose();
         ExitVideoFullscreenIfNeeded();
         musicVideoStage?.ReleasePlayer();
-        currentMediaMeta?.ArtworkBitmap?.Dispose();
+        if (!preserveAudio && ownsSharedSession) {
+            currentMediaMeta?.ArtworkBitmap?.Dispose();
+        }
         defaultFallbackCover?.Dispose();
+        neuralRuntime?.Dispose();
+        TeardownPlaybackAndBridgeOnDestroy(preserveAudio);
+        uiCoordinator?.Dispose();
+        OnnxRuntimeInstallerService.CleanupTempCache(this);
+        base.OnDestroy();
+    }
+
+    void TeardownPlaybackAndBridgeOnDestroy(bool preserveAudio) {
+        if (preserveAudio) {
+            if (playbackStateManager != null && playbackStateManager.IsCurrentOwner(playbackOwnerToken)) {
+                SyncRetainedMediaStateToService();
+                playbackStateManager.OnActivityDetachedForBackground(playbackOwnerToken);
+            }
+            return;
+        }
+        if (playbackStateManager != null && !playbackStateManager.ReleaseRetainedComponents(playbackOwnerToken)) {
+            return;
+        }
+        mediaNotification?.Dispose();
         headTrackingManager?.Dispose();
         audioDeviceProfileManager?.Dispose();
         audioOutput?.Dispose();
         usbProAudioManager?.Dispose();
-        neuralRuntime?.Dispose();
         DrainAndDisposeMediaOnDestroy();
-        uiCoordinator?.Dispose();
-        OnnxRuntimeInstallerService.CleanupTempCache(this);
-        base.OnDestroy();
+    }
+
+    void StopNonPreservedActivityTasks() {
+        LiveDiagnosticBridgeService.StopDirectAgentBridge();
+        if (store == null || !store.LiveBridgeStandbyEnabled) {
+            _ = LiveDiagnosticBridgeService.StopSessionAsync();
+        }
+        StopCalibrationTonePlayback();
+        activeCts?.Cancel();
+        activeCts?.Dispose();
     }
 
     void RunOnUiThreadSync(Action action) => RunOnUiThreadSync(action, 15000, default);

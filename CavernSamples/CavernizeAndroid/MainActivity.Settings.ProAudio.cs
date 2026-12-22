@@ -254,6 +254,9 @@ public partial class MainActivity {
         if (cfg.Enabled && cfg.LiveMicEnabled && audioOutput != null) {
             audioOutput.Start();
         }
+        bool liveMicActive = (cfg.Enabled && cfg.LiveMicEnabled && cfg.MicRouting != Cavernize.Logic.Spatial.LiveMicRoutingMode.Off) ||
+                             (playerEngine?.IsLiveMonitoringOrCalibrating ?? false);
+        playbackStateManager?.NotifyLiveMicActive(liveMicActive);
         RefreshProAudioUi();
     }
 
@@ -541,6 +544,7 @@ public partial class MainActivity {
             }
             if (playerEngine.LiveMicBridge.IsCapturingVoiceprint) {
                 playerEngine.CancelMicVoiceprintCalibration();
+                playbackStateManager?.NotifyLiveMicActive(playerEngine.IsLiveMonitoringOrCalibrating);
                 RefreshModalLiveState();
                 return;
             }
@@ -555,26 +559,31 @@ public partial class MainActivity {
                 store.LiveMicRoutingIndex = 1; // MonoChannel1
             }
             ApplyAndRefreshProAudio();
-            playerEngine?.StartMicVoiceprintCalibration(VoiceprintDurationSec, result => RunOnUiThread(() => {
-                if (uiDestroyed || playerEngine == null) {
-                    return;
-                }
-                if (result.IsValid && result.Profile != null) {
-                    store.SaveMicVoiceprintBands(result.Profile.BandEnergyDb);
-                    Cavern.VocalChain.VocalMacroSettings macros = store.BuildVocalMacroSettings();
-                    macros.Bypass = playerEngine.VocalChainBypassed;
-                    playerEngine.VocalMixMatchStage.ApplyMicVoiceprint(result.Profile.BandEnergyDb, macros);
-                    RefreshLyricsSingDockUi();
-                    RefreshSpatialXRayHud();
-                    ShowToast(string.Format(
-                        S["VocalVoiceprintSuccessToast"],
-                        result.ActiveRmsDbfs,
-                        result.ActiveWindowCount));
-                } else {
-                    ShowToast(string.Format(S["VocalVoiceprintTooQuietFmt"], result.ActiveRmsDbfs));
-                }
-                RefreshModalLiveState();
-            }));
+            playbackStateManager?.NotifyLiveMicActive(true);
+            playerEngine?.StartMicVoiceprintCalibration(VoiceprintDurationSec, result => {
+                playbackStateManager?.NotifyLiveMicActive(playerEngine?.IsLiveMonitoringOrCalibrating == true);
+                RunOnUiThread(() => {
+                    if (uiDestroyed || playerEngine == null) {
+                        return;
+                    }
+                    playbackStateManager?.NotifyLiveMicActive(playerEngine.IsLiveMonitoringOrCalibrating);
+                    if (result.IsValid && result.Profile != null) {
+                        store.SaveMicVoiceprintBands(result.Profile.BandEnergyDb);
+                        Cavern.VocalChain.VocalMacroSettings macros = store.BuildVocalMacroSettings();
+                        macros.Bypass = playerEngine.VocalChainBypassed;
+                        playerEngine.VocalMixMatchStage.ApplyMicVoiceprint(result.Profile.BandEnergyDb, macros);
+                        RefreshLyricsSingDockUi();
+                        RefreshSpatialXRayHud();
+                        ShowToast(string.Format(
+                            S["VocalVoiceprintSuccessToast"],
+                            result.ActiveRmsDbfs,
+                            result.ActiveWindowCount));
+                    } else {
+                        ShowToast(string.Format(S["VocalVoiceprintTooQuietFmt"], result.ActiveRmsDbfs));
+                    }
+                    RefreshModalLiveState();
+                });
+            });
             RefreshModalLiveState();
         });
         calibrateMicBtn.TextSize = 11.4f;
@@ -779,12 +788,17 @@ public partial class MainActivity {
                     uiHandler?.RemoveCallbacks(pollRunnable);
                 }
                 if (playerEngine?.LiveMicBridge?.IsCapturingVoiceprint == true) {
-                    playerEngine.CancelMicVoiceprintCalibration();
+                    CancelMicCalibAndNotify();
                 }
             };
         } else {
             dialogClosed = true;
         }
+    }
+
+    void CancelMicCalibAndNotify() {
+        playerEngine?.CancelMicVoiceprintCalibration();
+        playbackStateManager?.NotifyLiveMicActive(playerEngine?.IsLiveMonitoringOrCalibrating == true);
     }
 
     void ShowCalibrateRttModal() {
@@ -802,24 +816,29 @@ public partial class MainActivity {
                 }
                 audioOutput?.ApplyProAudioConfig(store.BuildProAudioConfig());
                 audioOutput?.Start();
+                playbackStateManager?.NotifyLiveMicActive(true);
                 ShowToast(S["ProAudioCalibrateRunningToast"]);
-                playerEngine?.StartRoundTripLatencyCalibration(result => RunOnUiThread(() => {
-                    if (uiDestroyed) {
-                        return;
-                    }
-                    if (result.IsValid) {
-                        store.CalibratedRoundTripSamples = (float)result.LatencySamples;
-                        store.CalibratedRoundTripMs = (float)result.LatencyMs;
-                        ApplyAndRefreshProAudio();
-                        ShowToast(string.Format(
-                            S["ProAudioCalibrateSuccessToast"],
-                            result.LatencyMs,
-                            result.LatencySamples,
-                            result.ConfidenceSnr));
-                    } else {
-                        ShowToast(string.Format(S["ProAudioCalibrateFailedToast"], result.ConfidenceSnr));
-                    }
-                }));
+                playerEngine?.StartRoundTripLatencyCalibration(result => {
+                    playbackStateManager?.NotifyLiveMicActive(playerEngine?.IsLiveMonitoringOrCalibrating == true);
+                    RunOnUiThread(() => {
+                        if (uiDestroyed) {
+                            return;
+                        }
+                        playbackStateManager?.NotifyLiveMicActive(playerEngine?.IsLiveMonitoringOrCalibrating ?? false);
+                        if (result.IsValid) {
+                            store.CalibratedRoundTripSamples = (float)result.LatencySamples;
+                            store.CalibratedRoundTripMs = (float)result.LatencyMs;
+                            ApplyAndRefreshProAudio();
+                            ShowToast(string.Format(
+                                S["ProAudioCalibrateSuccessToast"],
+                                result.LatencyMs,
+                                result.LatencySamples,
+                                result.ConfidenceSnr));
+                        } else {
+                            ShowToast(string.Format(S["ProAudioCalibrateFailedToast"], result.ConfidenceSnr));
+                        }
+                    });
+                });
             },
             negativeText: S["CancelBtn"]);
     }

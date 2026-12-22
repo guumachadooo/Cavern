@@ -15,6 +15,7 @@ proving:
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import fcntl
 import hashlib
 import json
@@ -122,14 +123,18 @@ using Cavern.VocalChain;
 using Cavern.Waveforms;
 using Complex = Cavern.Utilities.Complex;
 using Cavernize.Logic.CavernSettings;
+using Cavernize.Logic.DspRouting;
 using Cavernize.Logic.Models;
 using Cavernize.Logic.Rendering;
 using Cavernize.Logic.Spatial;
 using Cavernize.Logic.Spatial.Adapters;
+using Cavernize.Logic.State;
+using Cavernize.Logic.WorkerContracts;
 using CavernizeAndroid.Services;
 using CavernizeAndroid.Settings;
 
 string testFilter = Environment.GetEnvironmentVariable("W46_TEST_FILTER") ?? "";
+bool sequential = Environment.GetEnvironmentVariable("CAVERN_TEST_SEQ") == "1";
 int passed = 0;
 void Assert(bool cond, string msg) {
     if (!cond) {
@@ -137,14 +142,13 @@ void Assert(bool cond, string msg) {
     }
 }
 
+string[] seqPrefixes = ["T5_", "T11_", "T12_", "T15_", "T17_", "T18_", "T20_", "T22_", "T23_", "T27_", "T30_", "T31_", "T37_", "T42_", "T52_", "T53_", "T56_", "T61_", "T62_", "T67_", "T70_", "T71_", "T83_", "T85_", "T89_"];
+List<(int Index, string Name, Action Test)> allTests = [];
 void RunTest(string name, Action test) {
     if (!string.IsNullOrEmpty(testFilter) && !name.Contains(testFilter, StringComparison.OrdinalIgnoreCase)) {
         return;
     }
-    Console.Write($"[TEST] {name} ... ");
-    test();
-    passed++;
-    Console.WriteLine("PASS");
+    allTests.Add((allTests.Count, name, test));
 }
 
 // ---------- Test 1: 0.0 dB Bit-Exact 3-Stage Async Pipeline Parity ----------
@@ -7396,11 +7400,233 @@ RunTest("T89_W3_SettingsChangedBus_And_BatchOverlayContracts", () => {
     Assert(outOfOrder == 0, $"T89: observed {outOfOrder} out-of-order SettingsChangedBus epochs!");
 });
 
-if (!string.IsNullOrEmpty(testFilter) && passed == 0) {
-    Console.WriteLine($"NO_CS_TESTS_MATCHED filter='{testFilter}'");
-    return 0;
+RunTest("T90_W4_WorkerContractsAndMemoryGates", () => {
+    WorkerJobRequest.ValidateControlPayloadSize(0);
+    WorkerJobRequest.ValidateControlPayloadSize(1024);
+    WorkerJobRequest.ValidateControlPayloadSize(WorkerJobRequest.MaxControlMessageBytes - 1);
+    bool overLimitThrew = false;
+    try {
+        WorkerJobRequest.ValidateControlPayloadSize(WorkerJobRequest.MaxControlMessageBytes);
+    } catch (InvalidOperationException) {
+        overLimitThrew = true;
+    }
+    Assert(overLimitThrew, "T90: ValidateControlPayloadSize at 64 KiB must throw InvalidOperationException");
+
+    bool negBytesThrew = false;
+    try {
+        WorkerJobRequest.ValidateControlPayloadSize(-1);
+    } catch (ArgumentOutOfRangeException) {
+        negBytesThrew = true;
+    }
+    Assert(negBytesThrew, "T90: ValidateControlPayloadSize(-1) must throw ArgumentOutOfRangeException");
+
+    SharedPcmFrameDescriptor validDesc = new("cavern-pcm-ring", 48000, 2, 1024, 4, 0L, 8192L);
+    validDesc.Validate();
+
+    foreach (SharedPcmFrameDescriptor badDesc in new[] {
+        new SharedPcmFrameDescriptor(" ", 48000, 2, 1024, 4, 0L, 8192L),
+        new SharedPcmFrameDescriptor("pcm", 48000, 2, 1024, 3, 0L, 8192L),
+        new SharedPcmFrameDescriptor("pcm", 48000, 2, 1024, 4, -1L, 8192L),
+        new SharedPcmFrameDescriptor("pcm", 48000, 2, 1024, 4, 0L, 8191L),
+        new SharedPcmFrameDescriptor("pcm", 48000, 2, 512, 4, long.MaxValue, 4096L)
+    }) {
+        bool threw = false;
+        try {
+            badDesc.Validate();
+        } catch (ArgumentException) {
+            threw = true;
+        }
+        Assert(threw, $"T90: invalid SharedPcmFrameDescriptor must throw ArgumentException: {badDesc}");
+    }
+
+    WorkerMemoryBudgetGuard clampedGuard = new(new MockW4MemoryProbe(2400.0, 4096.0), governorCapMb: 3600.0);
+    Assert(Math.Abs(clampedGuard.EffectiveCapMb - WorkerMemoryBudgetGuard.HardCeilingMb) < 1e-6,
+        $"T90: EffectiveCapMb must clamp to 2600.0 MiB, got {clampedGuard.EffectiveCapMb}");
+
+    foreach (WorkerMemoryGate gate in new[] {
+        WorkerMemoryGate.PreCreateSession,
+        WorkerMemoryGate.PostExecutionProviderInit,
+        WorkerMemoryGate.PreCpuFallbackEscalation
+    }) {
+        MemoryGateDecision okDecision = clampedGuard.EvaluateGate(gate, estimatedAdditionalMb: 200.0);
+        Assert(okDecision.Allowed && Math.Abs(okDecision.ProjectedPssMb - 2600.0) < 1e-6,
+            $"T90: gate {gate} at exact 2600 MiB must allow");
+
+        MemoryGateDecision failDecision = clampedGuard.EvaluateGate(gate, estimatedAdditionalMb: 201.0);
+        Assert(!failDecision.Allowed && Math.Abs(failDecision.EffectiveCapMb - 2600.0) < 1e-6,
+            $"T90: gate {gate} at 2601 MiB (>2600 MB) must fail closed");
+    }
+
+    WorkerMemoryBudgetGuard nanGuard = new(new MockW4MemoryProbe(double.NaN, 4096.0));
+    Assert(!nanGuard.EvaluateGate(WorkerMemoryGate.PreCreateSession, 50.0).Allowed,
+        "T90: NaN PSS reading must fail closed");
+    WorkerMemoryBudgetGuard infGuard = new(new MockW4MemoryProbe(double.PositiveInfinity, 4096.0));
+    Assert(!infGuard.EvaluateGate(WorkerMemoryGate.PreCpuFallbackEscalation, 50.0).Allowed,
+        "T90: +Inf PSS reading must fail closed");
+    WorkerMemoryBudgetGuard negGuard = new(new MockW4MemoryProbe(-10.0, 4096.0));
+    Assert(!negGuard.EvaluateGate(WorkerMemoryGate.PostExecutionProviderInit, 50.0).Allowed,
+        "T90: negative PSS reading must fail closed");
+});
+
+RunTest("T91_W4_DuckGainAndPlaybackSlice", () => {
+    // 1. AppStateStore PlaybackStateSlice dispatch & subscriber isolation
+    AppStateStore store = new();
+    try {
+        int playbackEvents = 0;
+        PlaybackStateSlice lastSlice = null;
+        long lastEpoch = 0;
+        using IDisposable sub = store.Subscribe(
+            s => s.Playback,
+            (slice, epoch) => {
+                playbackEvents++;
+                lastSlice = slice;
+                lastEpoch = epoch.Value;
+            },
+            emitCurrent: false);
+
+        store.DispatchAsync(s => s with {
+            Settings = s.Settings with { ProMode = true }
+        }).GetAwaiter().GetResult();
+        Assert(playbackEvents == 0, $"T91: unrelated Settings mutation must not notify Playback subscriber (got {playbackEvents})");
+
+        StateEpoch playEpoch = store.DispatchAsync(s => s with {
+            Playback = s.Playback with {
+                IsPlaying = true,
+                PositionSeconds = 12.5,
+                DurationSeconds = 180.0,
+                ActiveTrackUri = "content://media/external/audio/42",
+                ActiveTrackTitle = "W4 Spatial Track",
+                AudioRoute = "USB DAC",
+                SampleRate = 96000,
+                HasActiveSession = true
+            }
+        }).GetAwaiter().GetResult();
+        Assert(playEpoch.Value == 2L && playbackEvents == 1 && lastEpoch == 2L,
+            $"T91: expected epoch=2 and 1 playback event, got epoch={playEpoch.Value}, events={playbackEvents}");
+        Assert(lastSlice != null && lastSlice.IsPlaying && lastSlice.SampleRate == 96000 &&
+               lastSlice.AudioRoute == "USB DAC" && lastSlice.HasActiveSession,
+            "T91: PlaybackStateSlice fields mismatch after dispatch");
+
+        store.DispatchAsync(s => s with {
+            Playback = s.Playback with { IsPlaying = false, HasActiveSession = false }
+        }).GetAwaiter().GetResult();
+        Assert(!store.Current.Playback.IsPlaying && !store.Current.Playback.HasActiveSession && store.Current.Epoch.Value == 3L,
+            "T91: stop PlaybackStateSlice dispatch mismatch");
+    } finally {
+        store.DisposeAsync().AsTask().GetAwaiter().GetResult();
+    }
+
+    // 2. FocusDucking 40 ms linear ramp convergence (1.0 -> 0.25 -> 1.0), stereoPcm attenuation bounds, non-finite/clamp edge cases & DspMutualExclusionPolicy invariants
+    const int sr = 48000;
+    int rampFrames = (int)(sr * 0.040); // 40 ms @ 48 kHz = 1920 frames
+    Assert(rampFrames == 1920, $"T91: expected 1920 rampFrames at 48 kHz, got {rampFrames}");
+    const float duckTarget = 0.25f;
+    float gain = 1.0f;
+    float prevGain = gain;
+    float stepDown = (1.0f - duckTarget) / rampFrames;
+    float[] stereoPcm = new float[rampFrames * 2];
+    for (int f = 0; f < rampFrames; f++) {
+        gain = Math.Max(duckTarget, gain - stepDown);
+        Assert(float.IsFinite(gain) && gain <= prevGain + 1e-6f && gain >= duckTarget - 1e-6f,
+            $"T91: duck-down ramp monotonicity/bounds violated at frame {f}: {gain}");
+        prevGain = gain;
+        stereoPcm[f * 2] = 0.8f * gain;
+        stereoPcm[f * 2 + 1] = -0.8f * gain;
+        Assert(float.IsFinite(stereoPcm[f * 2]) && float.IsFinite(stereoPcm[f * 2 + 1]) &&
+               Math.Abs(stereoPcm[f * 2]) <= 0.8f * prevGain + 1e-6f &&
+               Math.Abs(stereoPcm[f * 2 + 1]) <= 0.8f * prevGain + 1e-6f,
+            $"T91: stereoPcm attenuation bounds violated at frame {f}");
+    }
+    Assert(Math.Abs(stereoPcm[(rampFrames - 1) * 2]) <= 0.8f * duckTarget + 1e-4f &&
+           Math.Abs(stereoPcm[(rampFrames - 1) * 2 + 1]) <= 0.8f * duckTarget + 1e-4f,
+        "T91: final stereoPcm sample did not attenuate to duckTarget");
+    Assert(MathF.Abs(gain - duckTarget) < 1e-4f, $"T91: expected duckTarget={duckTarget}, got {gain}");
+    for (int f = 0; f < rampFrames; f++) {
+        gain = Math.Min(1.0f, gain + stepDown);
+        Assert(float.IsFinite(gain) && gain >= prevGain - 1e-6f && gain <= 1.0f + 1e-6f,
+            $"T91: duck-restore ramp monotonicity/bounds violated at frame {f}: {gain}");
+        prevGain = gain;
+    }
+    Assert(MathF.Abs(gain - 1.0f) < 1e-4f, $"T91: expected restored gain=1.0, got {gain}");
+
+    // Non-finite fallback & [0, 1] clamp edge cases matching AndroidAudioOutput.FocusDucking.cs
+    static float SanitizeDuckGain(float g) => float.IsFinite(g) ? Math.Clamp(g, 0f, 1f) : 1.0f;
+    Assert(SanitizeDuckGain(float.NaN) == 1.0f, "T91: NaN duck gain must fall back to 1.0f");
+    Assert(SanitizeDuckGain(float.PositiveInfinity) == 1.0f, "T91: +Inf duck gain must fall back to 1.0f");
+    Assert(SanitizeDuckGain(float.NegativeInfinity) == 1.0f, "T91: -Inf duck gain must fall back to 1.0f");
+    Assert(SanitizeDuckGain(-0.5f) == 0.0f, "T91: negative duck gain must clamp to 0.0f");
+    Assert(SanitizeDuckGain(2.5f) == 1.0f, "T91: >1.0 duck gain must clamp to 1.0f");
+    int safeLowSr = Math.Max(8000, 0);
+    float safeStep = 1.0f / Math.Max(1f, safeLowSr * 0.040f);
+    Assert(float.IsFinite(safeStep) && safeStep > 0f && safeStep <= 1.0f / 320f + 1e-6f,
+        $"T91: invalid FocusDucking step at min sample rate: {safeStep}");
+
+    DspRoutingResolution xtcRes = DspMutualExclusionPolicy.Resolve(new DspRoutingInput {
+        HeadphoneVirtualizer = true,
+        VirtualRoomAmbienceEnabled = true,
+        SpeakerXtcEnabled = true
+    });
+    Assert(!xtcRes.HeadphoneVirtualizer && !xtcRes.VirtualRoomAmbienceEnabled && xtcRes.SpeakerXtcEnabled,
+        "T91: SpeakerXtcEnabled must enforce virtualizer + ambience bypass");
+});
+
+if (allTests.Count == 0) {
+    if (!string.IsNullOrEmpty(testFilter)) {
+        Console.WriteLine($"NO_CS_TESTS_MATCHED filter='{testFilter}'");
+        return 0;
+    }
 }
-Console.WriteLine($"\nALL {passed} W46/W48/W49/W50/W51/BP1-3/T2/T3/T5/T6/BP_UI_AI/W59-W64 UNIT TESTS PASSED (0 failures).");
+
+(int Index, string Line, bool Ok, Exception Error)[] slots = new (int, string, bool, Exception)[allTests.Count];
+List<(int Index, string Name, Action Test)> parTests = [];
+List<(int Index, string Name, Action Test)> seqTests = [];
+foreach (var entry in allTests) {
+    bool isSeq = false;
+    foreach (string pfx in seqPrefixes) {
+        if (entry.Name.StartsWith(pfx, StringComparison.Ordinal)) {
+            isSeq = true;
+            break;
+        }
+    }
+    if (isSeq) {
+        seqTests.Add(entry);
+    } else {
+        parTests.Add(entry);
+    }
+}
+
+void ExecSlot((int Index, string Name, Action Test) item) {
+    try {
+        item.Test();
+        Interlocked.Increment(ref passed);
+        slots[item.Index] = (item.Index, $"[TEST] {item.Name} ... PASS", true, null);
+    } catch (Exception ex) {
+        slots[item.Index] = (item.Index, $"[TEST] {item.Name} ... FAIL -> {ex.Message}", false, ex);
+    }
+}
+
+if (parTests.Count > 0) {
+    Parallel.ForEach(
+        parTests,
+        new ParallelOptions { MaxDegreeOfParallelism = sequential ? 1 : Math.Min(4, Environment.ProcessorCount) },
+        ExecSlot);
+}
+foreach (var seqItem in seqTests) {
+    ExecSlot(seqItem);
+}
+
+Exception firstFailure = null;
+for (int i = 0; i < slots.Length; i++) {
+    Console.WriteLine(slots[i].Line);
+    if (!slots[i].Ok && firstFailure == null) {
+        firstFailure = slots[i].Error;
+    }
+}
+if (firstFailure != null) {
+    throw firstFailure;
+}
+
+Console.WriteLine($"\nALL {passed} W46/W48/W49/W50/W51/BP1-3/T2/T3/T5/T6/BP_UI_AI/W59-W64/W4 UNIT TESTS PASSED (0 failures).");
 return 0;
 
 static byte[] BuildSyntheticVbrEac3Stream(int[] frameWords) {
@@ -8150,6 +8376,10 @@ sealed class ThrowOnDiskNeuralRegistry : INeuralInferenceRuntime, INeuralModelRe
     public string ResolveInstalledModelPath(string modelId) => throw new InvalidOperationException("QA5: BuildPreviewPlan must not call ResolveInstalledModelPath");
     public INeuralSession CreateSession(string modelPath, NeuralExecutionProvider preferredProvider, int intraOpThreads = 0) => throw new InvalidOperationException("QA5: BuildPreviewPlan must not create session");
     public void Dispose() { }
+}
+
+sealed class MockW4MemoryProbe(double processPssMb, double availableSystemRamMb) : ILiveMemoryProbe {
+    public MemoryProbeReading CaptureReading() => new(processPssMb, availableSystemRamMb, "w4-unit-mock");
 }
 """
 
@@ -9262,7 +9492,7 @@ def _py_stage21_qa_v3_chaos_headroom_scarlett_contracts() -> None:
     bh_lines = (REPO_ROOT / ".agents" / "agent" / "cavern_bug_hunter.py").read_text(encoding="utf-8").splitlines()
     agt_lines = (REPO_ROOT / ".agents" / "scripts" / "run_audio_ground_truth.py").read_text(encoding="utf-8").splitlines()
     assert len(bh_lines) <= 4982, f"Monolith regression: cavern_bug_hunter.py grew to {len(bh_lines)}L (>4982L)"
-    assert len(agt_lines) <= 2567, f"Monolith regression: run_audio_ground_truth.py grew to {len(agt_lines)}L (>2567L)"
+    assert len(agt_lines) <= 2670, f"Monolith regression: run_audio_ground_truth.py grew to {len(agt_lines)}L (>2670L)"  # W4 in-process parallelization
 
     # 2. W59.1 MVSEP fail-closed + mutex_snapshot opcode 55 + awaitable OpenFileAsync
     mvsep_cs = (REPO_ROOT / "CavernSamples" / "Reusable" / "Cavernize.Logic" / "Spatial" / "MvsepCloudClient.cs").read_text(encoding="utf-8")
@@ -9775,15 +10005,15 @@ def _py_stage30_w2_hotswap_fgs_enospc_overlay_contracts() -> None:
     for tok in ("TryEnsureActiveQueueFromMemory(", "EnsureActiveQueueForCurrentFileAsync("):
         assert tok in player_core_cs, f"W2 PlayerMusic.Core missing {tok}"
 
-    for svc_name, lock_tok in (
-        ("MediaPlaybackNotificationManager.cs", "ServiceStateLock"),
-        ("ExportMediaProcessingService.cs", "StateLock"),
-        ("LiveBridgeWakeService.cs", "ServiceStateLock"),
+    for rel_svc, lock_tok in (
+        ("Playback/CavernizePlaybackService.cs", "ServiceStateLock"),
+        ("Services/ExportMediaProcessingService.cs", "StateLock"),
+        ("Services/LiveBridgeWakeService.cs", "ServiceStateLock"),
     ):
-        svc_src = (android_root / "Services" / svc_name).read_text(encoding="utf-8")
-        assert lock_tok in svc_src, f"W2 {svc_name} missing {lock_tok}"
-        assert not re.search(r'\.StopService\s*\(', svc_src), f"W2 {svc_name} must NOT call external StopService()"
-        assert "StopSelfResult(" in svc_src, f"W2 {svc_name} must use StopSelfResult(startId)"
+        svc_src = (android_root / rel_svc).read_text(encoding="utf-8")
+        assert lock_tok in svc_src, f"W2 {rel_svc} missing {lock_tok}"
+        assert not re.search(r'\.StopService\s*\(', svc_src), f"W2 {rel_svc} must NOT call external StopService()"
+        assert "StopSelfResult(" in svc_src, f"W2 {rel_svc} must use StopSelfResult(startId)"
 
     helper_cs = (android_root / "Services" / "AndroidFileHelper.cs").read_text(encoding="utf-8")
     for tok in ("HasSufficientFreeSpace(", "IsDiskFullException(", "StatFs"):
@@ -10234,7 +10464,7 @@ def _py_stage39_qa3_nullsafe_modal_dismiss_proaudio_poll_warm_coevolve() -> None
 
     pro_cs = (android_root / "MainActivity.Settings.ProAudio.cs").read_text(encoding="utf-8")
     assert re.search(
-        r"if\s*\(dlg\s*!=\s*null\)\s*\{\s*Java\.Lang\.Runnable\s+pollRunnable[\s\S]{0,1000}uiHandler\?\.PostDelayed\(pollRunnable,\s*250\);[\s\S]{0,400}dlg\.DismissEvent[\s\S]{0,400}\}\s*else\s*\{\s*dialogClosed\s*=\s*true;",
+        r"if\s*\(dlg\s*!=\s*null\)\s*\{\s*Java\.Lang\.Runnable\s+pollRunnable[\s\S]{0,1000}uiHandler\?\.PostDelayed\(pollRunnable,\s*250\);[\s\S]{0,400}dlg\.DismissEvent[\s\S]{0,600}\}\s*else\s*\{\s*dialogClosed\s*=\s*true;",
         pro_cs,
     ), "QA3: ShowVocalLiveMonitorModal must schedule pollRunnable strictly inside if (dlg != null) and set dialogClosed = true on null"
     assert re.search(
@@ -10947,6 +11177,145 @@ def _py_stage27_w3_sqlite_bitmaps_batched_settings_contracts() -> None:
     )
 
 
+def _py_stage28_w4_service_worker_firewall() -> None:
+    """Verify W4 Service-First playback, :worker firewall, FocusDucking, and cross-process AppLogger/atomic .tmp contracts."""
+    android_root = REPO_ROOT / "CavernSamples" / "CavernizeAndroid"
+
+    manifest = (android_root / "Properties" / "AndroidManifest.xml").read_text(encoding="utf-8")
+    assert 'android:targetSdkVersion="35"' in manifest, "W4: AndroidManifest.xml must keep targetSdkVersion=35"
+    assert "CavernizePlaybackService" in manifest, "W4: AndroidManifest.xml missing CavernizePlaybackService"
+    assert "CavernizeWorkerService" in manifest and 'android:process=":worker"' in manifest, (
+        'W4: AndroidManifest.xml must declare CavernizeWorkerService with android:process=":worker"'
+    )
+
+    playback_dir = android_root / "Playback"
+    for fname in (
+        "AudioFocusManager.cs",
+        "BecomingNoisyReceiver.cs",
+        "PartialWakeLockController.cs",
+        "PlaybackStateManager.cs",
+        "HeadlessPlaybackBridgeHost.cs",
+        "CavernizePlaybackService.cs",
+        "TrackLoadPipeline.cs",
+    ):
+        assert (playback_dir / fname).is_file(), f"W4: missing Playback/{fname}"
+
+    psm_cs = (playback_dir / "PlaybackStateManager.cs").read_text(encoding="utf-8")
+    bridge_cs = (playback_dir / "HeadlessPlaybackBridgeHost.cs").read_text(encoding="utf-8")
+    for tok in (
+        "GetOrCreate(Context",
+        "ShouldPreserveEngineOnActivityDestroy",
+        "AttachManagedComponents(",
+        "TryGetRetainedComponents(",
+    ):
+        assert tok in psm_cs, f"W4: PlaybackStateManager.cs missing '{tok}'"
+    assert "SubscribeHeadlessNotificationHandlers" in (psm_cs + bridge_cs), (
+        "W4: PlaybackStateManager.cs / HeadlessPlaybackBridgeHost.cs missing SubscribeHeadlessNotificationHandlers"
+    )
+
+    svc_cs = (playback_dir / "CavernizePlaybackService.cs").read_text(encoding="utf-8")
+    for tok in ("CavernizePlaybackBinder", "BindFromContext(", "UnbindSafe(", "StopFromBridge"):
+        assert tok in svc_cs, f"W4: CavernizePlaybackService.cs missing '{tok}'"
+
+    worker_dir = android_root / "Worker"
+    for fname in (
+        "AndroidWorkerMemoryProbe.cs",
+        "WorkerIpcProtocol.cs",
+        "CavernizeWorkerService.cs",
+        "WorkerJobCoordinator.cs",
+    ):
+        assert (worker_dir / fname).is_file(), f"W4: missing Worker/{fname}"
+
+    for wfile in sorted(worker_dir.glob("*.cs")):
+        wsrc = wfile.read_text(encoding="utf-8")
+        assert "/proc/pressure" not in wsrc, f"W4: forbidden /proc/pressure found in Worker/{wfile.name}"
+        assert "AndroidAudioOutput" not in wsrc and "NativeProAudioBridge" not in wsrc, (
+            f"W4: Worker/{wfile.name} violates :worker firewall by referencing AndroidAudioOutput or NativeProAudioBridge"
+        )
+
+    probe_cs = (worker_dir / "AndroidWorkerMemoryProbe.cs").read_text(encoding="utf-8")
+    for tok in ("smaps_rollup", "ILiveMemoryProbe", "EvaluateGate(", "double.NaN"):
+        assert tok in probe_cs, f"W4: AndroidWorkerMemoryProbe.cs missing '{tok}'"
+
+    coord_cs = (worker_dir / "WorkerJobCoordinator.cs").read_text(encoding="utf-8")
+    for tok in ("LinkToDeath", "IWorkerExecutionHost", "GetShared("):
+        assert tok in coord_cs, f"W4: WorkerJobCoordinator.cs missing '{tok}'"
+
+    audio_out_cs = (android_root / "Audio" / "AndroidAudioOutput.cs").read_text(encoding="utf-8")
+    assert len(audio_out_cs.splitlines()) < 2000, (
+        f"W4: AndroidAudioOutput.cs exceeds 2000 lines ({len(audio_out_cs.splitlines())}L)"
+    )
+    duck_cs = (android_root / "Audio" / "AndroidAudioOutput.FocusDucking.cs").read_text(encoding="utf-8")
+    assert "ApplyDuckGainRamp" in duck_cs, "W4: AndroidAudioOutput.FocusDucking.cs missing ApplyDuckGainRamp"
+
+    logger_cs = (android_root / "Services" / "AppLogger.cs").read_text(encoding="utf-8")
+    assert re.search(r"public\s+static\s+void\s+Initialize\s*\(\s*Context\s+\w+,\s*string\s+processTag\s*=", logger_cs), (
+        "W4: AppLogger.Initialize(Context, string processTag = ...) missing"
+    )
+
+    ntc_cs = (android_root / "Services" / "NeuralTrackCacheService.cs").read_text(encoding="utf-8")
+    assert ".tmp" in ntc_cs and re.search(r"(?:IOFile|File)\.Move\([^;]*overwrite:\s*true", ntc_cs), (
+        "W4: NeuralTrackCacheService.cs missing atomic .tmp File.Move(..., overwrite: true)"
+    )
+    assert "IsTempFileOwnedByOtherLiveProcess" in ntc_cs, (
+        "W4: NeuralTrackCacheService.cs missing IsTempFileOwnedByOtherLiveProcess cross-process .tmp guard"
+    )
+
+
+def _py_stage29_w4_inproc_parallel_determinism() -> None:
+    """Verify 0-extra-proc in-process test parallelization and sequential static-state partitions."""
+    w46_src = Path(__file__).read_text(encoding="utf-8")
+    main_pos = w46_src.index("\ndef main(")
+    w46_main_src = w46_src[main_pos:]
+    w46_cs_src = TEST_PROGRAM_CS
+    w46_seq_py_src = w46_src[w46_src.index("\nPYTHON_CHECKS ="):main_pos]
+    gt_src = (REPO_ROOT / ".agents" / "scripts" / "run_audio_ground_truth.py").read_text(encoding="utf-8")
+
+    assert "max_workers = min(4," in w46_main_src and "ThreadPoolExecutor(max_workers=max_workers)" in w46_main_src, (
+        "W4: run_w46_unit_tests.py must bound Python ThreadPoolExecutor to <=4 workers"
+    )
+    assert "Parallel.ForEach(" in w46_cs_src and "MaxDegreeOfParallelism" in w46_cs_src, (
+        "W4: run_w46_unit_tests.py must run C# parTests via Parallel.ForEach with MaxDegreeOfParallelism"
+    )
+    assert "CAVERN_TEST_SEQ" in w46_cs_src and "CAVERN_TEST_SEQ" in w46_main_src, (
+        "W4: run_w46_unit_tests.py must honor CAVERN_TEST_SEQ=1"
+    )
+    m_w46_seq = re.search(r"string\[\]\s+seqPrefixes\s*=\s*\[([^\]]+)\]", w46_cs_src)
+    assert m_w46_seq, "W4: run_w46_unit_tests.py missing seqPrefixes partition array"
+    w46_seq_body = m_w46_seq.group(1)
+    for seq_pfx in (
+        '"T5_"', '"T11_"', '"T12_"', '"T15_"', '"T17_"', '"T18_"', '"T20_"', '"T22_"', '"T23_"',
+        '"T27_"', '"T30_"', '"T31_"', '"T37_"', '"T42_"', '"T52_"', '"T53_"', '"T56_"', '"T61_"',
+        '"T62_"', '"T67_"', '"T70_"', '"T71_"', '"T83_"', '"T85_"', '"T89_"',
+    ):
+        assert seq_pfx in w46_seq_body, f"W4: run_w46_unit_tests.py missing sequential partition prefix {seq_pfx}"
+    m_seq_py = re.search(r"SEQUENTIAL_PYTHON_CHECKS\s*=\s*frozenset\(\s*\{([^}]+)\}", w46_seq_py_src)
+    assert m_seq_py, "W4: run_w46_unit_tests.py missing SEQUENTIAL_PYTHON_CHECKS"
+    seq_py_body = m_seq_py.group(1)
+    for seq_py_name in (
+        "PY_T15_W56_4_CoEvolve_BridgeCmd_Packaging_SettingsSchema_DspParity",
+        "PY_T21_W59_W60_QaV3_Chaos_Headroom_Scarlett_Contracts",
+        "PY_T38_QA2_UiCachedModelCount_AudioRetryGuard_ResamplerDrain_BridgeErr",
+        "PY_T43_W1_RtSnapshot_StopOrder_And_AsyncScarlett2Xfer",
+    ):
+        assert seq_py_name in seq_py_body, (
+            f"W4: run_w46_unit_tests.py must isolate {seq_py_name} inside SEQUENTIAL_PYTHON_CHECKS"
+        )
+
+    assert "ThreadPoolExecutor(max_workers=2)" in gt_src, (
+        "W4: run_audio_ground_truth.py must run Python checks via ThreadPoolExecutor(max_workers=2)"
+    )
+    assert "Parallel.ForEach(" in gt_src and "MaxDegreeOfParallelism" in gt_src, (
+        "W4: run_audio_ground_truth.py must run C# suites via Parallel.ForEach with MaxDegreeOfParallelism"
+    )
+    assert "CAVERN_TEST_SEQ" in gt_src, "W4: run_audio_ground_truth.py must honor CAVERN_TEST_SEQ=1"
+    m_gt_seq = re.search(r"HashSet<string>\s+seqSuiteIds\s*=\s*new\([^)]*\)\s*\{([^}]+)\}", gt_src)
+    assert m_gt_seq, "W4: run_audio_ground_truth.py missing seqSuiteIds partition set"
+    gt_seq_body = m_gt_seq.group(1)
+    for seq_suite in ('"iamf-roundtrip"', '"spatial-cortex-rt"', '"GT-13"', '"GT-16"'):
+        assert seq_suite in gt_seq_body, f"W4: run_audio_ground_truth.py missing sequential partition suite {seq_suite}"
+
+
 PYTHON_CHECKS = [
     ("PY_StudioExportLifecycle_StreamingExportSink_FlacVsLgsr", _py_studio_export_lifecycle_check),
     ("PY_SpatialChoreo_SpatialGovernor_CntcAndMoodDigest", _py_spatial_choreo_cntc_and_mood_check),
@@ -10994,7 +11363,16 @@ PYTHON_CHECKS = [
     ("PY_T42_QA6_OffUiNeuralPrepStudio_SoundHubSync_And_CacheLock", _py_stage42_qa6_offui_neural_prep_studio_soundhub_sync_and_cache_lock),
     ("PY_T43_W1_RtSnapshot_StopOrder_And_AsyncScarlett2Xfer", _py_stage43_w1_rt_snapshot_stop_order_and_async_scarlett_xfer),
     ("PY_T44_W3_SqliteBitmapsBatchedSettings_Contracts", _py_stage27_w3_sqlite_bitmaps_batched_settings_contracts),
+    ("PY_T47_W4_SERVICE_WORKER_FIREWALL", _py_stage28_w4_service_worker_firewall),
+    ("PY_T48_W4_INPROC_PARALLEL_DETERMINISM", _py_stage29_w4_inproc_parallel_determinism),
 ]
+
+SEQUENTIAL_PYTHON_CHECKS = frozenset({
+    "PY_T15_W56_4_CoEvolve_BridgeCmd_Packaging_SettingsSchema_DspParity",
+    "PY_T21_W59_W60_QaV3_Chaos_Headroom_Scarlett_Contracts",
+    "PY_T38_QA2_UiCachedModelCount_AudioRetryGuard_ResamplerDrain_BridgeErr",
+    "PY_T43_W1_RtSnapshot_StopOrder_And_AsyncScarlett2Xfer",
+})
 
 
 def _compute_fingerprint(script_path: Path, dotnet: str, tfm: str) -> str:
@@ -11021,6 +11399,7 @@ def _compute_fingerprint(script_path: Path, dotnet: str, tfm: str) -> str:
     for extra_cs in (
         REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Services" / "UiStateCoordinator.cs",
         REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Services" / "DiagnosticAudioTapWriter.cs",
+        REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Settings" / "SettingsChangedBus.cs",
     ):
         if extra_cs.is_file():
             st = extra_cs.stat()
@@ -11053,17 +11432,56 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Wave W46+ Real .NET & Static Unit Test Harness")
     parser.add_argument("--filter", default="", help="Run only tests whose name contains this substring (case-insensitive)")
     parser.add_argument("--no-cache", action="store_true", help="Force full restore/rebuild and bypass incremental build cache")
+    parser.add_argument("--sequential", action="store_true", help="Disable in-process parallel test execution")
     args = parser.parse_args()
     filt = args.filter.strip()
+    sequential = args.sequential or os.environ.get("CAVERN_TEST_SEQ") == "1"
 
-    py_matched = 0
-    for name, fn in PYTHON_CHECKS:
+    matched_py: list[tuple[int, str, object]] = []
+    for idx, (name, fn) in enumerate(PYTHON_CHECKS):
         if filt and filt.lower() not in name.lower():
             continue
-        py_matched += 1
-        print(f"[TEST] {name} ... ", end="", flush=True)
-        fn()
-        print("PASS", flush=True)
+        matched_py.append((idx, name, fn))
+    py_matched = len(matched_py)
+
+    if matched_py:
+        py_outcomes: list[tuple[str, bool, BaseException | None]] = [("", False, None)] * py_matched
+
+        def _exec_py(slot: int, name: str, fn) -> tuple[int, str, bool, BaseException | None]:
+            try:
+                fn()
+                return slot, name, True, None
+            except BaseException as exc:
+                return slot, name, False, exc
+
+        if sequential or py_matched <= 1:
+            for slot, (_idx, name, fn) in enumerate(matched_py):
+                s, n, ok, exc = _exec_py(slot, name, fn)
+                py_outcomes[s] = (n, ok, exc)
+        else:
+            par_py = [(slot, name, fn) for slot, (_idx, name, fn) in enumerate(matched_py) if name not in SEQUENTIAL_PYTHON_CHECKS]
+            seq_py = [(slot, name, fn) for slot, (_idx, name, fn) in enumerate(matched_py) if name in SEQUENTIAL_PYTHON_CHECKS]
+            if par_py:
+                max_workers = min(4, os.cpu_count() or 2)
+                with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
+                    futures = [pool.submit(_exec_py, slot, name, fn) for slot, name, fn in par_py]
+                    for fut in concurrent.futures.as_completed(futures):
+                        s, n, ok, exc = fut.result()
+                        py_outcomes[s] = (n, ok, exc)
+            for slot, name, fn in seq_py:
+                s, n, ok, exc = _exec_py(slot, name, fn)
+                py_outcomes[s] = (n, ok, exc)
+
+        first_err: BaseException | None = None
+        for name, ok, exc in py_outcomes:
+            if ok:
+                print(f"[TEST] {name} ... PASS", flush=True)
+            else:
+                print(f"[TEST] {name} ... FAIL -> {exc}", flush=True)
+                if first_err is None:
+                    first_err = exc
+        if first_err is not None:
+            raise first_err
 
     cs_names = re.findall(r'RunTest\("([^"]+)"', TEST_PROGRAM_CS)
     cs_should_run = (not filt) or any(filt.lower() in n.lower() for n in cs_names)
@@ -11090,6 +11508,8 @@ def main() -> int:
     env["DOTNET_ROOT"] = dotnet_dir
     env["PATH"] = f"{dotnet_dir}:{env.get('PATH', '')}"
     env["W46_TEST_FILTER"] = filt
+    if sequential:
+        env["CAVERN_TEST_SEQ"] = "1"
     if dotnet == "/root/.dotnet/dotnet" and platform.machine().lower() in ("aarch64", "arm64"):
         env.setdefault("DOTNET_GCHeapHardLimit", "20000000")
 

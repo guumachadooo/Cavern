@@ -56,5 +56,14 @@
         android:name="hu.sbence.cavern.cavernize.ExportMediaProcessingService"
         android:exported="false"
         android:foregroundServiceType="mediaProcessing" />
+    <service
+        android:name="hu.sbence.cavern.cavernize.CavernizePlaybackService"
+        android:exported="false"
+        android:foregroundServiceType="mediaPlayback|microphone" />
+    <service
+        android:name="hu.sbence.cavern.cavernize.Worker.CavernizeWorkerService"
+        android:process=":worker"
+        android:exported="false"
+        android:foregroundServiceType="mediaProcessing|dataSync" />
   </application>
 </manifest>
