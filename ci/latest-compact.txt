@@ -1,2 +1,8 @@
-VER=v2.9.127|SHA=9310bab7|COMPILE=SUCCESS|PUBLISH=SUCCESS|ERR=0|WARN=0
-URL=https://github.com/guumachadooo/Cavern/actions/runs/49862761127
+VER=v2.9.128|SHA=a0f3b8ed|COMPILE=SUCCESS|PUBLISH=SUCCESS|ERR=0|WARN=6
+URL=https://github.com/guumachadooo/Cavern/actions/runs/51095799378
+WARN[04_CavernizeAndroid] CavernSamples/CavernizeAndroid/Playback/CavernizePlaybackService.cs(14,57): warning CS1570: XML comment has badly formed XML -- 'An identifier was expected.' [CavernSamples/CavernizeAndroid/CavernizeAndroid.csproj]
+WARN[04_CavernizeAndroid] CavernSamples/CavernizeAndroid/Playback/CavernizePlaybackService.cs(14,57): warning CS1570: XML comment has badly formed XML -- 'The character(s) '-' cannot be used at this location.' [CavernSamples/CavernizeAndroid/Cave
+WARN[04_CavernizeAndroid] CavernSamples/CavernizeAndroid/Playback/CavernizePlaybackService.cs(15,7): warning CS1570: XML comment has badly formed XML -- 'End tag 'summary' does not match the start tag ''.' [CavernSamples/CavernizeAndroid/Caverniz
+WARN[04_CavernizeAndroid] CavernSamples/CavernizeAndroid/Playback/CavernizePlaybackService.cs(16,1): warning CS1570: XML comment has badly formed XML -- 'Expected an end tag for element 'summary'.' [CavernSamples/CavernizeAndroid/CavernizeAndroid
+WARN[04_CavernizeAndroid] CavernSamples/CavernizeAndroid/Worker/WorkerJobCoordinator.cs(16,70): warning CS1574: XML comment has cref attribute 'IDeathRecipient' that could not be resolved [CavernSamples/CavernizeAndroid/CavernizeAndroid.csproj]
+WARN[04_CavernizeAndroid] CavernSamples/CavernizeAndroid/Playback/CavernizePlaybackService.cs(224,28): warning CA1416: This call site is reachable on: 'Android' 29.0 and later. 'ForegroundService.TypeMicrophone' is only supported on: 'android' 30
