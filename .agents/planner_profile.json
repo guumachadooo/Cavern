@@ -1,6 +1,6 @@
 {
   "schema_version": 5,
-  "plugin_version": "2.30.3",
+  "plugin_version": "2.31.0",
   "project_name": "Cavern / CavernizeAndroid",
   "planner_mode": "auto",
   "read_budget": {
@@ -914,6 +914,15 @@
     "prefer_cheap_models": true,
     "enforce_google_only": true,
     "ban_pro_xhigh_alias": true,
+    "execution_phase_model_patterns": [
+      "hydrogen",
+      "helium"
+    ],
+    "model_advisor": {
+      "enabled": true,
+      "phase_gate_switch_first": true,
+      "pause_after_plan_for_fresh_chat": true
+    },
     "exempt_subagent_types": [
       "image-generator"
     ],
@@ -950,7 +959,7 @@
     "sub_subagent": {
       "allow_nesting": true,
       "default_model": "flash_lite",
-      "swarm_medium_model": "gemini-4-hydrogen-medium",
+      "swarm_medium_model": "gemini-helium-medium",
       "allow_medium_tier": true
     }
   }
