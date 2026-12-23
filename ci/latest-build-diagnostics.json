@@ -1,11 +1,11 @@
 {
   "schemaVersion": 1,
-  "generatedAtUtc": "2026-12-22T15:32:25Z",
-  "version": "2.9.128",
-  "runId": "51095799378",
-  "runNumber": "128",
-  "commitSha": "a0f3b8ed99292b15a1891bef635bdce7a34365e0",
-  "runUrl": "https://github.com/guumachadooo/Cavern/actions/runs/51095799378",
+  "generatedAtUtc": "2026-12-23T15:28:37Z",
+  "version": "2.9.129",
+  "runId": "51367814182",
+  "runNumber": "129",
+  "commitSha": "be673101de86b61f0c3faae8d643031053803345",
+  "runUrl": "https://github.com/guumachadooo/Cavern/actions/runs/51367814182",
   "outcomes": {
     "ndk": "success",
     "compile": "success",
@@ -13,7 +13,7 @@
   },
   "totals": {
     "errors": 0,
-    "warnings": 6
+    "warnings": 8
   },
   "warningCodes": [
     {
@@ -23,8 +23,13 @@
     },
     {
       "code": "CS1574",
-      "count": 1,
+      "count": 2,
       "priority": "Low"
+    },
+    {
+      "code": "CA1422",
+      "count": 1,
+      "priority": "High"
     },
     {
       "code": "CA1416",
@@ -40,7 +45,9 @@
       "CavernSamples/CavernizeAndroid/Playback/CavernizePlaybackService.cs(14,57): warning CS1570: XML comment has badly formed XML -- 'The character(s) '-' cannot be used at this location.' [CavernSamples/CavernizeAndroid/CavernizeAndroid.csproj]",
       "CavernSamples/CavernizeAndroid/Playback/CavernizePlaybackService.cs(15,7): warning CS1570: XML comment has badly formed XML -- 'End tag 'summary' does not match the start tag ''.' [CavernSamples/CavernizeAndroid/CavernizeAndroid.csproj]",
       "CavernSamples/CavernizeAndroid/Playback/CavernizePlaybackService.cs(16,1): warning CS1570: XML comment has badly formed XML -- 'Expected an end tag for element 'summary'.' [CavernSamples/CavernizeAndroid/CavernizeAndroid.csproj]",
+      "CavernSamples/CavernizeAndroid/Views/FloatingRecorderHostAttachment.cs(19,32): warning CS1574: XML comment has cref attribute 'BadTokenException' that could not be resolved [CavernSamples/CavernizeAndroid/CavernizeAndroid.csproj]",
       "CavernSamples/CavernizeAndroid/Worker/WorkerJobCoordinator.cs(16,70): warning CS1574: XML comment has cref attribute 'IDeathRecipient' that could not be resolved [CavernSamples/CavernizeAndroid/CavernizeAndroid.csproj]",
+      "CavernSamples/CavernizeAndroid/MainActivity.cs(166,9): warning CA1422: This call site is reachable on: 'Android' 26.0 and later. 'Activity.OnBackPressed()' is obsoleted on: 'Android' 33.0 and later. (https://learn.microsoft.com/dotnet/fundamentals/code-analysis/quality-rules/ca1422) [CavernSamples/CavernizeAndroid/CavernizeAndroid.csproj]",
       "CavernSamples/CavernizeAndroid/Playback/CavernizePlaybackService.cs(224,28): warning CA1416: This call site is reachable on: 'Android' 29.0 and later. 'ForegroundService.TypeMicrophone' is only supported on: 'android' 30.0 and later. (https://learn.microsoft.com/dotnet/fundamentals/code-analysis/quality-rules/ca1416) [CavernSamples/CavernizeAndroid/CavernizeAndroid.csproj]"
     ]
   }
