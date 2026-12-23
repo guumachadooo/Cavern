@@ -10,10 +10,12 @@ using System.Xml.Linq;
 using Android.Content;
 using Android.Graphics;
 
+using Cavernize.Logic.Platform;
 using CavernizeAndroid.Language;
 
 using IOFile = System.IO.File;
 using IOPath = System.IO.Path;
+using LogicMedia = Cavernize.Logic.Media;
 
 namespace CavernizeAndroid.Services;
 
@@ -106,6 +108,70 @@ public static partial class OnlineMetadataService {
         client.DefaultRequestHeaders.UserAgent.ParseAdd(AppUserAgent);
         client.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
         return client;
+    }
+
+    sealed class ServiceHttpTransport(
+        string logTag,
+        bool skipBytesDownload = false,
+        Action<string, string> onStringFetched = null) : IHttpTransport {
+
+        async Task<T> SendGetAsync<T>(
+            string url,
+            TimeSpan? timeout,
+            CancellationToken cancellationToken,
+            Func<HttpResponseMessage, CancellationToken, Task<T>> reader) where T : class {
+            using CancellationTokenSource linkedCts = timeout.HasValue
+                ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken)
+                : null;
+            if (linkedCts != null) {
+                linkedCts.CancelAfter(timeout.Value);
+            }
+            CancellationToken effectiveToken = linkedCts?.Token ?? cancellationToken;
+            try {
+                using HttpResponseMessage resp = await http.GetAsync(url, effectiveToken).ConfigureAwait(false);
+                if (!resp.IsSuccessStatusCode) {
+                    return null;
+                }
+                return await reader(resp, effectiveToken).ConfigureAwait(false);
+            } catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
+                throw;
+            } catch (Exception ex) {
+                if (!string.IsNullOrEmpty(logTag)) {
+                    AppLogger.Warn($"{logTag}: {ex.Message}");
+                }
+                return null;
+            }
+        }
+
+        public Task<string> GetStringAsync(
+            string url,
+            TimeSpan? timeout = null,
+            CancellationToken cancellationToken = default) =>
+            SendGetAsync(url, timeout, cancellationToken, async (resp, ct) => {
+                string body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+                onStringFetched?.Invoke(url, body);
+                return body;
+            });
+
+        public Task<byte[]> GetBytesAsync(
+            string url,
+            TimeSpan? timeout = null,
+            CancellationToken cancellationToken = default) =>
+            skipBytesDownload
+                ? Task.FromResult(new byte[] { 1 })
+                : SendGetAsync(url, timeout, cancellationToken, (resp, ct) => resp.Content.ReadAsByteArrayAsync(ct));
+
+        public Task DownloadToFileAsync(
+            string url,
+            string destinationPath,
+            IProgress<double> progress = null,
+            CancellationToken cancellationToken = default) =>
+            SystemHttpTransport.Shared.DownloadToFileAsync(url, destinationPath, progress, cancellationToken);
+
+        public string GetStringSync(string url, int timeoutSeconds = 5) =>
+            Task.Run(() => GetStringAsync(url, TimeSpan.FromSeconds(Math.Max(1, timeoutSeconds)), CancellationToken.None))
+                .GetAwaiter()
+                .GetResult();
     }
 
     static string GetCacheSubdir(Context ctx, string sub) {
@@ -325,26 +391,48 @@ public static partial class OnlineMetadataService {
             await TrySearchTmdbAsync(cleanQuery, raw, ct).ConfigureAwait(false);
         }
 
-        if (!isVideo && !string.IsNullOrWhiteSpace(fullAlbum)) {
-            // Search exact album (preserving Deluxe / Edition / Anthology qualifiers!) first
-            string albumQuery = string.IsNullOrWhiteSpace(cleanArtist) ? fullAlbum : $"{cleanArtist} {fullAlbum}";
-            await TrySearchItunesAsync(albumQuery, "album", 8, raw, ct).ConfigureAwait(false);
-        }
+        HashSet<string> providerWinners = new(StringComparer.OrdinalIgnoreCase);
+        ServiceHttpTransport itunesTransport = new(
+            "OnlineMetadataService.iTunes",
+            skipBytesDownload: true,
+            onStringFetched: (_, json) => ParseItunesResultsJson(json, raw));
+        LogicMedia.OnlineArtworkProvider artworkProvider = new(itunesTransport);
 
-        string songQuery = !string.IsNullOrWhiteSpace(fullAlbum)
-            ? $"{cleanArtist} {cleanQuery} {fullAlbum}".Trim()
-            : (string.IsNullOrWhiteSpace(cleanArtist) ? cleanQuery : $"{cleanArtist} {cleanQuery}");
-        await TrySearchItunesAsync(songQuery, "song", 8, raw, ct).ConfigureAwait(false);
-
-        // If including the full edition name produced too few iTunes results, query artist+song as secondary fallback
-        if (raw.Count < 2 && !string.IsNullOrWhiteSpace(cleanQuery)) {
-            string fbTerm = string.IsNullOrWhiteSpace(cleanArtist) ? cleanQuery : $"{cleanArtist} {cleanQuery}";
-            if (!string.Equals(fbTerm, songQuery, StringComparison.OrdinalIgnoreCase)) {
-                await TrySearchItunesAsync(fbTerm, "song", 6, raw, ct).ConfigureAwait(false);
+        async Task QueryItunesViaProviderAsync(string qTitle, string qArtist, string qAlbum) {
+            if (ct.IsCancellationRequested) {
+                return;
+            }
+            try {
+                LogicMedia.ArtworkAsset asset = await artworkProvider
+                    .FetchArtworkAsync(new LogicMedia.ArtworkQuery(qTitle, qArtist, qAlbum), ct)
+                    .ConfigureAwait(false);
+                if (!string.IsNullOrWhiteSpace(asset?.SourceUrl)) {
+                    providerWinners.Add(asset.SourceUrl);
+                }
+            } catch (OperationCanceledException) when (ct.IsCancellationRequested) {
+                // Caller cancelled — stop gracefully without warning
+            } catch (Exception ex) {
+                AppLogger.Warn($"OnlineMetadataService.iTunes: {ex.Message}");
             }
         }
 
-        if (!string.IsNullOrWhiteSpace(cleanArtist) && !string.IsNullOrWhiteSpace(fullAlbum)) {
+        if (!isVideo && !string.IsNullOrWhiteSpace(fullAlbum)) {
+            // Search exact album (preserving Deluxe / Edition / Anthology qualifiers!) first
+            await QueryItunesViaProviderAsync("", cleanArtist, fullAlbum).ConfigureAwait(false);
+        }
+
+        if (!string.IsNullOrWhiteSpace(cleanQuery)) {
+            await QueryItunesViaProviderAsync(cleanQuery, cleanArtist, fullAlbum).ConfigureAwait(false);
+        } else if (isVideo && !string.IsNullOrWhiteSpace(fullAlbum)) {
+            await QueryItunesViaProviderAsync("", cleanArtist, fullAlbum).ConfigureAwait(false);
+        }
+
+        // If including the full edition name produced too few iTunes results, query artist+song as secondary fallback
+        if (raw.Count < 2 && !string.IsNullOrWhiteSpace(cleanQuery) && !string.IsNullOrWhiteSpace(fullAlbum)) {
+            await QueryItunesViaProviderAsync(cleanQuery, cleanArtist, null).ConfigureAwait(false);
+        }
+
+        if (!ct.IsCancellationRequested && !string.IsNullOrWhiteSpace(cleanArtist) && !string.IsNullOrWhiteSpace(fullAlbum)) {
             await TrySearchAudioDbAsync(cleanArtist, fullAlbum, raw, ct).ConfigureAwait(false);
             await TrySearchMusicBrainzAsync(cleanArtist, fullAlbum, raw, ct).ConfigureAwait(false);
         }
@@ -381,6 +469,7 @@ public static partial class OnlineMetadataService {
                 int score = (titleMatch ? 450 : (!string.IsNullOrEmpty(normTitle) && cTitle.Contains(normTitle) ? 180 : 0))
                     + (artistMatch ? 380 : 0)
                     + (fullAlbumMatch ? 650 : (baseAlbumMatch ? (editionMismatch ? -220 : 180) : 0))
+                    + (providerWinners.Contains(c.ImageUrl) ? 25 : 0)
                     - (rank - 1) * 35;
 
                 bool exact = isVideo
@@ -409,18 +498,18 @@ public static partial class OnlineMetadataService {
         return ranked;
     }
 
-    static async Task TrySearchItunesAsync(string term, string entity, int limit, List<OnlineCoverCandidate> results, CancellationToken ct) {
+    static void ParseItunesResultsJson(string json, List<OnlineCoverCandidate> results) {
+        if (string.IsNullOrWhiteSpace(json)) return;
         try {
-            string url = $"https://itunes.apple.com/search?term={Uri.EscapeDataString(term)}&media=music&entity={entity}&limit={limit}";
-            using HttpResponseMessage resp = await http.GetAsync(url, ct).ConfigureAwait(false);
-            if (!resp.IsSuccessStatusCode) return;
-            string json = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
             using JsonDocument doc = JsonDocument.Parse(json);
             if (!doc.RootElement.TryGetProperty("results", out JsonElement arr) || arr.ValueKind != JsonValueKind.Array) return;
             foreach (JsonElement item in arr.EnumerateArray()) {
-                string art100 = item.TryGetProperty("artworkUrl100", out JsonElement aEl) ? (aEl.GetString() ?? "") : "";
-                if (string.IsNullOrEmpty(art100)) continue;
-                string hiRes = art100.Replace("100x100bb", "1000x1000bb");
+                string artRaw = item.TryGetProperty("artworkUrl100", out JsonElement aEl) ? (aEl.GetString() ?? "") : "";
+                if (string.IsNullOrEmpty(artRaw)) {
+                    artRaw = item.TryGetProperty("artworkUrl60", out JsonElement a60El) ? (a60El.GetString() ?? "") : "";
+                }
+                if (string.IsNullOrEmpty(artRaw)) continue;
+                string hiRes = artRaw.Replace("100x100bb", "1000x1000bb").Replace("60x60bb", "1000x1000bb");
                 string trackName = item.TryGetProperty("trackName", out JsonElement tEl) ? (tEl.GetString() ?? "") : "";
                 string albumName = item.TryGetProperty("collectionName", out JsonElement alEl) ? (alEl.GetString() ?? "") : "";
                 results.Add(new OnlineCoverCandidate {
@@ -849,56 +938,60 @@ public static partial class OnlineMetadataService {
         string fullAlbum = IsGenericAlbumName(album) ? "" : CleanAlbumForSearch(album);
         if (string.IsNullOrWhiteSpace(cleanTitle)) return list;
 
-        // Source 1: LRCLIB (exact endpoint with album_name + broad search)
-        try {
-            if (!string.IsNullOrWhiteSpace(cleanArtist)) {
-                string exactUrl = !string.IsNullOrWhiteSpace(fullAlbum)
-                    ? $"https://lrclib.net/api/get?track_name={Uri.EscapeDataString(cleanTitle)}&artist_name={Uri.EscapeDataString(cleanArtist)}&album_name={Uri.EscapeDataString(fullAlbum)}"
-                    : $"https://lrclib.net/api/get?track_name={Uri.EscapeDataString(cleanTitle)}&artist_name={Uri.EscapeDataString(cleanArtist)}";
-                using HttpResponseMessage resp = await http.GetAsync(exactUrl, ct).ConfigureAwait(false);
-                if (resp.IsSuccessStatusCode) {
-                    string json = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-                    using JsonDocument doc = JsonDocument.Parse(json);
-                    OnlineLyricsCandidate cand = ParseLrcLibItem(doc.RootElement);
-                    if (cand != null) list.Add(cand);
-                } else if (!string.IsNullOrWhiteSpace(fullAlbum)) {
-                    string fbUrl = $"https://lrclib.net/api/get?track_name={Uri.EscapeDataString(cleanTitle)}&artist_name={Uri.EscapeDataString(cleanArtist)}";
-                    using HttpResponseMessage fbResp = await http.GetAsync(fbUrl, ct).ConfigureAwait(false);
-                    if (fbResp.IsSuccessStatusCode) {
-                        string json = await fbResp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-                        using JsonDocument doc = JsonDocument.Parse(json);
-                        OnlineLyricsCandidate cand = ParseLrcLibItem(doc.RootElement);
-                        if (cand != null) list.Add(cand);
-                    }
+        // Source 1: LRCLIB delegated to Cavernize.Logic.Media.LrclibLyricsProvider
+        bool lrclibSearched = false;
+        ServiceHttpTransport lrcTransport = new(
+            "OnlineMetadataService.LRCLIB",
+            skipBytesDownload: false,
+            onStringFetched: (url, json) => {
+                if (url.Contains("/api/search", StringComparison.OrdinalIgnoreCase)) {
+                    lrclibSearched = true;
                 }
-            }
-        } catch {
-            // Fall through to query search
-        }
-
+                CollectLrcLibJson(json, list);
+            });
+        LogicMedia.LrclibLyricsProvider lrclib = new(lrcTransport);
         try {
-            string q = string.IsNullOrWhiteSpace(cleanArtist) ? cleanTitle : $"{cleanArtist} {cleanTitle}";
-            string searchUrl = $"https://lrclib.net/api/search?q={Uri.EscapeDataString(q)}";
-            using HttpResponseMessage resp = await http.GetAsync(searchUrl, ct).ConfigureAwait(false);
-            if (resp.IsSuccessStatusCode) {
-                string json = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-                using JsonDocument doc = JsonDocument.Parse(json);
-                if (doc.RootElement.ValueKind == JsonValueKind.Array) {
-                    foreach (JsonElement el in doc.RootElement.EnumerateArray()) {
-                        OnlineLyricsCandidate cand = ParseLrcLibItem(el);
-                        if (cand != null && !list.Any(x => x.SyncedLrc == cand.SyncedLrc && x.PlainLyrics == cand.PlainLyrics)) {
-                            list.Add(cand);
-                        }
-                        if (list.Count >= 6) break;
-                    }
-                }
+            LogicMedia.LyricsDocument lrcDoc = await lrclib.FetchLyricsAsync(
+                new LogicMedia.LyricsQuery(
+                    cleanTitle,
+                    string.IsNullOrWhiteSpace(cleanArtist) ? null : cleanArtist,
+                    string.IsNullOrWhiteSpace(fullAlbum) ? null : fullAlbum,
+                    expectedDurationSec > 1 ? expectedDurationSec : null),
+                ct).ConfigureAwait(false);
+            if (lrcDoc != null && list.Count == 0 && !string.IsNullOrWhiteSpace(lrcDoc.RawText)) {
+                bool isSynced = lrcDoc.IsSynced;
+                list.Add(new OnlineLyricsCandidate {
+                    TrackName = cleanTitle,
+                    ArtistName = cleanArtist,
+                    AlbumName = fullAlbum,
+                    Source = "LRCLIB",
+                    IsSynced = isSynced,
+                    IsSyllableSynced = isSynced && LyricsService.HasSyllableTags(lrcDoc.RawText),
+                    SyncedLrc = isSynced ? lrcDoc.RawText : "",
+                    PlainLyrics = isSynced ? "" : lrcDoc.RawText,
+                    DurationSec = expectedDurationSec > 1 ? expectedDurationSec : 0
+                });
             }
+        } catch (OperationCanceledException) when (ct.IsCancellationRequested) {
+            return [];
         } catch (Exception ex) {
             AppLogger.Warn($"OnlineMetadataService.LRCLIB: {ex.Message}");
         }
 
+        if (!lrclibSearched && list.Count < 6 && !ct.IsCancellationRequested) {
+            try {
+                string q = string.IsNullOrWhiteSpace(cleanArtist) ? cleanTitle : $"{cleanArtist} {cleanTitle}";
+                string searchUrl = $"https://lrclib.net/api/search?q={Uri.EscapeDataString(q)}";
+                await lrcTransport.GetStringAsync(searchUrl, cancellationToken: ct).ConfigureAwait(false);
+            } catch (OperationCanceledException) when (ct.IsCancellationRequested) {
+                return [];
+            } catch (Exception ex) {
+                AppLogger.Warn($"OnlineMetadataService.LRCLIB: {ex.Message}");
+            }
+        }
+
         // Source 2 & 3: Netease Cloud Music (yrc/klyric/lrc) & KuGou (krc/lrc) — never skip just because LRCLIB returned line-synced!
-        if (!list.Any(l => l.IsSyllableSynced)) {
+        if (!ct.IsCancellationRequested && !list.Any(l => l.IsSyllableSynced)) {
             List<OnlineLyricsCandidate> neteaseResults = [];
             List<OnlineLyricsCandidate> kugouResults = [];
             await Task.WhenAll(
@@ -914,7 +1007,7 @@ public static partial class OnlineMetadataService {
         }
 
         // Source 4: Lyrics.ovh (plain lyrics fallback)
-        if (!string.IsNullOrWhiteSpace(cleanArtist) && !list.Any(l => l.IsSynced)) {
+        if (!ct.IsCancellationRequested && !string.IsNullOrWhiteSpace(cleanArtist) && !list.Any(l => l.IsSynced)) {
             await TrySearchLyricsOvhAsync(cleanTitle, cleanArtist, list, ct).ConfigureAwait(false);
         }
 
@@ -1005,6 +1098,29 @@ public static partial class OnlineMetadataService {
         }
 
         return ranked;
+    }
+
+    static void CollectLrcLibJson(string json, List<OnlineLyricsCandidate> list) {
+        if (string.IsNullOrWhiteSpace(json)) return;
+        void TryAdd(JsonElement el) {
+            OnlineLyricsCandidate cand = ParseLrcLibItem(el);
+            if (cand != null && !list.Any(x => x.SyncedLrc == cand.SyncedLrc && x.PlainLyrics == cand.PlainLyrics)) {
+                list.Add(cand);
+            }
+        }
+        try {
+            using JsonDocument doc = JsonDocument.Parse(json);
+            if (doc.RootElement.ValueKind == JsonValueKind.Object) {
+                TryAdd(doc.RootElement);
+            } else if (doc.RootElement.ValueKind == JsonValueKind.Array) {
+                foreach (JsonElement el in doc.RootElement.EnumerateArray()) {
+                    TryAdd(el);
+                    if (list.Count >= 6) break;
+                }
+            }
+        } catch (JsonException) {
+            // Malformed LRCLIB payload — ignore gracefully
+        }
     }
 
     static OnlineLyricsCandidate ParseLrcLibItem(JsonElement el) {
@@ -1392,6 +1508,24 @@ public static partial class OnlineMetadataService {
         return ".srt";
     }
 
+    const int MaxDecompressedSubtitleBytes = 2 * 1024 * 1024;
+
+    static async Task<byte[]> ReadBoundedStreamAsync(Stream src, int maxBytes, CancellationToken ct) {
+        using MemoryStream dst = new();
+        byte[] buf = new byte[16384];
+        int total = 0;
+        while (true) {
+            int read = await src.ReadAsync(buf.AsMemory(0, buf.Length), ct).ConfigureAwait(false);
+            if (read <= 0) break;
+            total += read;
+            if (total > maxBytes) {
+                throw new InvalidDataException($"Decompressed subtitle exceeded {maxBytes} byte safety limit.");
+            }
+            dst.Write(buf, 0, read);
+        }
+        return dst.ToArray();
+    }
+
     public static async Task<string> DownloadAndExtractSubtitleAsync(
         Context ctx,
         OnlineSubtitleCandidate candidate,
@@ -1404,10 +1538,12 @@ public static partial class OnlineMetadataService {
                 req.Headers.UserAgent.Clear();
                 req.Headers.UserAgent.ParseAdd(AppUserAgent);
             }
-            using HttpResponseMessage resp = await http.SendAsync(req, ct).ConfigureAwait(false);
+            using HttpResponseMessage resp = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode) return null;
+            if (resp.Content.Headers.ContentLength is long cl && cl > MaxDecompressedSubtitleBytes) return null;
 
-            byte[] bytes = await resp.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
+            await using Stream respStream = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+            byte[] bytes = await ReadBoundedStreamAsync(respStream, MaxDecompressedSubtitleBytes, ct).ConfigureAwait(false);
             if (bytes.Length < 16) return null;
 
             string dir = GetCacheSubdir(ctx, "subtitles");
@@ -1418,9 +1554,7 @@ public static partial class OnlineMetadataService {
             if (bytes[0] == 0x1F && bytes[1] == 0x8B) {
                 using MemoryStream ms = new(bytes);
                 using GZipStream gz = new(ms, CompressionMode.Decompress);
-                using MemoryStream decomp = new();
-                await gz.CopyToAsync(decomp, ct).ConfigureAwait(false);
-                byte[] subBytes = decomp.ToArray();
+                byte[] subBytes = await ReadBoundedStreamAsync(gz, MaxDecompressedSubtitleBytes, ct).ConfigureAwait(false);
                 string outPath = IOPath.Combine(dir, safeBase + DetectSubtitleExtension(subBytes, candidate.Title));
                 MediaServiceUtils.WriteBytesAtomic(outPath, subBytes);
                 return outPath;
@@ -1435,12 +1569,10 @@ public static partial class OnlineMetadataService {
                     e.Name.EndsWith(".vtt", StringComparison.OrdinalIgnoreCase) ||
                     e.Name.EndsWith(".ass", StringComparison.OrdinalIgnoreCase) ||
                     e.Name.EndsWith(".ssa", StringComparison.OrdinalIgnoreCase));
-                if (entry == null) return null;
+                if (entry == null || entry.Length > MaxDecompressedSubtitleBytes) return null;
 
                 using Stream es = entry.Open();
-                using MemoryStream decomp = new();
-                await es.CopyToAsync(decomp, ct).ConfigureAwait(false);
-                byte[] subBytes = decomp.ToArray();
+                byte[] subBytes = await ReadBoundedStreamAsync(es, MaxDecompressedSubtitleBytes, ct).ConfigureAwait(false);
                 string outPath = IOPath.Combine(dir, safeBase + DetectSubtitleExtension(subBytes, entry.Name));
                 MediaServiceUtils.WriteBytesAtomic(outPath, subBytes);
                 return outPath;

@@ -30,8 +30,8 @@ using Path = System.IO.Path;
 
 namespace CavernizeAndroid.Services;
 
-
 public static partial class LiveDiagnosticBridgeService {
+    static readonly JsonSerializerOptions BridgeJsonOpts = new() { WriteIndented = true, NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.AllowNamedFloatingPointLiterals };
     static async Task<(bool ok, string output)> ExecuteSingleCommandAsync(
         Context context,
         AppSettingsStore store,
@@ -473,9 +473,9 @@ public static partial class LiveDiagnosticBridgeService {
                 case BridgeCommandOpcode.ReflectGet:
                     return await ExecuteReflectGetAsync(host, store, argsEl).ConfigureAwait(false);
                 case BridgeCommandOpcode.ReflectSet:
-                    return await ExecuteReflectSetAsync(host, store, argsEl).ConfigureAwait(false);
+                    return await ExecuteReflectSetAsync(context, host, store, argsEl).ConfigureAwait(false);
                 case BridgeCommandOpcode.ReflectInvoke:
-                    return await ExecuteReflectInvokeAsync(context, host, store, argsEl).ConfigureAwait(false);
+                    return await ExecuteReflectInvokeAsync(context, host, store, argsEl, ct).ConfigureAwait(false);
                 case BridgeCommandOpcode.ShellExec:
                     return await ExecuteSandboxedShellAsync(context, argsEl, ct).ConfigureAwait(false);
                 case BridgeCommandOpcode.HotProbeStatus:
@@ -581,7 +581,6 @@ public static partial class LiveDiagnosticBridgeService {
         }
     }
 
-
     // ==================== DYNAMIC SETTINGS REFLECTION (SECRET-FILTERED) ====================
 
     static bool IsSecretSettingName(string name) =>
@@ -615,7 +614,7 @@ public static partial class LiveDiagnosticBridgeService {
         if (!string.IsNullOrEmpty(key) && map.Count == 0) {
             return (false, $"Setting '{key}' not found or protected.");
         }
-        return (true, JsonSerializer.Serialize(map, new JsonSerializerOptions { WriteIndented = true }));
+        return (true, JsonSerializer.Serialize(map, BridgeJsonOpts));
     }
 
     static (bool ok, string output) ExecuteSettingsSet(AppSettingsStore store, JsonElement argsEl) {
@@ -661,27 +660,23 @@ public static partial class LiveDiagnosticBridgeService {
             store.ApplyGlobals();
         }
         return (applied.Count > 0 && rejected.Count == 0,
-            JsonSerializer.Serialize(new { applied, rejected }, new JsonSerializerOptions { WriteIndented = true }));
+            JsonSerializer.Serialize(new { applied, rejected }, BridgeJsonOpts));
     }
 
     static bool IsSimpleSettingType(Type t) =>
         t == typeof(bool) || t == typeof(int) || t == typeof(long) || t == typeof(float) || t == typeof(double) || t == typeof(string);
 
     static object ConvertJsonToType(JsonElement el, Type target) {
-        if (target == typeof(bool)) {
-            return el.ValueKind == JsonValueKind.String ? bool.Parse(el.GetString()!) : el.GetBoolean();
-        }
-        if (target == typeof(int)) {
-            return el.ValueKind == JsonValueKind.String ? int.Parse(el.GetString()!, CultureInfo.InvariantCulture) : el.GetInt32();
-        }
-        if (target == typeof(long)) {
-            return el.ValueKind == JsonValueKind.String ? long.Parse(el.GetString()!, CultureInfo.InvariantCulture) : el.GetInt64();
-        }
+        if (target == typeof(bool)) return el.ValueKind == JsonValueKind.String ? bool.Parse(el.GetString()!) : el.GetBoolean();
+        if (target == typeof(int)) return el.ValueKind == JsonValueKind.String ? int.Parse(el.GetString()!, CultureInfo.InvariantCulture) : el.GetInt32();
+        if (target == typeof(long)) return el.ValueKind == JsonValueKind.String ? long.Parse(el.GetString()!, CultureInfo.InvariantCulture) : el.GetInt64();
         if (target == typeof(float)) {
-            return el.ValueKind == JsonValueKind.String ? float.Parse(el.GetString()!, CultureInfo.InvariantCulture) : el.GetSingle();
+            float fv = el.ValueKind == JsonValueKind.String ? float.Parse(el.GetString()!, CultureInfo.InvariantCulture) : el.GetSingle();
+            return float.IsFinite(fv) ? fv : throw new ArgumentOutOfRangeException(nameof(el), "Non-finite float value rejected.");
         }
         if (target == typeof(double)) {
-            return el.ValueKind == JsonValueKind.String ? double.Parse(el.GetString()!, CultureInfo.InvariantCulture) : el.GetDouble();
+            double dv = el.ValueKind == JsonValueKind.String ? double.Parse(el.GetString()!, CultureInfo.InvariantCulture) : el.GetDouble();
+            return double.IsFinite(dv) ? dv : throw new ArgumentOutOfRangeException(nameof(el), "Non-finite double value rejected.");
         }
         return el.ValueKind == JsonValueKind.String ? (el.GetString() ?? "") : el.ToString();
     }
@@ -776,11 +771,24 @@ public static partial class LiveDiagnosticBridgeService {
         }
         int maxChars = GetArgInt(argsEl, "maxChars", 24_000, 100, 60_000);
         bool tail = GetArgBool(argsEl, "tail", true);
-        string text = File.ReadAllText(safePath, System.Text.Encoding.UTF8);
-        if (text.Length > maxChars) {
-            text = tail ? "...[head truncated]\n" + text[^maxChars..] : text[..maxChars] + "\n...[tail truncated]";
-        }
-        return (true, text);
+        return (true, ReadBoundedUtf8Text(safePath, maxChars, tail, annotate: true));
+    }
+
+    static string ReadBoundedUtf8Text(string safePath, int maxChars, bool tail, bool annotate) {
+        using FileStream fs = new(safePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        maxChars = Math.Max(0, maxChars);
+        long fileLen = fs.Length;
+        long maxBytes = Math.Min(fileLen, (long)maxChars * 4L);
+        bool trunc = fileLen > maxBytes;
+        if (tail && trunc) fs.Seek(Math.Max(0L, fileLen - maxBytes), SeekOrigin.Begin);
+        byte[] buf = new byte[(int)maxBytes];
+        int got = 0, off = 0, n;
+        while (got < buf.Length && (n = fs.Read(buf, got, buf.Length - got)) > 0) got += n;
+        if (tail && trunc) while (off < got && off < 3 && (buf[off] & 0xC0) == 0x80) off++;
+        string txt = System.Text.Encoding.UTF8.GetString(buf, off, got - off);
+        if (txt.Length <= maxChars && !trunc) return txt;
+        string slice = txt.Length > maxChars ? (tail ? txt[^maxChars..] : txt[..maxChars]) : txt;
+        return !annotate ? slice : (tail ? "...[head truncated]\n" + slice : slice + "\n...[tail truncated]");
     }
 
     static (bool ok, string output) ExecuteFileDelete(Context context, JsonElement argsEl) {
@@ -853,16 +861,20 @@ public static partial class LiveDiagnosticBridgeService {
         using CancellationTokenSource timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeoutCts.CancelAfter(TimeSpan.FromSeconds(20));
 
-        Task<string> outTask = proc.StandardOutput.ReadToEndAsync(timeoutCts.Token);
-        Task<string> errTask = proc.StandardError.ReadToEndAsync(timeoutCts.Token);
+        Task<string> outTask = LiveBridgeReflectionHelper.ReadBoundedAsync(proc.StandardOutput, 36_000, timeoutCts.Token);
+        Task<string> errTask = LiveBridgeReflectionHelper.ReadBoundedAsync(proc.StandardError, 20_000, timeoutCts.Token);
+        string stdout, stderr;
         try {
             await proc.WaitForExitAsync(timeoutCts.Token).ConfigureAwait(false);
+            stdout = await outTask.ConfigureAwait(false);
+            stderr = await errTask.ConfigureAwait(false);
         } catch (System.OperationCanceledException) {
             try { proc.Kill(entireProcessTree: true); } catch { }
-            return (false, "Native tool timed out after 20s.");
+            try { await Task.WhenAny(Task.WhenAll(outTask, errTask), Task.Delay(250)).ConfigureAwait(false); } catch { }
+            _ = outTask.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+            _ = errTask.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+            return (false, ct.IsCancellationRequested ? "Native tool cancelled." : "Native tool timed out after 20s.");
         }
-        string stdout = await outTask.ConfigureAwait(false);
-        string stderr = await errTask.ConfigureAwait(false);
         return (proc.ExitCode == 0, JsonSerializer.Serialize(new {
             tool,
             exitCode = proc.ExitCode,
@@ -995,13 +1007,7 @@ public static partial class LiveDiagnosticBridgeService {
                 if (ext is ".wav" or ".flac" or ".ogg" or ".m4a" or ".opus" or ".zip") {
                     fileError = $"File '{includeFile}' is binary; pass uploadAudioBlob=true to fetch audio via Cloudflare /v1/blob/*.";
                 } else {
-                    fileContent = await Task.Run(() => {
-                        string txt = File.ReadAllText(safePath);
-                        if (txt.Length > maxChars) {
-                            txt = txt[^maxChars..];
-                        }
-                        return DiagnosticRecorderSecurity.SanitizeText(txt);
-                    }, ct).ConfigureAwait(false);
+                    fileContent = await Task.Run(() => DiagnosticRecorderSecurity.SanitizeText(ReadBoundedUtf8Text(safePath, maxChars, true, false)), ct).ConfigureAwait(false);
                 }
             }
         }

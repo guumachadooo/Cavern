@@ -13,6 +13,7 @@ using Cavern.Format;
 using Cavern.Format.Common;
 using Cavern.Restoration;
 
+using Cavernize.Logic.Media;
 using Cavernize.Logic.Models;
 using Cavernize.Logic.Spatial;
 
@@ -442,28 +443,78 @@ public static partial class LosslessTwinDiscoveryService {
                     ? IOPath.GetFileNameWithoutExtension(activeMediaPath)
                     : (activeUri != null && ctx != null ? IOPath.GetFileNameWithoutExtension(AndroidFileHelper.GetDisplayName(ctx, activeUri) ?? "") : "");
                 string baseStem = NormalizeBaseName(stemSource);
-                if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir) && !string.IsNullOrEmpty(baseStem)) {
+                if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir)) {
+                    List<LosslessTwinCandidate> fuzzySiblings = [];
+                    Dictionary<string, LibraryTrackItem> siblingByPath = new(StringComparer.OrdinalIgnoreCase);
                     foreach (string file in Directory.EnumerateFiles(dir)) {
                         string ext = IOPath.GetExtension(file).ToLowerInvariant();
-                        if (ext is not (".flac" or ".wav" or ".m4a")) {
+                        if (ext is not (".flac" or ".wav" or ".wv" or ".m4a")) {
                             continue;
                         }
                         if (!CanOpenFileForRead(file) || !seen.Add(file)) {
                             continue;
                         }
-                        string candBase = NormalizeBaseName(IOPath.GetFileNameWithoutExtension(file));
-                        if (!string.Equals(candBase, baseStem, StringComparison.OrdinalIgnoreCase)) {
+                        string fileNoExt = IOPath.GetFileNameWithoutExtension(file);
+                        AudioContainerTags sibTags = null;
+                        try {
+                            using FileStream tagStream = new(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                            sibTags = ContainerTagReader.Read(tagStream, file);
+                        } catch {
+                            // Unreadable tags fall back to filename-only untagged candidate
+                        }
+
+                        bool sibIsLossless = ext is ".flac" or ".wav" or ".wv" ||
+                            (ext == ".m4a" && string.Equals(sibTags?.Codec, "ALAC", StringComparison.OrdinalIgnoreCase));
+                        if (!sibIsLossless) {
                             continue;
                         }
+
+                        string sibTitle = !string.IsNullOrWhiteSpace(sibTags?.Title) ? sibTags.Title : fileNoExt;
+                        string sibArtist = !string.IsNullOrWhiteSpace(sibTags?.Artist) ? sibTags.Artist : string.Empty;
+                        string sibAlbum = !string.IsNullOrWhiteSpace(sibTags?.Album) ? sibTags.Album : string.Empty;
                         FileInfo fi = new(file);
-                        pool.Add(new LibraryTrackItem {
+                        LibraryTrackItem sibItem = new() {
                             FilePath = file,
-                            Title = IOPath.GetFileNameWithoutExtension(file),
+                            Title = sibTitle,
+                            Artist = sibArtist,
+                            Album = sibAlbum,
                             FormatBadge = ext.TrimStart('.').ToUpperInvariant(),
-                            ChannelCount = 2,
+                            AudioBadge = ext == ".m4a" ? "ALAC" : string.Empty,
+                            ChannelCount = sibTags?.Channels > 0 ? sibTags.Channels : 2,
+                            DurationMs = sibTags?.DurationSeconds > 0 ? (long)Math.Round(sibTags.DurationSeconds * 1000.0) : 0,
                             FileSizeBytes = fi.Length,
                             LastModifiedTicks = fi.LastWriteTimeUtc.Ticks
-                        });
+                        };
+                        string candBase = NormalizeBaseName(fileNoExt);
+                        if (!string.IsNullOrEmpty(baseStem) && string.Equals(candBase, baseStem, StringComparison.OrdinalIgnoreCase)) {
+                            pool.Add(sibItem);
+                        } else {
+                            siblingByPath[file] = sibItem;
+                            fuzzySiblings.Add(new LosslessTwinCandidate(
+                                file,
+                                sibTitle,
+                                sibArtist,
+                                sibAlbum,
+                                sibTags?.DurationSeconds > 0 ? sibTags.DurationSeconds : 0,
+                                sibTags?.SampleRate > 0 ? sibTags.SampleRate : 0,
+                                sibTags?.BitsPerSample > 0 ? sibTags.BitsPerSample : 0,
+                                sibItem.ChannelCount,
+                                !string.IsNullOrWhiteSpace(sibTags?.Codec) ? sibTags.Codec : sibItem.FormatBadge,
+                                IsLossless: true));
+                        }
+                    }
+                    if (fuzzySiblings.Count > 0) {
+                        string refTitle = !string.IsNullOrWhiteSpace(title) ? title : stemSource;
+                        if (!string.IsNullOrWhiteSpace(refTitle)) {
+                            LosslessTwinMatch fuzzyMatch = LosslessTwinResolver.FindBestTwin(
+                                new LosslessTwinCandidate(activeMediaPath, refTitle, artist, album, 0, 0, 0, 0, "", IsLossless: false),
+                                fuzzySiblings);
+                            if (fuzzyMatch != null &&
+                                fuzzyMatch.ConfidenceScore >= 0.78 &&
+                                siblingByPath.TryGetValue(fuzzyMatch.Candidate.Uri, out LibraryTrackItem matchedSib)) {
+                                pool.Add(matchedSib);
+                            }
+                        }
                     }
                 }
             } catch {
@@ -1059,178 +1110,13 @@ public static partial class LosslessTwinDiscoveryService {
         left = null;
         right = null;
         sampleRate = 48000;
-        MediaExtractor extractor = null;
-        MediaCodec codec = null;
-        try {
-            extractor = new MediaExtractor();
-            extractor.SetDataSource(path);
-            int audioIdx = -1;
-            MediaFormat format = null;
-            for (int i = 0; i < extractor.TrackCount; i++) {
-                MediaFormat f = extractor.GetTrackFormat(i);
-                string mime = f.GetString(MediaFormat.KeyMime) ?? "";
-                if (mime.StartsWith("audio/", StringComparison.OrdinalIgnoreCase)) {
-                    audioIdx = i;
-                    format = f;
-                    break;
-                }
-            }
-            if (audioIdx < 0 || format == null) return false;
-
-            extractor.SelectTrack(audioIdx);
-            if (format.ContainsKey(MediaFormat.KeySampleRate)) {
-                sampleRate = Math.Max(8000, format.GetInteger(MediaFormat.KeySampleRate));
-            }
-            int outChannels = format.ContainsKey(MediaFormat.KeyChannelCount) ? Math.Max(1, format.GetInteger(MediaFormat.KeyChannelCount)) : 2;
-            string trackMime = format.GetString(MediaFormat.KeyMime);
-            if (string.IsNullOrWhiteSpace(trackMime) ||
-                string.Equals(trackMime, "audio/unknown", StringComparison.OrdinalIgnoreCase)) {
-                return false;
-            }
-
-            bool codecStarted = false;
-            bool codecFaulted = false;
-            try {
-                codec = MediaCodec.CreateDecoderByType(trackMime);
-                codec.Configure(format, null, null, MediaCodecConfigFlags.None);
-                codec.Start();
-                codecStarted = true;
-
-                const int blockFrames = 65536;
-                List<(float[] L, float[] R, int Count)> blocks = [];
-                float[] curL = new float[blockFrames];
-                float[] curR = new float[blockFrames];
-                int curCount = 0;
-                int totalFrames = 0;
-                using MediaCodec.BufferInfo info = new();
-                byte[] chunk = Array.Empty<byte>();
-                bool inputDone = false;
-                int pcmEncoding = (int)Android.Media.Encoding.Pcm16bit;
-                int drainRetries = 0;
-                BuildBs775DownmixWeights(outChannels, out float[] wL, out float[] wR);
-
-                while (totalFrames < MaxDecodedTwinFrames) {
-                    ct.ThrowIfCancellationRequested();
-                    if (!inputDone) {
-                        int inIdx = codec.DequeueInputBuffer(10000);
-                        if (inIdx >= 0) {
-                            Java.Nio.ByteBuffer inBuf = codec.GetInputBuffer(inIdx);
-                            if (inBuf == null) {
-                                codec.QueueInputBuffer(inIdx, 0, 0, 0, MediaCodecBufferFlags.EndOfStream);
-                                inputDone = true;
-                            } else {
-                                int read = extractor.ReadSampleData(inBuf, 0);
-                                if (read < 0) {
-                                    codec.QueueInputBuffer(inIdx, 0, 0, 0, MediaCodecBufferFlags.EndOfStream);
-                                    inputDone = true;
-                                } else {
-                                    codec.QueueInputBuffer(inIdx, 0, read, extractor.SampleTime, MediaCodecBufferFlags.None);
-                                    extractor.Advance();
-                                }
-                            }
-                        }
-                    }
-
-                    int outIdx = codec.DequeueOutputBuffer(info, 10000);
-                    if (outIdx == (int)MediaCodecInfoState.OutputFormatChanged) {
-                        drainRetries = 0;
-                        MediaFormat outFmt = codec.OutputFormat;
-                        if (outFmt.ContainsKey(MediaFormat.KeySampleRate)) sampleRate = Math.Max(8000, outFmt.GetInteger(MediaFormat.KeySampleRate));
-                        if (outFmt.ContainsKey(MediaFormat.KeyChannelCount)) {
-                            int nextChannels = Math.Max(1, outFmt.GetInteger(MediaFormat.KeyChannelCount));
-                            if (nextChannels != outChannels) {
-                                outChannels = nextChannels;
-                                BuildBs775DownmixWeights(outChannels, out wL, out wR);
-                            }
-                        }
-                        if (outFmt.ContainsKey(MediaFormat.KeyPcmEncoding)) pcmEncoding = outFmt.GetInteger(MediaFormat.KeyPcmEncoding);
-                    } else if (outIdx >= 0) {
-                        drainRetries = 0;
-                        if (info.Size > 0) {
-                            Java.Nio.ByteBuffer outBuf = codec.GetOutputBuffer(outIdx);
-                            if (outBuf != null) {
-                                outBuf.Position(info.Offset);
-                                if (chunk.Length < info.Size) {
-                                    chunk = new byte[info.Size];
-                                }
-                                outBuf.Get(chunk, 0, info.Size);
-
-                                ResolveMediaCodecPcmFormat(pcmEncoding, out int bits, out bool isFloat);
-                                int bytesPerSample = bits / 8;
-                                int frameBytes = bytesPerSample * outChannels;
-                                int frames = frameBytes > 0 ? info.Size / frameBytes : 0;
-                                if (frames > 0) {
-                                    int take = Math.Min(frames, MaxDecodedTwinFrames - totalFrames);
-                                    for (int s = 0; s < take; s++) {
-                                        int baseOff = s * frameBytes;
-                                        DownmixBs775PcmStereo(chunk, baseOff, outChannels, bytesPerSample, bits, isFloat, wL, wR, out float l, out float r);
-                                        curL[curCount] = l;
-                                        curR[curCount] = r;
-                                        curCount++;
-                                        totalFrames++;
-                                        if (curCount == blockFrames) {
-                                            blocks.Add((curL, curR, curCount));
-                                            curL = new float[blockFrames];
-                                            curR = new float[blockFrames];
-                                            curCount = 0;
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        codec.ReleaseOutputBuffer(outIdx, false);
-                        if ((info.Flags & MediaCodecBufferFlags.EndOfStream) != 0) {
-                            break;
-                        }
-                    } else if (inputDone && outIdx == (int)MediaCodecInfoState.TryAgainLater) {
-                        if (++drainRetries >= 40) {
-                            break;
-                        }
-                    }
-                }
-
-                if (curCount > 0) {
-                    blocks.Add((curL, curR, curCount));
-                }
-                if (totalFrames < SubSampleSyncEngine.GccFftSize) {
-                    return false;
-                }
-                left = new float[totalFrames];
-                right = new float[totalFrames];
-                int dst = 0;
-                for (int b = 0; b < blocks.Count; b++) {
-                    var (bL, bR, cnt) = blocks[b];
-                    Array.Copy(bL, 0, left, dst, cnt);
-                    Array.Copy(bR, 0, right, dst, cnt);
-                    dst += cnt;
-                    blocks[b] = default;
-                }
-                return true;
-            } catch (OperationCanceledException) {
-                throw;
-            } catch {
-                codecFaulted = true;
-                return false;
-            } finally {
-                if (codec != null) {
-                    if (codecStarted && !codecFaulted) {
-                        try { codec.Stop(); } catch { }
-                    }
-                    try { codec.Release(); } catch { }
-                    try { codec.Dispose(); } catch { }
-                    codec = null;
-                }
-            }
-        } catch (OperationCanceledException) {
-            throw;
-        } catch {
+        if (!TryDecodeMediaCodecPcm(
+                null, null, path, targetMono: false, maxFrames: MaxDecodedTwinFrames, maxLoops: int.MaxValue, ct,
+                out left, out right, out _, out int decodedSr)) {
             return false;
-        } finally {
-            try { codec?.Release(); } catch { }
-            try { codec?.Dispose(); } catch { }
-            try { extractor?.Release(); } catch { }
-            try { extractor?.Dispose(); } catch { }
         }
+        sampleRate = decodedSr;
+        return left != null && right != null && left.Length >= SubSampleSyncEngine.GccFftSize;
     }
 
     static float[] DecodeMonoProbe(
@@ -1354,16 +1240,44 @@ public static partial class LosslessTwinDiscoveryService {
         }
 
         // Fallback: Android native MediaExtractor + MediaCodec probe (works for MP4/M4A/EAC3/AAC/Opus when FFmpeg isn't installed)
+        int maxProbeFrames = Math.Max(SubSampleSyncEngine.GccFftSize, (int)Math.Ceiling(targetSampleRate * seconds));
+        if (!TryDecodeMediaCodecPcm(
+                ctx, mediaUri, localMediaPath, targetMono: true, maxFrames: maxProbeFrames, maxLoops: 4000, ct,
+                out _, out _, out float[] mono, out int srcSr, seconds)) {
+            return null;
+        }
+        return srcSr != targetSampleRate
+            ? new KaiserSincResampler(srcSr, targetSampleRate).ResampleMono(mono)
+            : mono;
+    }
+
+    static bool TryDecodeMediaCodecPcm(
+        Context ctx,
+        Android.Net.Uri mediaUri,
+        string localMediaPath,
+        bool targetMono,
+        int maxFrames,
+        int maxLoops,
+        CancellationToken ct,
+        out float[] left,
+        out float[] right,
+        out float[] mono,
+        out int sampleRate,
+        double probeSeconds = 0.0) {
+        left = null;
+        right = null;
+        mono = null;
+        sampleRate = 48000;
         MediaExtractor extractor = null;
         MediaCodec codec = null;
         try {
             extractor = new MediaExtractor();
-            if (localMediaPath != null) {
+            if (!string.IsNullOrEmpty(localMediaPath)) {
                 extractor.SetDataSource(localMediaPath);
             } else if (mediaUri != null && ctx != null) {
                 extractor.SetDataSource(ctx, mediaUri, null);
             } else {
-                return null;
+                return false;
             }
             int audioIdx = -1;
             MediaFormat format = null;
@@ -1376,15 +1290,20 @@ public static partial class LosslessTwinDiscoveryService {
                     break;
                 }
             }
-            if (audioIdx < 0 || format == null) return null;
+            if (audioIdx < 0 || format == null) return false;
 
             extractor.SelectTrack(audioIdx);
-            int srcSr = format.ContainsKey(MediaFormat.KeySampleRate) ? Math.Max(8000, format.GetInteger(MediaFormat.KeySampleRate)) : targetSampleRate;
+            if (format.ContainsKey(MediaFormat.KeySampleRate)) {
+                sampleRate = Math.Max(8000, format.GetInteger(MediaFormat.KeySampleRate));
+            }
+            int wantFrames = targetMono && probeSeconds > 0.0
+                ? Math.Max(SubSampleSyncEngine.GccFftSize, (int)Math.Ceiling(sampleRate * probeSeconds))
+                : maxFrames;
             int outChannels = format.ContainsKey(MediaFormat.KeyChannelCount) ? Math.Max(1, format.GetInteger(MediaFormat.KeyChannelCount)) : 2;
             string trackMime = format.GetString(MediaFormat.KeyMime);
             if (string.IsNullOrWhiteSpace(trackMime) ||
                 string.Equals(trackMime, "audio/unknown", StringComparison.OrdinalIgnoreCase)) {
-                return null;
+                return false;
             }
 
             bool codecStarted = false;
@@ -1395,21 +1314,25 @@ public static partial class LosslessTwinDiscoveryService {
                 codec.Start();
                 codecStarted = true;
 
-                int wantSamples = Math.Max(SubSampleSyncEngine.GccFftSize, (int)Math.Ceiling(srcSr * seconds));
-                float[] mono = new float[wantSamples];
-                int monoCount = 0;
+                const int blockFrames = 65536;
+                List<(float[] L, float[] R, int Count)> blocks = [];
+                float[] curL = new float[blockFrames];
+                float[] curR = targetMono ? null : new float[blockFrames];
+                int curCount = 0;
+                int totalFrames = 0;
                 using MediaCodec.BufferInfo info = new();
                 byte[] chunk = Array.Empty<byte>();
                 bool inputDone = false;
                 int pcmEncoding = (int)Android.Media.Encoding.Pcm16bit;
                 int guard = 0;
                 int drainRetries = 0;
+                int timeoutUs = targetMono ? 8000 : 10000;
                 BuildBs775DownmixWeights(outChannels, out float[] wL, out float[] wR);
 
-                while (monoCount < wantSamples && guard++ < 4000) {
+                while (totalFrames < wantFrames && guard++ < maxLoops) {
                     ct.ThrowIfCancellationRequested();
                     if (!inputDone) {
-                        int inIdx = codec.DequeueInputBuffer(8000);
+                        int inIdx = codec.DequeueInputBuffer(timeoutUs);
                         if (inIdx >= 0) {
                             Java.Nio.ByteBuffer inBuf = codec.GetInputBuffer(inIdx);
                             if (inBuf == null) {
@@ -1428,20 +1351,17 @@ public static partial class LosslessTwinDiscoveryService {
                         }
                     }
 
-                    int outIdx = codec.DequeueOutputBuffer(info, 8000);
+                    int outIdx = codec.DequeueOutputBuffer(info, timeoutUs);
                     if (outIdx == (int)MediaCodecInfoState.OutputFormatChanged) {
                         drainRetries = 0;
                         MediaFormat outFmt = codec.OutputFormat;
                         if (outFmt.ContainsKey(MediaFormat.KeySampleRate)) {
                             int nextSr = Math.Max(8000, outFmt.GetInteger(MediaFormat.KeySampleRate));
-                            if (nextSr != srcSr) {
-                                srcSr = nextSr;
-                                int updatedWant = Math.Max(SubSampleSyncEngine.GccFftSize, (int)Math.Ceiling(srcSr * seconds));
-                                if (updatedWant > mono.Length) {
-                                    Array.Resize(ref mono, updatedWant);
-                                    wantSamples = updatedWant;
-                                } else {
-                                    wantSamples = Math.Max(monoCount, updatedWant);
+                            if (nextSr != sampleRate) {
+                                sampleRate = nextSr;
+                                if (targetMono && probeSeconds > 0.0) {
+                                    int updatedWant = Math.Max(SubSampleSyncEngine.GccFftSize, (int)Math.Ceiling(sampleRate * probeSeconds));
+                                    wantFrames = Math.Max(totalFrames, updatedWant);
                                 }
                             }
                         }
@@ -1469,36 +1389,72 @@ public static partial class LosslessTwinDiscoveryService {
                                 int frameBytes = bytesPerSample * outChannels;
                                 int frames = frameBytes > 0 ? info.Size / frameBytes : 0;
                                 if (frames > 0) {
-                                    int take = Math.Min(frames, wantSamples - monoCount);
-                                    for (int f = 0; f < take; f++) {
-                                        int baseOff = f * frameBytes;
+                                    int take = Math.Min(frames, wantFrames - totalFrames);
+                                    for (int s = 0; s < take; s++) {
+                                        int baseOff = s * frameBytes;
                                         DownmixBs775PcmStereo(chunk, baseOff, outChannels, bytesPerSample, bits, isFloat, wL, wR, out float l, out float r);
-                                        mono[monoCount++] = 0.5f * (l + r);
+                                        if (targetMono) {
+                                            curL[curCount] = 0.5f * (l + r);
+                                        } else {
+                                            curL[curCount] = l;
+                                            curR[curCount] = r;
+                                        }
+                                        curCount++;
+                                        totalFrames++;
+                                        if (curCount == blockFrames) {
+                                            blocks.Add((curL, curR, curCount));
+                                            curL = new float[blockFrames];
+                                            curR = targetMono ? null : new float[blockFrames];
+                                            curCount = 0;
+                                        }
                                     }
                                 }
                             }
                         }
                         codec.ReleaseOutputBuffer(outIdx, false);
-                        if ((info.Flags & MediaCodecBufferFlags.EndOfStream) != 0) break;
+                        if ((info.Flags & MediaCodecBufferFlags.EndOfStream) != 0) {
+                            break;
+                        }
                     } else if (inputDone && outIdx == (int)MediaCodecInfoState.TryAgainLater) {
-                        if (++drainRetries >= 40) break;
+                        if (++drainRetries >= 40) {
+                            break;
+                        }
                     }
                 }
 
-                if (monoCount < SubSampleSyncEngine.GccFftSize) {
-                    return null;
+                if (curCount > 0) {
+                    blocks.Add((curL, curR, curCount));
                 }
-                if (monoCount < mono.Length) {
-                    Array.Resize(ref mono, monoCount);
+                if (totalFrames < SubSampleSyncEngine.GccFftSize) {
+                    return false;
                 }
-                return srcSr != targetSampleRate
-                    ? new KaiserSincResampler(srcSr, targetSampleRate).ResampleMono(mono)
-                    : mono;
+                if (targetMono) {
+                    mono = new float[totalFrames];
+                    int dst = 0;
+                    for (int b = 0; b < blocks.Count; b++) {
+                        var (bL, _, cnt) = blocks[b];
+                        Array.Copy(bL, 0, mono, dst, cnt);
+                        dst += cnt;
+                        blocks[b] = default;
+                    }
+                } else {
+                    left = new float[totalFrames];
+                    right = new float[totalFrames];
+                    int dst = 0;
+                    for (int b = 0; b < blocks.Count; b++) {
+                        var (bL, bR, cnt) = blocks[b];
+                        Array.Copy(bL, 0, left, dst, cnt);
+                        Array.Copy(bR, 0, right, dst, cnt);
+                        dst += cnt;
+                        blocks[b] = default;
+                    }
+                }
+                return true;
             } catch (OperationCanceledException) {
                 throw;
             } catch {
                 codecFaulted = true;
-                return null;
+                return false;
             } finally {
                 if (codec != null) {
                     if (codecStarted && !codecFaulted) {
@@ -1512,7 +1468,7 @@ public static partial class LosslessTwinDiscoveryService {
         } catch (OperationCanceledException) {
             throw;
         } catch {
-            return null;
+            return false;
         } finally {
             try { codec?.Release(); } catch { }
             try { codec?.Dispose(); } catch { }

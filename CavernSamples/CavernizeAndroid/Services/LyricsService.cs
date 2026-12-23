@@ -62,14 +62,8 @@ public static partial class LyricsService {
     [GeneratedRegex(@"<(\d+),(\d+),\d+>", RegexOptions.Compiled)]
     private static partial Regex KrcWordRegex();
 
-    [GeneratedRegex(@"<p\b([^>]*)>(.*?)</p>", RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.Compiled)]
-    private static partial Regex TtmlLineRegex();
-
-    [GeneratedRegex(@"<span\b([^>]*)>|</span>|<br\s*/?>|<[^>]+>", RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.Compiled)]
-    private static partial Regex TtmlTokenRegex();
-
-    [GeneratedRegex(@"\b(begin|end|dur)\s*=\s*[""']([^""']+)[""']", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
-    private static partial Regex XmlAttrRegex();
+    [GeneratedRegex(@"^\[(la|hash|sign|qq|total|language):.*\]$", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
+    private static partial Regex ExtendedMetaTagRegex();
 
     static readonly string[] LyricExtensions = [".elrc", ".ttml", ".krc", ".lrc", ".srt", ".vtt", ".txt"];
 
@@ -379,10 +373,21 @@ public static partial class LyricsService {
                 for (int i = 0; i < decoded.Length; i++) {
                     decoded[i] = (byte)(bytes[i + 4] ^ KrcXorKey[i & 15]);
                 }
+                const int maxKrcBytes = 2 * 1024 * 1024;
                 using MemoryStream ms = new(decoded);
                 using ZLibStream z = new(ms, CompressionMode.Decompress);
-                using StreamReader sr = new(z, Encoding.UTF8);
-                return sr.ReadToEnd();
+                using MemoryStream outMs = new();
+                byte[] buf = new byte[16384];
+                int total = 0;
+                int read;
+                while ((read = z.Read(buf, 0, buf.Length)) > 0) {
+                    total += read;
+                    if (total > maxKrcBytes) {
+                        return "";
+                    }
+                    outMs.Write(buf, 0, read);
+                }
+                return Encoding.UTF8.GetString(outMs.GetBuffer(), 0, (int)outMs.Length).TrimStart('\uFEFF');
             } catch {
                 return "";
             }
@@ -730,27 +735,35 @@ public static partial class LyricsService {
         if (string.IsNullOrWhiteSpace(raw)) {
             return new LyricsDocument();
         }
-        string normalized = raw.Replace("\r\n", "\n").Replace('\r', '\n').Trim();
+        string normalized = raw.TrimStart('\uFEFF').Replace("\r\n", "\n").Replace('\r', '\n').Trim();
         normalized = UnwrapNeteaseJsonIfNeeded(normalized);
 
-        // Check TTML XML format (explicit begin + end markers, optional <span> syllable children)
+        // 1. TTML XML (delegated to Cavernize.Logic MultiFormatLyricsParser with DTD/nesting hardening + XmlException fallback)
         if (normalized.Contains("<p", StringComparison.OrdinalIgnoreCase) && normalized.Contains("begin=", StringComparison.OrdinalIgnoreCase)) {
-            List<LyricCue> ttmlCues = ParseTtmlCues(normalized);
-            if (ttmlCues.Count >= 1) {
-                ttmlCues = StripLeadingTrailingCredits(ttmlCues);
-                InferTrailingLineAndWordEnds(ttmlCues);
-                return new LyricsDocument {
-                    IsSynced = true,
-                    IsSyllableSynced = ttmlCues.Any(c => c.Words is { Count: > 0 }),
-                    Lines = ttmlCues,
-                    RawUnsyncedText = string.Join("\n", ttmlCues.Select(c => c.Text)),
-                    SourceLabel = string.IsNullOrWhiteSpace(sourceLabel) ? "TTML" : sourceLabel
-                };
+            Cavernize.Logic.Media.LyricsDocument logicTtml = Cavernize.Logic.Media.MultiFormatLyricsParser.Parse(normalized, "ttml");
+            if (logicTtml.Format == Cavernize.Logic.Media.LyricsFormat.Ttml && logicTtml.Lines.Count >= 1) {
+                return BuildDocumentFromLogicLines(
+                    logicTtml.Lines,
+                    isSynced: true,
+                    stripCredits: true,
+                    string.IsNullOrWhiteSpace(sourceLabel) ? "TTML" : sourceLabel);
+            }
+            LyricsDocument regexTtml = TryParseTtmlRegexFallback(normalized, sourceLabel);
+            if (regexTtml != null) {
+                return regexTtml;
             }
         }
 
-        // Check SRT / WebVTT format (explicit start --> end markers)
+        // 2. SRT / WebVTT (delegated to MultiFormatLyricsParser; fallback to MediaServiceUtils for compact/unspaced cues)
         if (normalized.Contains("-->", StringComparison.Ordinal)) {
+            Cavernize.Logic.Media.LyricsDocument logicSrt = Cavernize.Logic.Media.MultiFormatLyricsParser.Parse(normalized, "srt");
+            if (logicSrt.Format == Cavernize.Logic.Media.LyricsFormat.Srt && logicSrt.Lines.Count >= 1) {
+                return BuildDocumentFromLogicLines(
+                    logicSrt.Lines,
+                    isSynced: true,
+                    stripCredits: false,
+                    string.IsNullOrWhiteSpace(sourceLabel) ? "Timed Subtitles" : sourceLabel);
+            }
             List<TimedTextCue> parsed = MediaServiceUtils.ParseSrtOrVttCues(normalized, stripCurlyTags: false, requireEndAfterStart: false, lineSeparator: " ");
             if (parsed.Count >= 1) {
                 List<LyricCue> srtCues = new(parsed.Count);
@@ -768,6 +781,226 @@ public static partial class LyricsService {
             }
         }
 
+        // 3. Standard LRC / ELRC / Plain text (delegated to MultiFormatLyricsParser);
+        // YRC/KRC millisecond-timed, NetEase credit JSON, and extended ELRC edge cases use ParseExtendedLineBasedLyrics.
+        if (!RequiresExtendedLineParser(normalized)) {
+            Cavernize.Logic.Media.LyricsDocument logicDoc = Cavernize.Logic.Media.MultiFormatLyricsParser.Parse(normalized);
+            if (logicDoc.Format is Cavernize.Logic.Media.LyricsFormat.Lrc or Cavernize.Logic.Media.LyricsFormat.EnhancedLrc) {
+                if (logicDoc.Lines.Count >= 2) {
+                    return BuildDocumentFromLogicLines(logicDoc.Lines, isSynced: true, stripCredits: true, sourceLabel);
+                }
+                return ParseExtendedLineBasedLyrics(normalized, sourceLabel);
+            }
+            if (logicDoc.Format == Cavernize.Logic.Media.LyricsFormat.Plain) {
+                return BuildDocumentFromLogicLines(logicDoc.Lines, isSynced: false, stripCredits: false, sourceLabel);
+            }
+            if (logicDoc.Format == Cavernize.Logic.Media.LyricsFormat.None) {
+                return new LyricsDocument { SourceLabel = sourceLabel ?? "" };
+            }
+        }
+
+        return ParseExtendedLineBasedLyrics(normalized, sourceLabel);
+    }
+
+    static bool RequiresExtendedLineParser(string normalized) {
+        string[] rawLines = normalized.Split('\n');
+        for (int i = 0; i < rawLines.Length; i++) {
+            string line = rawLines[i].Trim();
+            if (string.IsNullOrEmpty(line)) {
+                continue;
+            }
+            if (ExtendedMetaTagRegex().IsMatch(line) || MsLineRegex().IsMatch(line)) {
+                return true;
+            }
+            if (line.StartsWith('{') && line.Contains("\"t\"", StringComparison.Ordinal) && line.Contains("\"c\"", StringComparison.Ordinal)) {
+                return true;
+            }
+            MatchCollection lineTs = TimestampRegex().Matches(line);
+            if (lineTs.Count > 0) {
+                int textStart = lineTs[^1].Index + lineTs[^1].Length;
+                string rawAfter = TimestampRegex().Replace(line[textStart..], "");
+                MatchCollection wordTs = WordTimestampRegex().Matches(rawAfter);
+                if (wordTs.Count > 0) {
+                    if (lineTs.Count > 1 ||
+                        !string.IsNullOrWhiteSpace(rawAfter[..wordTs[0].Index]) ||
+                        string.IsNullOrWhiteSpace(rawAfter[(wordTs[^1].Index + wordTs[^1].Length)..])) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    static LyricsDocument TryParseTtmlRegexFallback(string normalized, string sourceLabel) {
+        if (string.IsNullOrWhiteSpace(normalized) ||
+            normalized.Contains("<!DOCTYPE", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("<!ENTITY", StringComparison.OrdinalIgnoreCase)) {
+            return null;
+        }
+        try {
+            MatchCollection matches = Regex.Matches(
+                normalized,
+                @"<p\b[^>]*\bbegin\s*=\s*[""']([^""']+)[""'][^>]*>([\s\S]*?)</p>",
+                RegexOptions.IgnoreCase | RegexOptions.NonBacktracking,
+                TimeSpan.FromMilliseconds(150));
+            if (matches.Count == 0) {
+                return null;
+            }
+            List<LyricCue> cues = new(matches.Count);
+            foreach (Match m in matches) {
+                if (!TryParseTtmlClockSeconds(m.Groups[1].Value, out double startSec)) {
+                    continue;
+                }
+                string openTag = m.Value[..(m.Value.IndexOf('>') + 1)];
+                double? endSec = null;
+                Match endAttr = Regex.Match(openTag, @"\bend\s*=\s*[""']([^""']+)[""']", RegexOptions.IgnoreCase | RegexOptions.NonBacktracking, TimeSpan.FromMilliseconds(50));
+                if (endAttr.Success && TryParseTtmlClockSeconds(endAttr.Groups[1].Value, out double parsedEnd) && parsedEnd > startSec) {
+                    endSec = parsedEnd;
+                } else {
+                    Match durAttr = Regex.Match(openTag, @"\bdur\s*=\s*[""']([^""']+)[""']", RegexOptions.IgnoreCase | RegexOptions.NonBacktracking, TimeSpan.FromMilliseconds(50));
+                    if (durAttr.Success && TryParseTtmlClockSeconds(durAttr.Groups[1].Value, out double parsedDur) && parsedDur > 0.0) {
+                        endSec = startSec + parsedDur;
+                    }
+                }
+                string body = Regex.Replace(m.Groups[2].Value, @"<br\s*/?>", " ", RegexOptions.IgnoreCase | RegexOptions.NonBacktracking, TimeSpan.FromMilliseconds(50));
+                body = Regex.Replace(body, @"<[^<>]+>", string.Empty, RegexOptions.NonBacktracking, TimeSpan.FromMilliseconds(50));
+                string clean = Regex.Replace(System.Net.WebUtility.HtmlDecode(body).Trim(), @"\s{2,}", " ");
+                if (!string.IsNullOrWhiteSpace(clean)) {
+                    cues.Add(new LyricCue(startSec, clean, endSec));
+                }
+            }
+            if (cues.Count == 0) {
+                return null;
+            }
+            cues.Sort((a, b) => a.TimeSeconds.CompareTo(b.TimeSeconds));
+            cues = StripLeadingTrailingCredits(cues);
+            InferTrailingLineAndWordEnds(cues);
+            return new LyricsDocument {
+                IsSynced = true,
+                IsSyllableSynced = false,
+                Lines = cues,
+                RawUnsyncedText = string.Join("\n", cues.Select(c => c.Text)),
+                SourceLabel = string.IsNullOrWhiteSpace(sourceLabel) ? "TTML" : sourceLabel
+            };
+        } catch {
+            return null;
+        }
+    }
+
+    static bool TryParseTtmlClockSeconds(string raw, out double seconds) {
+        seconds = 0.0;
+        if (string.IsNullOrWhiteSpace(raw)) return false;
+        string s = raw.Trim();
+        if (s.EndsWith("ms", StringComparison.OrdinalIgnoreCase) &&
+            double.TryParse(s[..^2], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double ms) &&
+            ms >= 0.0) {
+            seconds = ms / 1000.0;
+            return true;
+        }
+        if (s.EndsWith('s') &&
+            double.TryParse(s[..^1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double sec) &&
+            sec >= 0.0) {
+            seconds = sec;
+            return true;
+        }
+        string[] parts = s.Split(':');
+        if (parts.Length == 3 &&
+            int.TryParse(parts[0], System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int h) &&
+            int.TryParse(parts[1], System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int m3) &&
+            double.TryParse(parts[2], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double s3)) {
+            seconds = Math.Max(0.0, h * 3600.0 + m3 * 60.0 + s3);
+            return true;
+        }
+        if (parts.Length == 2 &&
+            int.TryParse(parts[0], System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int m2) &&
+            double.TryParse(parts[1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double s2)) {
+            seconds = Math.Max(0.0, m2 * 60.0 + s2);
+            return true;
+        }
+        if (parts.Length == 1 &&
+            double.TryParse(parts[0], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double s1) &&
+            s1 >= 0.0) {
+            seconds = s1;
+            return true;
+        }
+        return false;
+    }
+
+    static LyricsDocument BuildDocumentFromLogicLines(
+        IReadOnlyList<Cavernize.Logic.Media.LyricsLine> logicLines,
+        bool isSynced,
+        bool stripCredits,
+        string sourceLabel) {
+        if (!isSynced) {
+            List<LyricCue> staticCues = new(logicLines.Count);
+            for (int i = 0; i < logicLines.Count; i++) {
+                string text = logicLines[i].Text;
+                if (!string.IsNullOrWhiteSpace(text)) {
+                    staticCues.Add(new LyricCue(-1, text));
+                }
+            }
+            return new LyricsDocument {
+                IsSynced = false,
+                IsSyllableSynced = false,
+                Lines = staticCues,
+                RawUnsyncedText = string.Join("\n", staticCues.Select(c => c.Text)),
+                SourceLabel = sourceLabel ?? ""
+            };
+        }
+
+        List<LyricCue> cues = new(logicLines.Count);
+        for (int i = 0; i < logicLines.Count; i++) {
+            Cavernize.Logic.Media.LyricsLine line = logicLines[i];
+            double startSec = Math.Max(0.0, line.Timestamp.TotalSeconds);
+            double? endSec = line.EndTimestamp.HasValue && line.EndTimestamp.Value > line.Timestamp
+                ? line.EndTimestamp.Value.TotalSeconds
+                : null;
+
+            if (IsBreakText(line.Text)) {
+                ClosePreviousCueIfOpen(cues, startSec);
+                cues.Add(new LyricCue(startSec, "• • •"));
+                continue;
+            }
+
+            List<LyricWordCue> words = null;
+            if (line.WordTimings != null && line.WordTimings.Count > 0) {
+                words = new List<LyricWordCue>(line.WordTimings.Count);
+                for (int w = 0; w < line.WordTimings.Count; w++) {
+                    Cavernize.Logic.Media.LyricsWordTiming wt = line.WordTimings[w];
+                    if (string.IsNullOrEmpty(wt.Text)) {
+                        continue;
+                    }
+                    double wStart = Math.Max(0.0, wt.Timestamp.TotalSeconds);
+                    double wEnd = wt.EndTimestamp.HasValue && wt.EndTimestamp.Value > wt.Timestamp
+                        ? wt.EndTimestamp.Value.TotalSeconds
+                        : wStart;
+                    words.Add(new LyricWordCue(wStart, wEnd, wt.Text));
+                }
+                FinalizeWordCues(words, endSec);
+                if (words.Count == 0) {
+                    words = null;
+                }
+            }
+
+            cues.Add(new LyricCue(startSec, line.Text, endSec, words));
+        }
+
+        if (stripCredits) {
+            cues = StripLeadingTrailingCredits(cues);
+            InferTrailingLineAndWordEnds(cues);
+        }
+
+        return new LyricsDocument {
+            IsSynced = true,
+            IsSyllableSynced = cues.Any(c => c.Words is { Count: > 0 }),
+            Lines = cues,
+            RawUnsyncedText = string.Join("\n", cues.Select(c => c.Text)),
+            SourceLabel = sourceLabel ?? ""
+        };
+    }
+
+    static LyricsDocument ParseExtendedLineBasedLyrics(string normalized, string sourceLabel) {
         string[] rawLines = normalized.Split('\n');
 
         double offsetSec = 0;
@@ -1144,156 +1377,6 @@ public static partial class LyricsService {
         }
         seconds = mins * 60.0 + secs + frac;
         return true;
-    }
-
-    sealed class TtmlSpanFrame(double? begin, double? end) {
-        public double? Begin { get; } = begin;
-        public double? End { get; } = end;
-        public StringBuilder Text { get; } = new();
-        public bool HasChildTimed { get; set; }
-    }
-
-    static void ExtractTimingAttrs(string attrs, out string beginVal, out string endVal, out string durVal) {
-        beginVal = null;
-        endVal = null;
-        durVal = null;
-        foreach (Match am in XmlAttrRegex().Matches(attrs)) {
-            string key = am.Groups[1].Value;
-            string val = am.Groups[2].Value;
-            if (key.Equals("begin", StringComparison.OrdinalIgnoreCase)) beginVal = val;
-            else if (key.Equals("end", StringComparison.OrdinalIgnoreCase)) endVal = val;
-            else if (key.Equals("dur", StringComparison.OrdinalIgnoreCase)) durVal = val;
-        }
-    }
-
-    static List<LyricCue> ParseTtmlCues(string normalized) {
-        List<LyricCue> cues = [];
-        foreach (Match m in TtmlLineRegex().Matches(normalized)) {
-            ExtractTimingAttrs(m.Groups[1].Value, out string pBeginStr, out string pEndStr, out string pDurStr);
-            if (!TryParseClockTimestamp(pBeginStr, out double start)) continue;
-            double? end = null;
-            if (TryParseClockTimestamp(pEndStr, out double e) && e > start) end = e;
-            else if (TryParseClockTimestamp(pDurStr, out double d) && d > 0) end = start + d;
-
-            string body = m.Groups[2].Value;
-            List<LyricWordCue> words = [];
-            StringBuilder plainBuf = new();
-            Stack<TtmlSpanFrame> spanStack = new();
-            bool pendingSpace = false;
-            int cursor = 0;
-
-            void AppendPlainText(string rawChunk) {
-                if (string.IsNullOrEmpty(rawChunk)) return;
-                string decoded = System.Net.WebUtility.HtmlDecode(rawChunk);
-                if (spanStack.Count > 0) {
-                    spanStack.Peek().Text.Append(decoded);
-                } else {
-                    plainBuf.Append(decoded);
-                    if (words.Count > 0 && string.IsNullOrWhiteSpace(decoded)) {
-                        pendingSpace = true;
-                    }
-                }
-            }
-
-            foreach (Match tok in TtmlTokenRegex().Matches(body)) {
-                if (tok.Index > cursor) {
-                    AppendPlainText(body[cursor..tok.Index]);
-                }
-                cursor = tok.Index + tok.Length;
-                string tag = tok.Value;
-
-                if (tag.StartsWith("<span", StringComparison.OrdinalIgnoreCase)) {
-                    ExtractTimingAttrs(tag, out string sbStr, out string seStr, out string sdStr);
-                    double? sBegin = null, sEnd = null;
-                    if (TryParseClockTimestamp(sbStr, out double sb)) {
-                        sBegin = sb;
-                        if (TryParseClockTimestamp(seStr, out double se) && se > sb) sEnd = se;
-                        else if (TryParseClockTimestamp(sdStr, out double sd) && sd > 0) sEnd = sb + sd;
-                        foreach (TtmlSpanFrame parent in spanStack) {
-                            parent.HasChildTimed = true;
-                        }
-                        if (spanStack.Count > 0 && spanStack.Peek().Text.Length > 0) {
-                            string prefixTxt = spanStack.Peek().Text.ToString();
-                            spanStack.Peek().Text.Clear();
-                            plainBuf.Append(prefixTxt);
-                            if (words.Count > 0 && string.IsNullOrWhiteSpace(prefixTxt)) pendingSpace = true;
-                        }
-                    }
-                    spanStack.Push(new TtmlSpanFrame(sBegin, sEnd));
-                } else if (tag.StartsWith("</span", StringComparison.OrdinalIgnoreCase)) {
-                    if (spanStack.Count > 0) {
-                        TtmlSpanFrame frame = spanStack.Pop();
-                        string decoded = Regex.Replace(frame.Text.ToString(), @"[ \t\r\n]+", " ");
-                        if (frame.Begin.HasValue && !frame.HasChildTimed) {
-                            if (string.IsNullOrWhiteSpace(decoded)) {
-                                if (words.Count > 0) pendingSpace = true;
-                                plainBuf.Append(decoded);
-                            } else {
-                                if (pendingSpace && words.Count > 0 && !words[^1].Text.EndsWith(' ')) {
-                                    words[^1] = words[^1] with { Text = words[^1].Text + " " };
-                                    if (plainBuf.Length > 0 && !char.IsWhiteSpace(plainBuf[^1])) plainBuf.Append(' ');
-                                }
-                                pendingSpace = false;
-                                if (words.Count == 0) decoded = decoded.TrimStart();
-                                double wStart = Math.Max(0, frame.Begin.Value);
-                                double wEnd = frame.End.HasValue && frame.End.Value > wStart ? frame.End.Value : wStart;
-                                words.Add(new LyricWordCue(wStart, wEnd, decoded));
-                                plainBuf.Append(decoded);
-                            }
-                        } else if (!string.IsNullOrEmpty(decoded)) {
-                            if (spanStack.Count > 0) {
-                                spanStack.Peek().Text.Append(decoded);
-                            } else {
-                                plainBuf.Append(decoded);
-                                if (words.Count > 0 && string.IsNullOrWhiteSpace(decoded)) pendingSpace = true;
-                            }
-                        }
-                    }
-                } else if (tag.StartsWith("<br", StringComparison.OrdinalIgnoreCase)) {
-                    AppendPlainText(" ");
-                }
-            }
-
-            if (cursor < body.Length) {
-                AppendPlainText(body[cursor..]);
-            }
-
-            string lineText = Regex.Replace(plainBuf.ToString(), @"\s+", " ").Trim();
-            if (words.Count > 0) {
-                FinalizeWordCues(words, end);
-            }
-            if (!string.IsNullOrWhiteSpace(lineText)) {
-                cues.Add(new LyricCue(start, lineText, end, words.Count > 0 ? words : null));
-            }
-        }
-        cues.Sort((a, b) => a.TimeSeconds.CompareTo(b.TimeSeconds));
-        return cues;
-    }
-
-    static bool TryParseClockTimestamp(string raw, out double seconds) {
-        seconds = 0;
-        if (string.IsNullOrWhiteSpace(raw)) return false;
-        string s = raw.Trim();
-        if (s.EndsWith("s", StringComparison.OrdinalIgnoreCase) &&
-            double.TryParse(s[..^1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double secOnly)) {
-            seconds = secOnly;
-            return true;
-        }
-        string[] parts = s.Split(':');
-        if (parts.Length == 2 &&
-            double.TryParse(parts[0], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double m) &&
-            double.TryParse(parts[1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double sc)) {
-            seconds = m * 60.0 + sc;
-            return true;
-        }
-        if (parts.Length == 3 &&
-            double.TryParse(parts[0], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double hr) &&
-            double.TryParse(parts[1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double mn) &&
-            double.TryParse(parts[2], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double sc3)) {
-            seconds = hr * 3600.0 + mn * 60.0 + sc3;
-            return true;
-        }
-        return false;
     }
 
     // ---- W4: 2-Stage Synced Lyrics Credit Stripping & Fuzzy Plain-Lyrics Alignment ----

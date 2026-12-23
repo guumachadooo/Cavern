@@ -29,14 +29,29 @@ public sealed record AudioContainerTags {
     /// <summary>Primary artist.</summary>
     public string? Artist { get; init; }
 
+    /// <summary>Album artist.</summary>
+    public string? AlbumArtist { get; init; }
+
     /// <summary>Album title.</summary>
     public string? Album { get; init; }
 
     /// <summary>1-based track number, or 0 if absent.</summary>
     public int TrackNumber { get; init; }
 
+    /// <summary>Total track count on the disc or album, or 0 if absent.</summary>
+    public int TrackTotal { get; init; }
+
+    /// <summary>1-based disc number, or 0 if absent.</summary>
+    public int DiscNumber { get; init; }
+
     /// <summary>Release year or date string.</summary>
     public string? Year { get; init; }
+
+    /// <summary>Genre label.</summary>
+    public string? Genre { get; init; }
+
+    /// <summary>Embedded comment or description text.</summary>
+    public string? Comment { get; init; }
 
     /// <summary>Detected audio codec label.</summary>
     public string? Codec { get; init; }
@@ -58,6 +73,9 @@ public sealed record AudioContainerTags {
 
     /// <summary>Embedded plain or synchronized lyrics text, if present.</summary>
     public string? EmbeddedLyrics { get; init; }
+
+    /// <summary>Embedded track integrated loudness in LUFS (ReplayGain / EBU R128 / Apple iTunNORM), or null if absent.</summary>
+    public float? TrackIntegratedLufs { get; init; }
 }
 
 /// <summary>Signal-level PCM integrity, dynamic range, effective bit depth, and hi-res spectral verification report.</summary>
@@ -96,9 +114,11 @@ public sealed record PcmQualityReport {
 /// <summary>Single word or syllable timing inside a synchronized lyrics line.</summary>
 /// <param name="Timestamp">Word start timestamp.</param>
 /// <param name="Text">Word or syllable text.</param>
+/// <param name="EndTimestamp">Optional word end timestamp.</param>
 public sealed record LyricsWordTiming(
     TimeSpan Timestamp,
-    string Text);
+    string Text,
+    TimeSpan? EndTimestamp = null);
 
 /// <summary>Single line inside a parsed <see cref="LyricsDocument"/>.</summary>
 /// <param name="Timestamp">Line start timestamp.</param>

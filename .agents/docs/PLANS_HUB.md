@@ -13,7 +13,7 @@
 - **Anti-Regression & Live S25U Discipline:** Never regress verified `v2.9.80–v2.9.82` fixes (`EnableFullScreenRenderEffectBlur=false`, Scarlett dual-watermark RT `<10 ms` duplex & bit-exact bypass, low-RAM/`:worker` ONNX isolation, `W51.1–W51.6` vocal/cache/loudness/volume guards). Verify C# probes in RAM via `omni_agent.py hot-exec` (`<3s`) before 6-min APK builds.
 
 ## 2. Prioritized Pending Work Queue (Structural Track A FIRST -> HW Track B -> App Reform Track C LAST)
-- **NEXT-CHAT PRIORITY (`FEATURE FREEZE` | `Antigravity-only` | `BP_CAVERNIZE_TARGET_ARCHITECTURE.md` `ACTIVE` `h1_wave=W5`):** `S1..S3` + `W1..W4` DONE (`CavernizePlaybackService` + `:worker` + cross-proc safety + in-proc parallel tests DFP `v2.30.3`, `48 PY+90 C#` W46, `16+3` GT, `145/145` plugin, `100` contracts, QA `R1->R4 PASS`). **Next:** `SLICE|W5` (Thin UI Cutover: `MainActivity<=500L`, Ctrls `<=600L`, `UiModalRunner`, drop `DrainVariantSwapBeforeMutation`/`MediaLoader:850` `GetAwaiter().GetResult()`).
+- **NEXT-CHAT PRIORITY (`FEATURE FREEZE` | `Antigravity-only` | `BP_CAVERNIZE_TARGET_ARCHITECTURE.md` `ACTIVE` `h1_wave=W6`):** `S1..S3` + `W1..W5` DONE (`MainActivity=193L/0` partials, `108` `Ui/` ctrls `<=591L`, 4-shard Cold-Ctx QA `R1->R14 PASS CRIT=0/HIGH=0/MED=0` + all `7` R14 LOWs fixed, `7/7 0E/0W`, `79/79` Logic xUnit, `49 PY+90 C#` W46, `16+3` GT, `148/148` DFP, `104/104` contracts). **Next:** `SLICE|W6` (DFP `COMPACT_ANCHOR|` re-hydration + freeze `REG-W6-*` contracts; 4-shard full-app QA sweep already DONE in W5 R12–R14) -> `SLICE|W7` (Live S25U + Scarlett Gen4 CI APK verification).
 
 ### TRACK A | P0 — Structural, Coherence & Bug-Hunting Foundations (W56.1-W56.5, W58-W60 & W67 DONE -> Track B NEXT)
 1. **`W56.1–W56.3` (`[DONE | DFP v2.21.1–v2.22.5]` — `BP_ECOSYSTEM_COHERENCE_AND_SELF_GOVERNANCE.md`):** `PLANNER_REEXEC=1`, Triad parity, `shlex` guard, `<1,500L` split, `COHERENCE_HUB.md` + `domains.json` + `@verify_check`, & Meta-Gov (`T0-T2` + canary + Living `CODE_ANCHORS` + Plane-2 `<=4/wk`).
@@ -55,7 +55,7 @@ HUB_STATS|blueprints=13 (done=0, partial=10, active=1, deferred=1, superseded=1)
 
 | Blueprint ID | Status | Score | Tier | H2+ Stubs | Hygiene / Lineage Note |
 | :--- | :---: | :---: | :---: | :---: | :--- |
-| `BP_CAVERNIZE_TARGET_ARCHITECTURE` | `ACTIVE` | `100/100` | `T3` | `1` | Approved; S1..S3 + W1..W4 DONE (QA R1->R4 PASS CRIT=0/HIGH=0, 48 PY+90 C# W46, 16+3 GT, 145/145 DFP v2.30.3, 1 |
+| `BP_CAVERNIZE_TARGET_ARCHITECTURE` | `ACTIVE` | `100/100` | `T3` | `1` | Approved; S1..S3+W1..W5 DONE (`193L`, `108` `Ui/` `<=591L`, 4-shard QA R1-R14 PASS `0/0/0`+`7L`, `7/7`, `79` x |
 | `BP_CLOUDFLARE_MULTI_AGENT_MESH` | `SUPERSEDED` | `100/100` | `T3` | `2` | superseded_by=BP_AISTUDIO_STRUCTURAL_PARITY_V2 ; Subsumed into unified BP_AISTUDIO_STRUCTURAL_PARITY_V2 W64 Multi-Account Subagent+Mesh Engine (0 Antigravity d |
 | `BP_ECOSYSTEM_COHERENCE_AND_SELF_GOVERNANCE` | `PARTIAL` | `100/100` | `T3` | `3` | ALL H1 Track A slices (`W56.1->W56.5`, `DFP v2.24.0`) DONE & verified: Zero-Accumulation Token-Tax & Side-Effe |
 | `BP_FLOATING_DIAGNOSTIC_FLIGHT_RECORDER` | `PARTIAL` | `100/100` | `T3` | `2` | W64.1-W64.5 implemented + W64.5b S25U v2.9.117 ApplicationSubPanel ViewRootImpl detach crash fixed; pending po |

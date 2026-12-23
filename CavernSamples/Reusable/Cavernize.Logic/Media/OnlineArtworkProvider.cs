@@ -14,7 +14,11 @@ namespace Cavernize.Logic.Media;
 /// Online album artwork provider backed by the iTunes Search API via injected <see cref="IHttpTransport"/>.
 /// </summary>
 public sealed class OnlineArtworkProvider : IArtworkProvider {
+    /// <summary>Default maximum number of iTunes search results to inspect.</summary>
+    public const int DefaultSearchLimit = 8;
+
     readonly IHttpTransport http;
+    readonly int searchLimit;
 
     /// <inheritdoc />
     public string Id => "itunes-artwork";
@@ -30,9 +34,11 @@ public sealed class OnlineArtworkProvider : IArtworkProvider {
 
     /// <summary>Creates a new <see cref="OnlineArtworkProvider"/> using <paramref name="http"/>.</summary>
     /// <param name="http">Portable HTTP transport abstraction.</param>
-    public OnlineArtworkProvider(IHttpTransport http) {
+    /// <param name="searchLimit">Maximum number of iTunes search results to inspect (clamped to 1..50; default 8).</param>
+    public OnlineArtworkProvider(IHttpTransport http, int searchLimit = DefaultSearchLimit) {
         ArgumentNullException.ThrowIfNull(http);
         this.http = http;
+        this.searchLimit = Math.Clamp(searchLimit, 1, 50);
     }
 
     /// <inheritdoc />
@@ -51,7 +57,7 @@ public sealed class OnlineArtworkProvider : IArtworkProvider {
             : "song";
 
         string searchUrl =
-            $"https://itunes.apple.com/search?term={Uri.EscapeDataString(term)}&media=music&entity={entity}&limit=5";
+            $"https://itunes.apple.com/search?term={Uri.EscapeDataString(term)}&media=music&entity={entity}&limit={searchLimit}";
 
         string? json = await http.GetStringAsync(searchUrl, cancellationToken: cancellationToken).ConfigureAwait(false);
         if (string.IsNullOrWhiteSpace(json)) {

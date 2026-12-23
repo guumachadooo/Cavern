@@ -49,17 +49,19 @@ public sealed class LrclibLyricsProvider : ILyricsProvider {
         string? artist = string.IsNullOrWhiteSpace(query.Artist) ? null : query.Artist.Trim();
         string? album = string.IsNullOrWhiteSpace(query.Album) ? null : query.Album.Trim();
 
-        string exactUrl = BuildGetUrl(title, artist, album, query.DurationSeconds);
-        LyricsDocument? doc = await TryFetchFromGetEndpointAsync(exactUrl, cancellationToken).ConfigureAwait(false);
-        if (doc != null) {
-            return doc;
-        }
-
-        if (album != null || query.DurationSeconds is > 0) {
-            string relaxedUrl = BuildGetUrl(title, artist, album: null, durationSeconds: null);
-            doc = await TryFetchFromGetEndpointAsync(relaxedUrl, cancellationToken).ConfigureAwait(false);
+        if (artist != null) {
+            string exactUrl = BuildGetUrl(title, artist, album, query.DurationSeconds);
+            LyricsDocument? doc = await TryFetchFromGetEndpointAsync(exactUrl, cancellationToken).ConfigureAwait(false);
             if (doc != null) {
                 return doc;
+            }
+
+            if (album != null || query.DurationSeconds is > 0) {
+                string relaxedUrl = BuildGetUrl(title, artist, album: null, durationSeconds: null);
+                doc = await TryFetchFromGetEndpointAsync(relaxedUrl, cancellationToken).ConfigureAwait(false);
+                if (doc != null) {
+                    return doc;
+                }
             }
         }
 

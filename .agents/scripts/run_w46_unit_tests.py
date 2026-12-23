@@ -8384,14 +8384,191 @@ sealed class MockW4MemoryProbe(double processPssMb, double availableSystemRamMb)
 """
 
 
+_ANDROID_SURFACE_MAP: dict[str, tuple[str, ...]] = {
+    "MainActivity.cs": (
+        "MainActivity.cs",
+        "Ui/UiModalRunner.cs",
+        "Ui/Shell/MainActivityBootstrapController.cs",
+        "Ui/Shell/MainActivityTeardownController.cs",
+        "Ui/Shell/MainTouchAndSystemController.cs",
+        "Ui/Shell/MainRootLayoutController.cs",
+        "Ui/Shell/MainEventWiringController.cs",
+        "Ui/Shell/MainInsetsAndBackController.cs",
+        "Ui/Shell/PermissionsAndIntentsController.cs",
+        "Ui/Shell/FileExplorerLauncherController.cs",
+        "Ui/Shell/RoomSignalUiController.cs",
+    ),
+    "MainActivity.Navigation.cs": (
+        "Ui/Shell/NavigationShellController.cs",
+        "Ui/Shell/NavigationShellSwipeHost.cs",
+        "Ui/Shell/PermissionsAndIntentsController.cs",
+    ),
+    "MainActivity.UiHelpers.cs": (
+        "Ui/Shell/UiHelpersController.cs",
+        "Ui/UiModalRunner.cs",
+    ),
+    "MainActivity.ModularBlocks.cs": ("Ui/Shell/ModularBlocksController.cs",),
+    "MainActivity.Coordinator.cs": ("Ui/Shell/SpatialCoordinatorController.cs",),
+    "MainActivity.StudioExport.cs": (
+        "Ui/Export/StudioExportController.cs",
+        "Ui/Export/StudioExportCardBuilder.cs",
+        "Ui/Export/StudioExportJobBuilder.cs",
+        "Ui/Export/StudioPerformanceRecorderController.cs",
+    ),
+    "MainActivity.ExportTab.cs": (
+        "Ui/Export/ExportTabController.cs",
+        "Ui/Export/ExportJobRunnerController.cs",
+    ),
+    "MainActivity.ConverterTab.cs": (
+        "Ui/Export/ConverterTabController.cs",
+        "Ui/Export/ConverterTrackInfoController.cs",
+        "Ui/Export/ConverterClassicController.cs",
+    ),
+    "MainActivity.ExtractorTab.cs": (
+        "Ui/Export/ExtractorTabController.cs",
+        "Ui/Export/ExtractorWorkflowController.cs",
+    ),
+    "MainActivity.PlayerTab.cs": (
+        "Ui/Sound/PlayerTabController.cs",
+        "Ui/Sound/Room3DSceneController.cs",
+        "Ui/Sound/RoomTransportAndTelemetryController.cs",
+        "Ui/Sound/StageMixerRowController.cs",
+        "Ui/Sound/StageXRayControlsController.cs",
+    ),
+    "MainActivity.SoundHub.cs": ("Ui/Sound/SoundHubController.cs",),
+    "MainActivity.SpatialV42.cs": (
+        "Ui/Sound/SpatialV42Controller.cs",
+        "Ui/Sound/SpatialChoreoHelper.cs",
+    ),
+    "MainActivity.FilterStudio.cs": (
+        "Ui/Sound/FilterStudioController.cs",
+        "Ui/Sound/ExportToolsController.cs",
+    ),
+    "MainActivity.PresetsAndSymbiosis.cs": ("Ui/Sound/PresetsAndSymbiosisController.cs",),
+    "MainActivity.QuickEq.cs": ("Ui/Sound/QuickEqController.cs",),
+    "MainActivity.MediaLoader.cs": (
+        "Ui/Media/MediaLoaderController.cs",
+        "Ui/Media/MediaTrackBindingController.cs",
+        "Ui/Media/MediaVariantSwitchController.cs",
+        "Ui/Media/MediaTrueHdFallbackController.cs",
+    ),
+    "MainActivity.PlayerMusic.Core.cs": (
+        "Ui/Music/MusicPlayerCoreController.cs",
+        "Ui/Music/MusicPlayerCoreViews.cs",
+        "Ui/Music/MusicPlayerSectionBuilder.cs",
+        "Ui/Music/MusicQueueNavigationController.cs",
+        "Ui/Music/MusicVideoFullscreenController.cs",
+    ),
+    "MainActivity.PlayerMusic.Library.cs": (
+        "Ui/Music/MusicLibraryController.cs",
+        "Ui/Music/MusicLibraryIndexController.cs",
+        "Ui/Music/MusicLibraryFilterModalController.cs",
+        "Ui/Music/MusicLibraryTabCacheController.cs",
+    ),
+    "MainActivity.PlayerMusic.LibraryViews.cs": (
+        "Ui/Music/MusicLibraryViewsController.cs",
+        "Ui/Music/MusicLibraryRowBuilder.cs",
+        "Ui/Music/MusicLibraryTabCacheController.cs",
+    ),
+    "MainActivity.PlayerMusic.Modals.cs": (
+        "Ui/Music/MusicModalsController.cs",
+        "Ui/Music/MusicModalsOnlineController.cs",
+        "Ui/Music/MusicVolumeAndSubtitleController.cs",
+    ),
+    "MainActivity.PlayerMusic.NowPlaying.cs": (
+        "Ui/Music/MusicNowPlayingController.cs",
+        "Ui/Music/MusicNowPlayingFormatPillController.cs",
+        "Ui/Music/MusicLyricsSingDockController.cs",
+    ),
+    "MainActivity.NowPlayingSheet.cs": (
+        "Ui/Music/NowPlayingSheetController.cs",
+        "Ui/Music/NowPlayingSheetContainer.cs",
+        "Ui/Music/MiniPlayerBarController.cs",
+    ),
+    "MainActivity.NeuralWorkflows.cs": (
+        "Ui/Neural/NeuralPrepController.cs",
+        "Ui/Neural/NeuralPlayAiController.cs",
+        "Ui/Neural/NeuralMvsepController.cs",
+        "Ui/Neural/NeuralTrueHdPrepController.cs",
+        "Ui/Neural/NeuralTwinAndAlignmentController.cs",
+        "Ui/Neural/NeuralVocalDnaController.cs",
+    ),
+    "MainActivity.NeuralWorkflows.Cache.cs": ("Ui/Neural/NeuralCacheInspectorController.cs",),
+    "MainActivity.Settings.Core.cs": (
+        "Ui/Settings/SettingsCoreController.cs",
+        "Ui/Settings/SettingsCoreQueueController.cs",
+        "Ui/Settings/SettingsHubNavigationController.cs",
+        "Ui/Settings/SettingsSearchAndProController.cs",
+    ),
+    "MainActivity.Settings.Audio.cs": (
+        "Ui/Settings/SettingsAudioController.cs",
+        "Ui/Settings/SettingsAudioLoudnessController.cs",
+        "Ui/Settings/SettingsSpatialController.cs",
+        "Ui/Settings/SettingsSpatialWizardController.cs",
+        "Ui/Settings/SettingsExternalizationController.cs",
+        "Ui/Settings/SettingsHeadphonesController.cs",
+        "Ui/Settings/SettingsHeadphonesBinauralController.cs",
+        "Ui/Settings/SettingsAutoEqBinauralController.cs",
+        "Ui/Settings/SettingsVocalChainController.cs",
+    ),
+    "MainActivity.Settings.Neural.cs": (
+        "Ui/Settings/SettingsNeuralController.cs",
+        "Ui/Settings/SettingsNeuralCacheController.cs",
+        "Ui/Settings/SettingsOnnxImportController.cs",
+    ),
+    "MainActivity.Settings.NeuralModals.cs": ("Ui/Settings/SettingsNeuralModalsController.cs",),
+    "MainActivity.Settings.ProAudio.cs": (
+        "Ui/Settings/SettingsProAudioController.cs",
+        "Ui/Settings/SettingsScarlettController.cs",
+        "Ui/Settings/SettingsVocalChainController.cs",
+    ),
+    "MainActivity.Settings.Diagnostics.cs": (
+        "Ui/Settings/SettingsDiagnosticsController.cs",
+        "Ui/Settings/SettingsDiagnosticsCloudController.cs",
+        "Ui/Settings/SettingsFlightRecorderCardController.cs",
+    ),
+    "MainActivity.SelfAudit.cs": (
+        "Ui/Diagnostics/SelfAuditController.cs",
+        "Ui/Diagnostics/SelfAuditVisualChecks.cs",
+    ),
+    "MainActivity.LiveBridge.cs": (
+        "Ui/Diagnostics/LiveBridgeHostController.cs",
+        "Ui/Diagnostics/LiveBridgeActionExecutor.cs",
+        "Ui/Diagnostics/LiveBridgeUiInspector.cs",
+        "Ui/Diagnostics/LiveBridgeUiProbes.cs",
+    ),
+    "Views/FloatingRecorderOverlayController.cs": (
+        "Ui/FloatingRecorderController.cs",
+        "Views/FloatingRecorderPillViewBuilder.cs",
+        "Views/FloatingRecorderHostAttachment.cs",
+    ),
+    "Services/AudioTagReader.cs": (
+        "Services/AudioTagReader.cs",
+        "../Reusable/Cavernize.Logic/Media/ContainerTagReader.cs",
+    ),
+}
+
+
+def _read_android_surface(legacy_rel_path: str) -> str:
+    """Resolve a legacy CavernizeAndroid path to its W5 modular Ui/ or Logic target file(s)."""
+    android_root = REPO_ROOT / "CavernSamples" / "CavernizeAndroid"
+    rel = legacy_rel_path.lstrip("/")
+    prefix = "CavernSamples/CavernizeAndroid/"
+    if rel.startswith(prefix):
+        rel = rel[len(prefix):]
+    targets = _ANDROID_SURFACE_MAP.get(rel)
+    if targets is None:
+        return (android_root / rel).read_text(encoding="utf-8")
+    return "\n".join((android_root / target).read_text(encoding="utf-8") for target in targets)
+
+
 def _py_studio_export_lifecycle_check() -> None:
-    studio_ui = REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.StudioExport.cs"
     sink_cs = REPO_ROOT / "CavernSamples" / "Reusable" / "Cavernize.Logic" / "Rendering" / "StreamingExportSink.cs"
     batch_cs = REPO_ROOT / "CavernSamples" / "Reusable" / "Cavernize.Logic" / "Rendering" / "StudioBatchExporter.cs"
 
-    ui_src = studio_ui.read_text(encoding="utf-8")
+    ui_src = _read_android_surface("MainActivity.StudioExport.cs")
     assert 'S["LgsrMasterNeedsTwin"]' in ui_src, "Expected LgsrMasterNeedsTwin guard in MainActivity.StudioExport.cs"
-    m_lgsr = re.search(r'if\s*\(([^;{}]+?)\)\s*\{\s*ShowError\(S\["LgsrMasterNeedsTwin"\]\);', ui_src, re.S)
+    m_lgsr = re.search(r'if\s*\(([^;{}]+?)\)\s*\{\s*(?:ui\.Shell\.Helpers\.)?ShowError\(S\["LgsrMasterNeedsTwin"\]\);', ui_src, re.S)
     assert m_lgsr is not None, "Could not locate LgsrMasterNeedsTwin condition block"
     cond = m_lgsr.group(1)
     assert "EnableLosslessTwinRestoration" in cond and "LosslessCompressed" not in cond and "Flac" not in cond, (
@@ -8432,7 +8609,7 @@ def _py_spatial_choreo_cntc_and_mood_check() -> None:
 
 
 def _py_stage2_runtime_stability_contracts() -> None:
-    tag_src = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Services" / "AudioTagReader.cs").read_text(encoding="utf-8")
+    tag_src = _read_android_surface("Services/AudioTagReader.cs")
     for tok in ("public long DurationMs", "ParseMp4Mvhd", "blockType == 0 && blockLen >= 34", "avgBytesPerSec"):
         assert tok in tag_src, f"Missing {tok} in AudioTagReader.cs"
 
@@ -8440,11 +8617,11 @@ def _py_stage2_runtime_stability_contracts() -> None:
     for tok in ('"library_cache_v5.json"', "public bool HasNoAudioTrack", "!current.HasNoAudioTrack"):
         assert tok in lib_svc, f"Missing {tok} in MediaLibraryService.cs"
 
-    lib_ui = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.PlayerMusic.Library.cs").read_text(encoding="utf-8")
+    lib_ui = _read_android_surface("MainActivity.PlayerMusic.Library.cs")
     for tok in ("NormalizeSearchFold", "MatchesSearchQuery", "ShouldFilterDrilldownTracks", "cachedSmartCleanEntries != null"):
         assert tok in lib_ui, f"Missing {tok} in MainActivity.PlayerMusic.Library.cs"
 
-    lib_views = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.PlayerMusic.LibraryViews.cs").read_text(encoding="utf-8")
+    lib_views = _read_android_surface("MainActivity.PlayerMusic.LibraryViews.cs")
     assert lib_views.count("ShouldFilterDrilldownTracks") >= 3, "Expected ShouldFilterDrilldownTracks in Album, Artist, and Folder drilldowns"
 
     rt_tel = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Services" / "AndroidRuntimeTelemetry.cs").read_text(encoding="utf-8")
@@ -8454,35 +8631,35 @@ def _py_stage2_runtime_stability_contracts() -> None:
     ort_src = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Services" / "NativeOnnxRuntimeBridge.cs").read_text(encoding="utf-8")
     assert "session.intra_op.allow_spinning" in ort_src, "Missing allow_spinning=0 in NativeOnnxRuntimeBridge.cs"
 
-    audit_src = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.SelfAudit.cs").read_text(encoding="utf-8")
+    audit_src = _read_android_surface("MainActivity.SelfAudit.cs")
     assert "(vsyncSampled && dropped >= 4)" in audit_src, "SelfAudit must gate dropped>=4 SLOW check on vsyncSampled"
 
 
 def _py_stage3_audio_ai_mvsep_cntc_contracts() -> None:
-    settings_neural = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.Settings.Neural.cs").read_text(encoding="utf-8") + "\n" + (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.Settings.NeuralModals.cs").read_text(encoding="utf-8")
+    settings_neural = _read_android_surface("MainActivity.Settings.Neural.cs") + "\n" + _read_android_surface("MainActivity.Settings.NeuralModals.cs")
     for tok in ("ShowMvsepCloudConfigModal", "ShowNeuralTrackCacheBrowserModal", "neuralExecBackendSelector", "neuralStudioBundleSelector", "neuralTrackCacheEnabledSwitch"):
         assert tok in settings_neural, f"Missing {tok} in MainActivity.Settings.Neural.cs"
 
-    wf_src = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.NeuralWorkflows.cs").read_text(encoding="utf-8") + "\n" + (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.NeuralWorkflows.Cache.cs").read_text(encoding="utf-8")
+    wf_src = _read_android_surface("MainActivity.NeuralWorkflows.cs") + "\n" + _read_android_surface("MainActivity.NeuralWorkflows.Cache.cs")
     for tok in ("CanUseMvsepCloud", "TogglePureInstrumentalMode", "DecodeTempStemBytesWithFfmpeg", "MvsepCloudClient"):
         assert tok in wf_src, f"Missing {tok} in MainActivity.NeuralWorkflows.cs"
 
-    studio_src = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.StudioExport.cs").read_text(encoding="utf-8")
-    for tok in ("studioAiModelPickerBtn", "studioOptRemoveBackingSwitch", "StudioTagPureInstrFmt"):
+    studio_src = _read_android_surface("MainActivity.StudioExport.cs")
+    for tok in ("AiModelPickerBtn", "OptRemoveBackingSwitch", "StudioTagPureInstrFmt"):
         assert tok in studio_src, f"Missing {tok} in MainActivity.StudioExport.cs"
     assert "studioBundleSelector" not in studio_src, "Duplicate studioBundleSelector must be removed from MainActivity.StudioExport.cs"
 
-    pm_core = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.PlayerMusic.Core.cs").read_text(encoding="utf-8")
+    pm_core = _read_android_surface("MainActivity.PlayerMusic.Core.cs")
     for tok in ("musicLyricsPureInstrBtn", "TogglePureInstrumentalMode"):
         assert tok in pm_core, f"Missing {tok} in MainActivity.PlayerMusic.Core.cs"
 
-    np_src = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.PlayerMusic.NowPlaying.cs").read_text(encoding="utf-8") + "\n" + (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.NowPlayingSheet.cs").read_text(encoding="utf-8")
+    np_src = _read_android_surface("MainActivity.PlayerMusic.NowPlaying.cs") + "\n" + _read_android_surface("MainActivity.NowPlayingSheet.cs")
     for tok in ("musicLyricsPureInstrBtn", "SingDockPureInstrChip", "SingDockKeepBackingChip"):
         assert tok in np_src, f"Missing {tok} in MainActivity.PlayerMusic.NowPlaying.cs"
 
 
 def _py_choreography_no_ui_audio_tug_of_war() -> None:
-    player_tab = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.PlayerTab.cs").read_text(encoding="utf-8")
+    player_tab = _read_android_surface("MainActivity.PlayerTab.cs")
     m_canvas = re.search(r"void UpdateRoomCanvas\(\)\s*\{(.*?)\n    \}", player_tab, re.S)
     assert m_canvas is not None, "Could not locate UpdateRoomCanvas() in MainActivity.PlayerTab.cs"
     assert "SyncTelemetryFromTrackItems" not in m_canvas.group(1), (
@@ -8535,11 +8712,11 @@ def _py_stage4_ux_motion_orbit_lyrics_contracts() -> None:
     assert "new " not in draw_body, "DrawSyllableSyncedLine must remain zero-allocation (found 'new ' inside method body)."
     assert "SoftWordPill" in draw_body, "DrawSyllableSyncedLine must gate DrawRoundRect pill glow behind SoftWordPill opt-in style."
 
-    main_src = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.cs").read_text(encoding="utf-8")
-    nav_src = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.Navigation.cs").read_text(encoding="utf-8")
-    export_src = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.ExportTab.cs").read_text(encoding="utf-8")
-    sheet_src = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.NowPlayingSheet.cs").read_text(encoding="utf-8")
-    sound_src = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.SoundHub.cs").read_text(encoding="utf-8")
+    main_src = _read_android_surface("MainActivity.cs")
+    nav_src = _read_android_surface("MainActivity.Navigation.cs")
+    export_src = _read_android_surface("MainActivity.ExportTab.cs")
+    sheet_src = _read_android_surface("MainActivity.NowPlayingSheet.cs")
+    sound_src = _read_android_surface("MainActivity.SoundHub.cs")
     assert "BuildTopShellHeader()" in main_src and "BuildPersistentMiniPlayerBar(" in main_src and "BuildNowPlayingSheetOverlay(" in main_src, (
         "MainActivity.cs must wire the W55.4 3-Tab One UI 9 Shell (Top Header, Persistent Mini-Player, Now Playing Sheet)."
     )
@@ -8556,20 +8733,20 @@ def _py_stage4_ux_motion_orbit_lyrics_contracts() -> None:
     )
 
     for tab_file in ("MainActivity.PlayerTab.cs", "MainActivity.ConverterTab.cs", "MainActivity.ExtractorTab.cs"):
-        tab_src = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / tab_file).read_text(encoding="utf-8")
+        tab_src = _read_android_surface(tab_file)
         assert "CreateWorkspaceSourceBar()" not in tab_src, (
             f"{tab_file} must NOT duplicate CreateWorkspaceSourceBar() (lives locally in MainActivity.ExportTab.cs)."
         )
 
-    player_tab = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.PlayerTab.cs").read_text(encoding="utf-8")
-    for tok in ("RefreshSpatialChoreoClarifierUi", "spatialChoreoTierBadgeText", "InvertOrbitDrag"):
+    player_tab = _read_android_surface("MainActivity.PlayerTab.cs")
+    for tok in ("RefreshSpatialChoreoClarifierUi", "SpatialChoreoTierBadgeText", "InvertOrbitDrag"):
         assert tok in player_tab, f"Missing {tok} in MainActivity.PlayerTab.cs"
     assert "roomInvertOrbitSwitch" not in player_tab, "Duplicate roomInvertOrbitSwitch must be removed from MainActivity.PlayerTab.cs"
 
-    pm_core = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.PlayerMusic.Core.cs").read_text(encoding="utf-8")
-    pm_np = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.PlayerMusic.NowPlaying.cs").read_text(encoding="utf-8")
-    wf_src = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.NeuralWorkflows.cs").read_text(encoding="utf-8") + "\n" + (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.NeuralWorkflows.Cache.cs").read_text(encoding="utf-8")
-    ui_helpers = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.UiHelpers.cs").read_text(encoding="utf-8")
+    pm_core = _read_android_surface("MainActivity.PlayerMusic.Core.cs")
+    pm_np = _read_android_surface("MainActivity.PlayerMusic.NowPlaying.cs")
+    wf_src = _read_android_surface("MainActivity.NeuralWorkflows.cs") + "\n" + _read_android_surface("MainActivity.NeuralWorkflows.Cache.cs")
+    ui_helpers = _read_android_surface("MainActivity.UiHelpers.cs")
 
     assert "musicUpmixToggleBtn" in pm_core and "musicUpmixToggleBtn" in pm_np, "Missing unified musicUpmixToggleBtn in Play tab"
     assert "musicCavernizeToggleBtn" not in pm_core and "musicMatrixToggleBtn" not in pm_core, (
@@ -8579,7 +8756,7 @@ def _py_stage4_ux_motion_orbit_lyrics_contracts() -> None:
         assert tok in wf_src, f"Missing {tok} in MainActivity.NeuralWorkflows.cs"
     assert "OneUiIconType.Info" in ui_helpers, "CreateInlineHelpBtn must use OneUiIconType.Info"
 
-    settings_audio = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.Settings.Audio.cs").read_text(encoding="utf-8")
+    settings_audio = _read_android_surface("MainActivity.Settings.Audio.cs")
     for tok in ("settingsRoomInvertOrbitSwitch", "lyricsHighlightSelector", "SyncRoomInvertOrbitUi"):
         assert tok in settings_audio, f"Missing {tok} in MainActivity.Settings.Audio.cs"
 
@@ -8643,7 +8820,7 @@ def _py_stage5_studio_export_hygiene_and_locate_wiring() -> None:
     for tok in ("enum ExportStorageDestination", "MusicCavernize", "DownloadsCavernize", "PublishExportedAudio", "GetExportWorkingDir", "IsStandardAndroidMusicExtension", "MediaScannerConnection"):
         assert tok in file_helper, f"Missing {tok} in AndroidFileHelper.cs"
 
-    tag_reader = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Services" / "AudioTagReader.cs").read_text(encoding="utf-8")
+    tag_reader = _read_android_surface("Services/AudioTagReader.cs")
     for tok in ("isRf64", "ds64", "OpusTags", "APETAGEX", "ParseOggOpusTags", "ParseApeV2FooterTags", "HasEmbeddedArtwork"):
         assert tok in tag_reader, f"Missing {tok} in AudioTagReader.cs"
 
@@ -8661,13 +8838,13 @@ def _py_stage5_studio_export_hygiene_and_locate_wiring() -> None:
     for tok in ("StudioDynamicChoreoModeIndex", "StudioExportEmbedCoverArt", "StudioExportEmbedLyrics", "StudioExportFolderIndex"):
         assert tok in store_src, f"Missing {tok} in AppSettingsStore.cs"
 
-    studio_src = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.StudioExport.cs").read_text(encoding="utf-8")
-    for tok in ("studioDynamicMotionSelector", "studioOptEmbedCoverSwitch", "studioOptEmbedLyricsSwitch", "studioExportFolderSelector", "BuildExportMetadataPackageForActiveTrack", "PublishExportedAudio"):
+    studio_src = _read_android_surface("MainActivity.StudioExport.cs")
+    for tok in ("DynamicMotionSelector", "OptEmbedCoverSwitch", "OptEmbedLyricsSwitch", "ExportFolderSelector", "BuildExportMetadataPackageForActiveTrack", "PublishExportedAudio"):
         assert tok in studio_src, f"Missing {tok} in MainActivity.StudioExport.cs"
     assert '"Renderizados"' not in studio_src, "Legacy Renderizados folder must be removed from MainActivity.StudioExport.cs"
 
-    conv_src = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.ConverterTab.cs").read_text(encoding="utf-8")
-    for tok in ("locateExportBtn", "lastExportPathText", "OnLocateExportClicked", "ShowPublishedExportActions", "PublishExportedAudio", "ExportFileNameFormatter.FormatClassicFileName"):
+    conv_src = _read_android_surface("MainActivity.ConverterTab.cs")
+    for tok in ("LocateExportBtn", "LastExportPathText", "OnLocateExportClicked", "ShowPublishedExportActions", "PublishExportedAudio", "ExportFileNameFormatter.FormatClassicFileName"):
         assert tok in conv_src, f"Missing {tok} in MainActivity.ConverterTab.cs"
     assert '"Renderizados"' not in conv_src, "Legacy Renderizados folder must be removed from MainActivity.ConverterTab.cs"
 
@@ -8758,7 +8935,7 @@ def _py_stage7_ui_ai_org_motion_stability_contracts() -> None:
     cache_svc = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Services" / "NeuralTrackCacheService.cs").read_text(encoding="utf-8")
     for tok in ("TryLoadBestForSourceTrack", "ScoreCacheEntryMatch", "ExtractNormalizedFileStem", "LosslessResidualRestore"):
         assert tok in cache_svc, f"Q2 failed: missing {tok} in NeuralTrackCacheService.cs"
-    wf_src = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.NeuralWorkflows.cs").read_text(encoding="utf-8") + "\n" + (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.NeuralWorkflows.Cache.cs").read_text(encoding="utf-8")
+    wf_src = _read_android_surface("MainActivity.NeuralWorkflows.cs") + "\n" + _read_android_surface("MainActivity.NeuralWorkflows.Cache.cs")
     for tok in ("TryLoadBestForSourceTrack", "bool forceReextract = false", "AiCacheReextractCurrentBtn", "OpenAiSettingsBtn", "JumpToSettingsCategory(2)"):
         assert tok in wf_src, f"Q2/Q4 failed: missing {tok} in MainActivity.NeuralWorkflows.cs"
 
@@ -8766,19 +8943,19 @@ def _py_stage7_ui_ai_org_motion_stability_contracts() -> None:
     theme_src = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Theme" / "OneUiTheme.cs").read_text(encoding="utf-8")
     for tok in ("class OneUiMotionBlur", "ComputeHorizontalBlurRadiusPx", "ComputeBlendedBlurRadiiPx", "ComputeTransitionOpticalDepth", "CreateBlurEffect(clampedX, clampedY", "SetRenderEffect(null)", "EnableHardwareLayer"):
         assert tok in theme_src, f"Q3 failed: missing {tok} in OneUiTheme.cs"
-    nav_src = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.Navigation.cs").read_text(encoding="utf-8")
+    nav_src = _read_android_surface("MainActivity.Navigation.cs")
     for tok in ("OneUiMotionBlur.ClearHardwareLayer", "OneUiMotionBlur.ClearMotionBlur"):
         assert tok in nav_src, f"Q3/W61.5 failed: missing {tok} in MainActivity.Navigation.cs"
     assert "OneUiMotionBlur.EnableHardwareLayer(" not in nav_src, "W61.5 regression: full-screen tab containers must NEVER call EnableHardwareLayer (18 MB dmabuf FBO stall)"
-    np_sheet_src = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.NowPlayingSheet.cs").read_text(encoding="utf-8")
-    np_src = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.PlayerMusic.NowPlaying.cs").read_text(encoding="utf-8") + "\n" + np_sheet_src
+    np_sheet_src = _read_android_surface("MainActivity.NowPlayingSheet.cs")
+    np_src = _read_android_surface("MainActivity.PlayerMusic.NowPlaying.cs") + "\n" + np_sheet_src
     for tok in ("OneUiMotionBlur.ClearHardwareLayer", "OneUiMotionBlur.ClearMotionBlur", "HideSoftInputFromWindow"):
         assert tok in np_src, f"Q3/W61.5 failed: missing {tok} in NowPlaying.cs"
     assert "OneUiMotionBlur.EnableHardwareLayer(" not in np_sheet_src, "W61.5 regression: full-screen nowPlayingSheetHost must NEVER call EnableHardwareLayer"
-    lib_views = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.PlayerMusic.LibraryViews.cs").read_text(encoding="utf-8")
-    pm_core = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.PlayerMusic.Core.cs").read_text(encoding="utf-8")
+    lib_views = _read_android_surface("MainActivity.PlayerMusic.LibraryViews.cs")
+    pm_core = _read_android_surface("MainActivity.PlayerMusic.Core.cs")
     assert "FillWidthSquare = true" in lib_views, "Q3 failed: album tile FillWidthSquare = true missing in LibraryViews.cs"
-    for tok in ("RoundedSquareOutlineProvider", "BitmapShader", "FillWidthSquare", "musicSectionStack", "lastMusicScrollHeightPx"):
+    for tok in ("RoundedSquareOutlineProvider", "BitmapShader", "FillWidthSquare", "MusicSectionStack", "lastMusicScrollHeightPx"):
         assert tok in pm_core, f"Q3 failed: missing {tok} in MainActivity.PlayerMusic.Core.cs"
 
     # Log-audit stability regressions: CTS ownership, Scarlett/USB PhoneMic preservation + 140ms debounce, version-scoped SelfCheck
@@ -8799,11 +8976,11 @@ def _py_stage7_ui_ai_org_motion_stability_contracts() -> None:
     )
     for tok in ("AiComputeBudgetTier", "SyncPrimarySlotFromTaskSlots", "AndroidRuntimeTelemetry.SetComputeBudgetTier"):
         assert tok in store_src, f"Q4/Q5 failed: missing {tok} in AppSettingsStore.cs"
-    neural_ui = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.Settings.Neural.cs").read_text(encoding="utf-8") + "\n" + (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.Settings.NeuralModals.cs").read_text(encoding="utf-8")
+    neural_ui = _read_android_surface("MainActivity.Settings.Neural.cs") + "\n" + _read_android_surface("MainActivity.Settings.NeuralModals.cs")
     for tok in ("neuralComputeBudgetSelector", "NeuralOrchestrationAutoLockedHint", "NeuralGroupMultiStem", "NeuralModelAutoLockedTag", "if (toggleEnsemble)"):
         assert tok in neural_ui, f"Q4/Q5 failed: missing {tok} in MainActivity.Settings.Neural.cs"
-    player_tab = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.PlayerTab.cs").read_text(encoding="utf-8")
-    studio_tab = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.StudioExport.cs").read_text(encoding="utf-8")
+    player_tab = _read_android_surface("MainActivity.PlayerTab.cs")
+    studio_tab = _read_android_surface("MainActivity.StudioExport.cs")
     assert "JumpToSettingsCategory(2)" in player_tab and "JumpToSettingsCategory(2)" in studio_tab, "Q4 failed: 3D Room / Studio AI settings shortcut missing"
 
     # Q5: Compute headroom governor across RuntimeTelemetry, NativeOnnxRuntimeBridge, FFmpeg
@@ -8874,17 +9051,17 @@ def _py_stage8_scarlett_proaudio_stability_contracts() -> None:
     stream_src = (REPO_ROOT / "CavernSamples" / "Reusable" / "Cavernize.Logic" / "Rendering" / "RealtimePlayerEngine.Streaming.cs").read_text(encoding="utf-8")
     assert "telemetryFramesSincePublish" in stream_src and "SyncSourceNormalizedPositionsLocked()" in stream_src, "BUG #6 regression: RT 20 Hz telemetry throttle or block-accurate position sync missing"
 
-    pro_ui = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.Settings.ProAudio.cs").read_text(encoding="utf-8")
+    pro_ui = _read_android_surface("MainActivity.Settings.ProAudio.cs")
     assert "RunScarlettUsbAsync(" in pro_ui, "BUG #5 UI regression: Scarlett USB modal operations must run off UI thread"
 
-    bridge_src = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.LiveBridge.cs").read_text(encoding="utf-8")
-    for tok in ("ApplyProAudioConfig(store.BuildProAudioConfig())", "UsbDacNativeSampleRate"):
+    bridge_src = _read_android_surface("MainActivity.LiveBridge.cs")
+    for tok in ("ApplyProAudioConfig(ui.ShellState.store.BuildProAudioConfig())", "UsbDacNativeSampleRate"):
         assert tok in bridge_src, f"BUG #8 regression: missing {tok} in MainActivity.LiveBridge.cs"
 
 
 def _py_stage9_w51_vocal_cache_ux_loudness_volume_contracts() -> None:
     # W51.1: Zero-alloc vocal/backing toggle & no OOM ONNX cascade
-    wf_src = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.NeuralWorkflows.cs").read_text(encoding="utf-8") + "\n" + (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.NeuralWorkflows.Cache.cs").read_text(encoding="utf-8")
+    wf_src = _read_android_surface("MainActivity.NeuralWorkflows.cs") + "\n" + _read_android_surface("MainActivity.NeuralWorkflows.Cache.cs")
     m_toggle = re.search(r"void TogglePureInstrumentalMode\([^\)]*\)\s*\{(.*?)\n    \}", wf_src, re.S)
     assert m_toggle is not None, "W51.1: TogglePureInstrumentalMode not found"
     assert "PrepareActiveTrackNeuralStemsAsync" not in m_toggle.group(1), (
@@ -8905,13 +9082,13 @@ def _py_stage9_w51_vocal_cache_ux_loudness_volume_contracts() -> None:
         assert tok in cache_src, f"W51.2 missing {tok} in NeuralTrackCacheService.cs"
     stream_src = (REPO_ROOT / "CavernSamples" / "Reusable" / "Cavernize.Logic" / "Rendering" / "RealtimePlayerEngine.Streaming.cs").read_text(encoding="utf-8")
     assert "preserveNeuralStems" in stream_src and "neuralReferenceOffset" in stream_src, "W51.2 missing HotSwapTrackSeamless stem preservation"
-    loader_src = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.MediaLoader.cs").read_text(encoding="utf-8")
-    assert "preserveNeuralStems: sameSong" in loader_src and "ComputeCrossVariantNeuralOffsetSamples" in loader_src, "W51.2 missing cross-variant handoff"
+    loader_src = _read_android_surface("MainActivity.MediaLoader.cs")
+    assert "preserveNeuralStems: swap.SameSong" in loader_src and "ComputeCrossVariantNeuralOffsetSamples" in loader_src, "W51.2 missing cross-variant handoff"
 
     # W51.3: Play & Karaoke AI Cache Inspector + 4-language parity
     for tok in ("AddSongAiCacheInspectorSection", "ShowKaraokeCacheInspectorDialog", "InspectActiveSongCacheState"):
         assert tok in wf_src, f"W51.3 missing {tok} in MainActivity.NeuralWorkflows.cs"
-    pm_core = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.PlayerMusic.Core.cs").read_text(encoding="utf-8")
+    pm_core = _read_android_surface("MainActivity.PlayerMusic.Core.cs")
     assert "musicLyricsCacheBtn" in pm_core and "ShowKaraokeCacheInspectorDialog" in pm_core, "W51.3 missing Karaoke cache button"
     w51_keys = (
         "AiCacheSectionTitle", "AiCacheSharedNote", "AiCacheStatusCachedFmt", "AiCacheStatusNotCached",
@@ -8927,18 +9104,18 @@ def _py_stage9_w51_vocal_cache_ux_loudness_volume_contracts() -> None:
     theme_src = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Theme" / "OneUiTheme.cs").read_text(encoding="utf-8")
     for tok in ("IsSuspendedForTransition", "ScheduleDeferredBlur", "public static bool EnableFullScreenRenderEffectBlur { get; set; }"):
         assert tok in theme_src, f"W51.4 missing {tok} in OneUiTheme.cs"
-    nav_src = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.Navigation.cs").read_text(encoding="utf-8")
+    nav_src = _read_android_surface("MainActivity.Navigation.cs")
     assert ".ScaleX(1f)" in nav_src and "IsSuspendedForTransition" in nav_src, "W51.4 missing GPU tab pill or blur suspension"
 
     # W51.5: First-3s startup stutter elimination
-    loader_v42_src = loader_src + "\n" + (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.SpatialV42.cs").read_text(encoding="utf-8")
+    loader_v42_src = loader_src + "\n" + _read_android_surface("MainActivity.SpatialV42.cs")
     out_src = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Audio" / "AndroidAudioOutput.cs").read_text(encoding="utf-8") + "\n" + (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Audio" / "AndroidAudioOutput.TransportAndTelemetry.cs").read_text(encoding="utf-8")
     assert "PreFillNativePlaybackRing(" in out_src, "W51.5 missing PreFillNativePlaybackRing in AndroidAudioOutput.cs"
     _lgsr_delays = [int(m) for m in re.findall(r"startupDelayMs:\s*(\d+)", loader_v42_src)]
     assert any(d >= 1400 for d in _lgsr_delays), f"W51.5 missing staggered LGSR startupDelayMs >= 1400 (found {_lgsr_delays})"
 
     # W51.6: Next-track loudness pre-scan & sample-0 priming
-    tag_src = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Services" / "AudioTagReader.cs").read_text(encoding="utf-8")
+    tag_src = _read_android_surface("Services/AudioTagReader.cs")
     assert "TryParseLoudnessTagToLufs" in tag_src and "TrackIntegratedLufs" in tag_src, "W51.6 missing tag loudness parser"
     qa_src = (
         (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Services" / "AudioQualityAnalyzer.cs").read_text(encoding="utf-8")
@@ -8949,10 +9126,10 @@ def _py_stage9_w51_vocal_cache_ux_loudness_volume_contracts() -> None:
     assert "ScheduleNextTrackLoudnessPreScan" in loader_v42_src and "PrimeTrackLoudnessLufs" in loader_v42_src, "W51.6 missing next-track pre-scan wiring"
 
     # W51.7: Bidirectional App <-> Android System Media Volume link
-    main_src = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.cs").read_text(encoding="utf-8")
+    main_src = _read_android_surface("MainActivity.cs")
     for tok in ("VolumeControlStream = Android.Media.Stream.Music", "SystemVolumeBroadcastReceiver", "SystemVolumeContentObserver"):
         assert tok in main_src, f"W51.7 missing {tok} in MainActivity.cs"
-    modals_src = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.PlayerMusic.Modals.cs").read_text(encoding="utf-8")
+    modals_src = _read_android_surface("MainActivity.PlayerMusic.Modals.cs")
     for tok in ("IsDirectUsbSoftwareVolumeActive", "SyncUiFromSystemMediaVolume", "SetMasterVolumePercent", "StepMasterVolumeByDelta"):
         assert tok in modals_src, f"W51.7 missing {tok} in MainActivity.PlayerMusic.Modals.cs"
 
@@ -8993,11 +9170,11 @@ def _py_stage10_onnx_low_ram_discipline_and_qa_contracts() -> None:
     for tok in ("bool preferLightweightOnly = false", "WithMemorySafeFallback()", "UsedMemorySafeFallback", "ArePlanModelsIdentical"):
         assert tok in orch_src, f"Missing '{tok}' in NeuralPipelineOrchestrator.cs"
 
-    wf_src = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.NeuralWorkflows.cs").read_text(encoding="utf-8") + "\n" + (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.NeuralWorkflows.Cache.cs").read_text(encoding="utf-8")
+    wf_src = _read_android_surface("MainActivity.NeuralWorkflows.cs") + "\n" + _read_android_surface("MainActivity.NeuralWorkflows.Cache.cs")
     for tok in ("UsedMemorySafeFallback", "NeuralLowRamFallbackToast", "catch (InsufficientMemoryException", "NeuralLowRamNeedLightModelFmt"):
         assert tok in wf_src, f"Missing '{tok}' in MainActivity.NeuralWorkflows.cs"
 
-    bridge_src = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.LiveBridge.cs").read_text(encoding="utf-8")
+    bridge_src = _read_android_surface("MainActivity.LiveBridge.cs")
     assert "tabContainers" in bridge_src and "activeTab" in bridge_src, (
         "MainActivity.LiveBridge.cs must skip inactive tabContainers during DumpUiTreeJsonAsync"
     )
@@ -9044,7 +9221,7 @@ def _py_stage11_w53_1_wave_a_contracts() -> None:
     proc_src = (REPO_ROOT / "CavernSamples" / "Reusable" / "Cavernize.Logic" / "Spatial" / "Adapters" / "NeuralStemStageProcessor.cs").read_text(encoding="utf-8")
     assert "public double ReferenceDriftPpm" in proc_src and "referenceDriftPpm" in proc_src, "W53.1 B3 missing ReferenceDriftPpm in NeuralStemStageProcessor.cs"
 
-    wf_src = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.NeuralWorkflows.cs").read_text(encoding="utf-8") + "\n" + (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.NeuralWorkflows.Cache.cs").read_text(encoding="utf-8")
+    wf_src = _read_android_surface("MainActivity.NeuralWorkflows.cs") + "\n" + _read_android_surface("MainActivity.NeuralWorkflows.Cache.cs")
     for tok in ("SeparateTwoStageCascadeAsync", "CrossVariantVocalAligner.Align", ":s1", ":s2", "ReferenceDriftPpm"):
         assert tok in wf_src, f"W53.1 B3/B4 missing '{tok}' in MainActivity.NeuralWorkflows.cs"
 
@@ -9078,7 +9255,7 @@ def _py_stage12_w53_2_w53_3_wave_b_wave_c_contracts() -> None:
     for tok in ("TryFindBestReusableVocalTrack", "OptimizeCacheStorage"):
         assert tok in cache_src, f"W53.2 Wave B missing '{tok}' in NeuralTrackCacheService.cs"
 
-    wf_src = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.NeuralWorkflows.cs").read_text(encoding="utf-8") + "\n" + (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.NeuralWorkflows.Cache.cs").read_text(encoding="utf-8")
+    wf_src = _read_android_surface("MainActivity.NeuralWorkflows.cs") + "\n" + _read_android_surface("MainActivity.NeuralWorkflows.Cache.cs")
     for tok in (
         "ShowUnifiedAiExtractionSheet",
         "ActivateCachedVariantAsync",
@@ -9108,7 +9285,7 @@ def _py_stage13_w53_4_to_w53_6_wave_d_e_f_contracts() -> None:
     for tok in ("class ModularQuickPanelLayout", "CreateDefaultPlayLayout", "CreateDefaultRoomLayout", "FromJsonOrDefault"):
         assert tok in mod_model, f"W53.4 Wave D missing '{tok}' in ModularQuickPanelLayout.cs"
 
-    mod_ui = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.ModularBlocks.cs").read_text(encoding="utf-8")
+    mod_ui = _read_android_surface("MainActivity.ModularBlocks.cs")
     for tok in ("EnterModularInlineEditMode", "ReorderLinearLayoutInPlace", "ModularBlockDragTouchListener", "BaselineAligned = false"):
         assert tok in mod_ui, f"W53.4/W55.5 Wave D missing '{tok}' in MainActivity.ModularBlocks.cs"
 
@@ -9188,13 +9365,13 @@ def _py_stage14_v4_1_reform_p0_contracts() -> None:
     assert "SourceLayer.NeuralStem" not in m_always.group(1), "V4.1 silent NeuralStem objects must fade out (remove from alwaysVisibleLayer)"
 
     # P0-6: 2-step destructive confirmation helper wired across all destructive actions + 4-lang parity
-    ui_helpers = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.UiHelpers.cs").read_text(encoding="utf-8")
+    ui_helpers = _read_android_surface("MainActivity.UiHelpers.cs")
     assert "void ConfirmDestructiveAction(" in ui_helpers, "V4.1 ConfirmDestructiveAction helper missing in MainActivity.UiHelpers.cs"
-    neural_ui = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.Settings.Neural.cs").read_text(encoding="utf-8") + "\n" + (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.Settings.NeuralModals.cs").read_text(encoding="utf-8")
+    neural_ui = _read_android_surface("MainActivity.Settings.Neural.cs") + "\n" + _read_android_surface("MainActivity.Settings.NeuralModals.cs")
     assert neural_ui.count("ConfirmDestructiveAction(") >= 7, "V4.1 MainActivity.Settings.Neural.cs must guard all 7 destructive actions with ConfirmDestructiveAction"
-    wf_src = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.NeuralWorkflows.cs").read_text(encoding="utf-8") + "\n" + (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.NeuralWorkflows.Cache.cs").read_text(encoding="utf-8")
+    wf_src = _read_android_surface("MainActivity.NeuralWorkflows.cs") + "\n" + _read_android_surface("MainActivity.NeuralWorkflows.Cache.cs")
     assert wf_src.count("ConfirmDestructiveAction(") >= 2, "V4.1 MainActivity.NeuralWorkflows.cs must guard variant/track cache deletions with ConfirmDestructiveAction"
-    core_ui = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.Settings.Core.cs").read_text(encoding="utf-8")
+    core_ui = _read_android_surface("MainActivity.Settings.Core.cs")
     assert "ConfirmDestructiveAction(" in core_ui, "V4.1 MainActivity.Settings.Core.cs must guard queue removal with ConfirmDestructiveAction"
 
     # P0-7: Quantization-aware RAM gate (keeping <=2600 MB cap) + Manual/Cloud isolation
@@ -9208,8 +9385,8 @@ def _py_stage14_v4_1_reform_p0_contracts() -> None:
     assert "MigrateLegacyCacheDirIfNeeded" in cache_src and "context.FilesDir" in cache_src, (
         "V4.1 NeuralTrackCacheService must persist under FilesDir/neural_tracks with legacy CacheDir migration"
     )
-    nav_src = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.Navigation.cs").read_text(encoding="utf-8")
-    assert "c.TranslationX = 0f" in nav_src and "c.Visibility = i == activeTab ? ViewStates.Visible : ViewStates.Gone" in nav_src, (
+    nav_src = _read_android_surface("MainActivity.Navigation.cs")
+    assert "c.TranslationX = 0f" in nav_src and "c.Visibility = i == idx ? ViewStates.Visible : ViewStates.Gone" in nav_src, (
         "V4.1 MainActivity.Navigation.cs must reset TranslationX and Visibility on AnimationCancel"
     )
 
@@ -9262,12 +9439,12 @@ def _py_stage15_w56_4_co_evolve_zero_static_contracts() -> None:
 
 def _py_stage16_w55_2_collapse_when_disabled_and_w57_1_contracts() -> None:
     """W55.2 + W57.1: Collapse-when-disabled choreo UI gate & JOC inline zero-ThreadPool invariants."""
-    spatial_v42 = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.SpatialV42.cs").read_text(encoding="utf-8")
+    spatial_v42 = _read_android_surface("MainActivity.SpatialV42.cs")
     assert "bool Has3DSpatializationForChoreo()" in spatial_v42, "W55.2 Has3DSpatializationForChoreo() missing in MainActivity.SpatialV42.cs"
     assert "ViewStates nextVis = has3D ? ViewStates.Visible : ViewStates.Gone;" in spatial_v42, (
         "W55.2 RefreshSpatialChoreoClarifierV42 must collapse choreography container to Gone when 3D spatialization is disabled"
     )
-    assert "playerEngine.SceneHub.SetChoreoTrack(null);" in spatial_v42, (
+    assert "PlayerEngine.SceneHub.SetChoreoTrack(null);" in spatial_v42, (
         "W55.2 RefreshSpatialChoreoClarifierV42 must clear active choreo track when 3D spatialization is disabled"
     )
 
@@ -9282,22 +9459,22 @@ def _py_stage16_w55_2_collapse_when_disabled_and_w57_1_contracts() -> None:
 
 def _py_stage17_w55_3_and_w57_2_contracts() -> None:
     """W55.3 + W57.2: Hard control deduplication, UiStateCoordinator wiring, speaker/XTC BRIR+ISM bypass, ListenerContext & Async FFmpeg."""
-    studio_src = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.StudioExport.cs").read_text(encoding="utf-8")
+    studio_src = _read_android_surface("MainActivity.StudioExport.cs")
     assert "studioWorkflowSelector" not in studio_src, "W55.3 studioWorkflowSelector must be removed from MainActivity.StudioExport.cs"
     assert "studioBundleSelector" not in studio_src, "W55.3 studioBundleSelector must be removed from MainActivity.StudioExport.cs"
-    assert "studioAiModelPickerBtn" in studio_src, "W55.3 studioAiModelPickerBtn must exist in MainActivity.StudioExport.cs"
+    assert "AiModelPickerBtn" in studio_src, "W55.3 AiModelPickerBtn must exist in MainActivity.StudioExport.cs"
 
-    player_tab = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.PlayerTab.cs").read_text(encoding="utf-8")
+    player_tab = _read_android_surface("MainActivity.PlayerTab.cs")
     assert "roomInvertOrbitSwitch" not in player_tab, "W55.3 roomInvertOrbitSwitch must be removed from MainActivity.PlayerTab.cs"
 
-    settings_audio = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.Settings.Audio.cs").read_text(encoding="utf-8")
+    settings_audio = _read_android_surface("MainActivity.Settings.Audio.cs")
     assert "settingsRoomInvertOrbitSwitch" in settings_audio, "W55.3 settingsRoomInvertOrbitSwitch must be the canonical control in MainActivity.Settings.Audio.cs"
 
     coord_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Services" / "UiStateCoordinator.cs").read_text(encoding="utf-8")
     for tok in ("IsUpdatingFromCoordinator", "RunGuarded", "NotifyChanged", "FlushPending"):
         assert tok in coord_cs, f"W55.3 UiStateCoordinator missing {tok}"
 
-    main_coord = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.Coordinator.cs").read_text(encoding="utf-8")
+    main_coord = _read_android_surface("MainActivity.Coordinator.cs")
     for tok in ("UiStateCoordinator", "ShouldAutoBypassRoomAmbienceForSpeakers", "ApplyArbitratedExternalizationAndBrirBypass"):
         assert tok in main_coord, f"W55.3 MainActivity.Coordinator.cs missing {tok}"
 
@@ -9328,16 +9505,16 @@ def _py_stage18_w55_5_and_w57_3_contracts() -> None:
     assert "SetBackgroundBlurRadius" in comp_cs and "WindowManagerFlags.BlurBehind" in comp_cs, "W55.5 OneUiModalDialog must use API 31+ cross-window blur-behind"
     assert "bgRoot.SetRenderEffect" not in comp_cs, "W55.5 H1 violation: OneUiModalDialog must NOT apply full-screen DecorView RenderEffect blur"
 
-    np_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.NowPlayingSheet.cs").read_text(encoding="utf-8")
+    np_cs = _read_android_surface("MainActivity.NowPlayingSheet.cs")
     for tok in ("UpdateTopShellHeaderScroll", "MiniPlayerSwipeUpTouchListener", "NowPlayingSheetContainer"):
         assert tok in np_cs, f"W55.5/W63.5 MainActivity.NowPlayingSheet.cs missing {tok}"
 
-    mod_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.ModularBlocks.cs").read_text(encoding="utf-8")
+    mod_cs = _read_android_surface("MainActivity.ModularBlocks.cs")
     for tok in ("EnterModularInlineEditMode", "ExitModularInlineEditMode", "ModularBlockDragTouchListener", "SwapModularBlockByDrag"):
         assert tok in mod_cs, f"W55.5 MainActivity.ModularBlocks.cs missing {tok}"
     assert "ShowModularLayoutEditorDialog" not in mod_cs, "W55.5 legacy ↑/↓ ShowModularLayoutEditorDialog must be removed"
 
-    ptab_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.PlayerTab.cs").read_text(encoding="utf-8")
+    ptab_cs = _read_android_surface("MainActivity.PlayerTab.cs")
     assert "roomEditLayoutBtn" not in ptab_cs, "W55.5 legacy roomEditLayoutBtn must be removed"
 
     room_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Views" / "RoomSimulatorView.cs").read_text(encoding="utf-8")
@@ -9354,11 +9531,11 @@ def _py_stage18_w55_5_and_w57_3_contracts() -> None:
     adm_val_cs = (REPO_ROOT / "Cavern.Format" / "Transcoders" / "AudioDefinitionModel.Validation.cs").read_text(encoding="utf-8")
     assert "ValidateBs2076_2" in adm_val_cs and "AdmValidationReport" in adm_val_cs, "W57.3 ADM BS.2076-2 validator missing"
 
-    fs_ui_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.FilterStudio.cs").read_text(encoding="utf-8")
+    fs_ui_cs = _read_android_surface("MainActivity.FilterStudio.cs")
     for tok in ("ShowFilterStudioDialog", "ShowFilterStudioExportDialog", "BuildExportToolsSection", "RunAdmValidationOnFile", "RunEnhancedAc3MergeTool", "RunWavChannelReorderTool", "RunOverrideBedSyncTool", "RunRawTrackExtractTool"):
         assert tok in fs_ui_cs, f"W57.3 MainActivity.FilterStudio.cs missing {tok}"
 
-    exp_tab_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.ExportTab.cs").read_text(encoding="utf-8")
+    exp_tab_cs = _read_android_surface("MainActivity.ExportTab.cs")
     assert "ExportSubModeTools" in exp_tab_cs and "BuildExportToolsSection" in exp_tab_cs, "W57.3 Export -> Tools sub-mode not wired"
 
 
@@ -9368,19 +9545,19 @@ def _py_stage19_v29102_bugs_and_epoch5_contracts() -> None:
     m_log = re.search(r"CheckRuntimeLogHealth\s*\([\s\S]*?(?=\n\s*(?:public|private|internal|static)\s)", diag_cs)
     assert m_log and "firstLatestIdx" in m_log.group(0), "B1: SelfDiagnosticEngine.CheckRuntimeLogHealth must use firstLatestIdx"
 
-    audit_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.SelfAudit.cs").read_text(encoding="utf-8")
-    for tok in ("cumScaleX", "nextScaleX", "v is not EditText", "EnsureTabLaidOut(1)", "isNowPlayingSheetOpen"):
+    audit_cs = _read_android_surface("MainActivity.SelfAudit.cs")
+    for tok in ("cumScaleX", "nextScaleX", "v is not EditText", "EnsureTabLaidOut(1)", "IsNowPlayingSheetOpen"):
         assert tok in audit_cs, f"B2: MainActivity.SelfAudit.cs missing {tok}"
     assert "EnsureTabLaidOut(4)" not in audit_cs, "B2: MainActivity.SelfAudit.cs must not call obsolete EnsureTabLaidOut(4)"
 
-    np_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.NowPlayingSheet.cs").read_text(encoding="utf-8")
+    np_cs = _read_android_surface("MainActivity.NowPlayingSheet.cs")
     m_mini = re.search(r"void\s+RefreshMiniPlayerPlaybackUi\s*\([\s\S]*?\n    \}", np_cs)
     assert m_mini and "ScaleX" in m_mini.group(0) and "LayoutParameters = flp" not in m_mini.group(0), (
         "B3: RefreshMiniPlayerPlaybackUi must use ScaleX GPU progress without LayoutParameters = flp relayout"
     )
-    m_build_mini = re.search(r"BuildPersistentMiniPlayerBar\s*\([\s\S]*?return miniPlayerBarHost;", np_cs)
-    assert m_build_mini and "AttachRecoil(miniPlayerBarHost" not in m_build_mini.group(0) and "miniPlayerBarHost.SetOnTouchListener" in m_build_mini.group(0), (
-        "B3: BuildPersistentMiniPlayerBar must not attach AttachRecoil before/over miniPlayerBarHost.SetOnTouchListener"
+    m_build_mini = re.search(r"BuildPersistentMiniPlayerBar\s*\([\s\S]*?return MiniPlayerBarHost;", np_cs)
+    assert m_build_mini and "AttachRecoil(MiniPlayerBarHost" not in m_build_mini.group(0) and "MiniPlayerBarHost.SetOnTouchListener" in m_build_mini.group(0), (
+        "B3: BuildPersistentMiniPlayerBar must not attach AttachRecoil before/over MiniPlayerBarHost.SetOnTouchListener"
     )
 
     dev_mgr_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Services" / "AudioDeviceProfileManager.cs").read_text(encoding="utf-8")
@@ -9389,12 +9566,12 @@ def _py_stage19_v29102_bugs_and_epoch5_contracts() -> None:
         "B4: AudioDeviceProfileManager.ApplyStoredBinding must guard on !device.IsHeadphoneRoute"
     )
 
-    bridge_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.LiveBridge.cs").read_text(encoding="utf-8")
+    bridge_cs = _read_android_surface("MainActivity.LiveBridge.cs")
     for pat in (r'"library"[\s\S]*?=>\s*0', r'"sound"[\s\S]*?=>\s*1', r'"export"[\s\S]*?=>\s*2'):
         assert re.search(pat, bridge_cs), f"B5: MainActivity.LiveBridge.cs missing tab mapping {pat}"
 
-    main_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.cs").read_text(encoding="utf-8")
-    m_trim = re.search(r"public\s+override\s+void\s+OnTrimMemory\s*\([\s\S]*?\n    \}", main_cs)
+    main_cs = _read_android_surface("MainActivity.cs")
+    m_trim = re.search(r"public\s+void\s+OnTrimMemory\s*\([\s\S]*?\n    \}", main_cs)
     assert m_trim and "InvalidateThumbCache" in m_trim.group(0), (
         "B6/B7: MainActivity.OnTrimMemory must clear thumbnail cache via InvalidateThumbCache"
     )
@@ -9406,7 +9583,7 @@ def _py_stage19_v29102_bugs_and_epoch5_contracts() -> None:
     assert not re.search(r"=\s*new\(", qe_cs), "W57.4 C# 8.0 violation: target-typed new() forbidden in QuickEqSweepEngine.cs"
 
     # W55.6 + W57.4 Android UI files exist, obey line budget, and use zero legacy CheckBox or '?' buttons
-    for ui_name in ("MainActivity.PresetsAndSymbiosis.cs", "MainActivity.QuickEq.cs"):
+    for ui_name in ("Ui/Sound/PresetsAndSymbiosisController.cs", "Ui/Sound/QuickEqController.cs"):
         ui_path = REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / ui_name
         assert ui_path.is_file(), f"Epoch 5 UI file missing: {ui_name}"
         ui_src = ui_path.read_text(encoding="utf-8")
@@ -9418,12 +9595,12 @@ def _py_stage19_v29102_bugs_and_epoch5_contracts() -> None:
     assert len(app_settings_lines) < 2000, f"AppSettingsStore.cs exceeds 2000L hard ratchet ({len(app_settings_lines)}L)"
 
     # QA-Destroyer 1-bug=1-test regressions: sequential live engine sync, QuickEQ >48kHz SR + AudioRecord stop/try-catch, PublishToDownloads, Nyquist sync & modal coverage
-    presets_ui = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.PresetsAndSymbiosis.cs").read_text(encoding="utf-8")
+    presets_ui = _read_android_surface("MainActivity.PresetsAndSymbiosis.cs")
     assert "SyncFullStoreToLiveEngines(includeBinauralAndAutoEq: false)" in presets_ui, "QA: ApplyListeningPreset must sync live playerEngine"
     assert "SyncFullStoreToLiveEngines(includeBinauralAndAutoEq: true)" in presets_ui, "QA: ApplyImportedPortableSnapshot must sync live playerEngine"
     assert "await engine.ApplyUpmixingSettingsAsync" in presets_ui and "await engine.ApplyNeuralConfigAsync" in presets_ui, "QA: Preset/import sync must await upmix before neural config"
     assert "_ = playerEngine.ApplyUpmixingSettingsAsync" not in presets_ui and "_ = playerEngine.ApplyNeuralConfigAsync" not in presets_ui, "QA: Fire-and-forget upmix/neural pair clobbers pipelineConfigGen"
-    assert "AndroidFileHelper.PublishToDownloads(this, outPath" in presets_ui, "QA: Portable JSON export must call PublishToDownloads"
+    assert "AndroidFileHelper.PublishToDownloads(ui.Activity, outPath" in presets_ui, "QA: Portable JSON export must call PublishToDownloads"
 
     qe_svc = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Services" / "QuickEqCalibrationService.cs").read_text(encoding="utf-8")
     assert "Math.Clamp(mic.SampleRate, 44100, 192000)" in qe_svc, "QA: Active LiveMicBridge must preserve 88.2-192kHz SR"
@@ -9433,7 +9610,7 @@ def _py_stage19_v29102_bugs_and_epoch5_contracts() -> None:
     assert "AndroidFileHelper.PublishToDownloads(context, outPath" in qe_svc, "QA: QuickEQ ExportToFile must call PublishToDownloads"
 
     assert "PresetsAndPortability" in audit_cs and "QuickEqCalibration" in audit_cs, "QA: SelfAudit modals[] must cover PresetsAndPortability and QuickEqCalibration"
-    qe_ui = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.QuickEq.cs").read_text(encoding="utf-8")
+    qe_ui = _read_android_surface("MainActivity.QuickEq.cs")
     assert "store.FilterStudioNyquistMatched = playerEngine?.FilterStudioStage?.NyquistMatched" in qe_ui, "QA: QuickEQ apply must persist FilterStudioNyquistMatched"
     assert qe_ui.index("quickEqService.TakeCount > 0") < qe_ui.index("LoadSavedBands(store)"), "QA: ShowQuickEqExportDialog must prefer unsaved session takes"
 
@@ -9445,21 +9622,21 @@ def _py_stage20_trackb_live_qa_remediation_contracts() -> None:
     assert "LargeObjectHeapCompactionMode" in quant_cs and "GC.Collect(2, GCCollectionMode.Forced" in quant_cs, "BUG-TB1: OnnxMobileQuantizer must compact LOH after heavy W8A16 quantization"
     ort_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Services" / "NativeOnnxRuntimeBridge.cs").read_text(encoding="utf-8")
     assert "LargeObjectHeapCompactionMode" in ort_cs, "BUG-TB1: NativeOnnxRuntimeBridge must compact LOH post-quantization before CreateSession"
-    nw_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.NeuralWorkflows.cs").read_text(encoding="utf-8")
+    nw_cs = _read_android_surface("MainActivity.NeuralWorkflows.cs")
     assert "neuralAutoBindCts" in nw_cs and "loadedSpatialKey" in nw_cs, "BUG-TB1: TryAutoBindCachedNeuralStemsAsync must cancel overlapping runs and avoid double-loading same CacheKey"
     rpe_stream = (REPO_ROOT / "CavernSamples" / "Reusable" / "Cavernize.Logic" / "Rendering" / "RealtimePlayerEngine.Streaming.cs").read_text(encoding="utf-8")
     assert "ScheduleBackgroundLohCompaction" in rpe_stream, "BUG-TB1: RealtimePlayerEngine.LoadTrack must trigger background LOH compaction when dropping neural stems"
 
     # BUG-TB2: Zero UI-thread File.Exists in TryAutoBindCachedNeuralStemsAsync, OpenFileAsync, Settings.Diagnostics
-    diag_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.Settings.Diagnostics.cs").read_text(encoding="utf-8")
+    diag_cs = _read_android_surface("MainActivity.Settings.Diagnostics.cs")
     assert "Task.Run(() => {\n                bool exists = File.Exists(logPath);" in diag_cs, "BUG-TB2: ExportLogBtn must check File.Exists(logPath) off UI thread"
-    lb_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.LiveBridge.cs").read_text(encoding="utf-8")
+    lb_cs = _read_android_surface("MainActivity.LiveBridge.cs")
     assert "await Task.Run(() => File.Exists(path))" in lb_cs, "BUG-TB2: OpenFileAsync must check File.Exists off UI thread"
     autobind_head = nw_cs[nw_cs.index("void TryAutoBindCachedNeuralStemsAsync"):nw_cs.index("_ = Task.Run(async () =>")]
     assert "File.Exists" not in autobind_head, "BUG-TB2: TryAutoBindCachedNeuralStemsAsync must not call File.Exists on UI thread"
 
     # BUG-TB3: Library tab fast-path + EnsureTabLaidOut + LiveBridgeConfig Medium budget
-    nav_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.Navigation.cs").read_text(encoding="utf-8")
+    nav_cs = _read_android_surface("MainActivity.Navigation.cs")
     assert "RefreshMiniPlayerUi();" in nav_cs, "BUG-TB3: SwitchTabInternal(0) must fast-path RefreshMiniPlayerUi when NowPlaying sheet is closed"
     assert "if (tab.Width > 0 && tab.Height > 0)" in lb_cs, "BUG-TB3: EnsureTabLaidOut must skip synchronous re-measure on already laid-out tabs"
 
@@ -9468,13 +9645,13 @@ def _py_stage20_trackb_live_qa_remediation_contracts() -> None:
     assert fed["repos"]["cavern"]["packaging"]["tabNames"] == ["library", "sound", "export"], "BUG-TB4: federation.json tabNames must be ['library','sound','export']"
     svc_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Services" / "LiveDiagnosticBridgeService.cs").read_text(encoding="utf-8")
     assert 'CanonicalTabNames = ["library", "sound", "export"]' in svc_cs, "BUG-TB4: LiveDiagnosticBridgeService.CanonicalTabNames must match 3-tab shell"
-    np_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.NowPlayingSheet.cs").read_text(encoding="utf-8")
+    np_cs = _read_android_surface("MainActivity.NowPlayingSheet.cs")
     assert "miniPlayerPlayBtn" in np_cs and "ContentDescription" in np_cs, "BUG-TB4: miniPlayerPlayBtn must set ContentDescription for Play rage-click targeting"
 
     # BUG-TB5: font_130 Mode: Pro >= 12.5f & 2-line wrap on library card titles
-    sc_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.Settings.Core.cs").read_text(encoding="utf-8")
+    sc_cs = _read_android_surface("MainActivity.Settings.Core.cs")
     assert "settingsModeToggleBtn.TextSize = 12.5f;" in sc_cs, "BUG-TB5: settingsModeToggleBtn.TextSize must be >=12.5f (>=9.6sp at font_130)"
-    lv_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.PlayerMusic.LibraryViews.cs").read_text(encoding="utf-8")
+    lv_cs = _read_android_surface("MainActivity.PlayerMusic.LibraryViews.cs")
     assert lv_cs.count("SetMaxLines(2)") >= 7, "BUG-TB5: LibraryViews title/subtitle labels must allow 2-line wrapping at font_130"
 
     # BUG-TB6: Stale underrun reset when idle/starting
@@ -9499,11 +9676,11 @@ def _py_stage21_qa_v3_chaos_headroom_scarlett_contracts() -> None:
     assert "class QaFailClosedHttpHandler : DelegatingHandler" in mvsep_cs and "EvaluateBootLeaseGuard(" in mvsep_cs
     store_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Services" / "AppSettingsStore.cs").read_text(encoding="utf-8")
     assert "QaMvsepBlockUntilUtcMs" in store_cs and "EnforceQaMvsepBootLeaseGuard(" in store_cs
-    neural_ui = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.Settings.Neural.cs").read_text(encoding="utf-8") + "\n" + (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.Settings.NeuralModals.cs").read_text(encoding="utf-8")
+    neural_ui = _read_android_surface("MainActivity.Settings.Neural.cs") + "\n" + _read_android_surface("MainActivity.Settings.NeuralModals.cs")
     assert "IsQaMvsepBlockActive" in neural_ui and "IsQaCloudBlockActive" in neural_ui
     svc_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Services" / "LiveDiagnosticBridgeService.cs").read_text(encoding="utf-8")
     assert "MutexSnapshot = 55" in svc_cs
-    lb_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.LiveBridge.cs").read_text(encoding="utf-8")
+    lb_cs = _read_android_surface("MainActivity.LiveBridge.cs")
     assert "GetMutualExclusionSnapshotJsonAsync" in lb_cs and "OpenLocalPathWithFallbackTaskAsync" in lb_cs
 
     # 3. W60.1 4-site RT headroom + native ABI 101 + hold_capture_no_discard + ui.headroom_50pct
@@ -9512,7 +9689,7 @@ def _py_stage21_qa_v3_chaos_headroom_scarlett_contracts() -> None:
         assert f"siteIndex: {idx})" in ao_cs, f"W60.1: RenderBlockInstrumented missing siteIndex: {idx}"
     api_h = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Native" / "cavernize_proaudio" / "cavernize_proaudio_api.h").read_text(encoding="utf-8")
     assert "cavernize_pa_set_hold_capture_no_discard" in api_h and "callback_cpu_p95_pct" in api_h
-    audit_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.SelfAudit.cs").read_text(encoding="utf-8")
+    audit_cs = _read_android_surface("MainActivity.SelfAudit.cs")
     assert "ui.headroom_50pct" in audit_cs and "fmTotal < 15" in audit_cs and "4.16" in audit_cs
 
     # 4. Run headroom_gate.py Q2 fault-injection self-test
@@ -9579,26 +9756,26 @@ def _py_stage22_w61_5_zero_fbo_120hz_offui_modal_xrun_contracts() -> None:
     )
 
     # 5. Zero-FBO 120 Hz Navigation + Opaque NowPlayingSheet + Occluded Backdrop Hide + Lower Artwork Elevation
-    nav_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.Navigation.cs").read_text(encoding="utf-8")
+    nav_cs = _read_android_surface("MainActivity.Navigation.cs")
     assert "OneUiMotionBlur.EnableHardwareLayer(" not in nav_cs, "W61.5: Navigation must not promote full-screen tabs to Hardware layers"
-    assert "miniPlayerBarHost.IsSuspendedForTransition = true;" in nav_cs, "W61.5: Navigation must suspend miniPlayerBarHost frosted blur during tab switch"
-    np_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.NowPlayingSheet.cs").read_text(encoding="utf-8")
+    assert "MiniPlayerBarHost.IsSuspendedForTransition = true;" in nav_cs, "W61.5: Navigation must suspend miniPlayerBarHost frosted blur during tab switch"
+    np_cs = _read_android_surface("MainActivity.NowPlayingSheet.cs")
     assert "OneUiMotionBlur.EnableHardwareLayer(" not in np_cs, "W61.5: NowPlayingSheet must not promote 1440x3120 host to Hardware layer"
     assert "Color.Argb(68, ColBg.R, ColBg.G, ColBg.B)" in np_cs, "W63.4: nowPlayingSheetHost must use translucent scrim (alpha=68) so ambient backdrop stays vivid"
     assert "SetBackgroundShellHiddenForNowPlaying(true);" in np_cs and "SetBackgroundShellHiddenForNowPlaying(false);" in np_cs, (
         "W61.5/W63.4: NowPlayingSheet must hide occluded rootLayoutHost while open (keeping backdropView visible) and restore on close/drag"
     )
-    audit_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.SelfAudit.cs").read_text(encoding="utf-8")
+    audit_cs = _read_android_surface("MainActivity.SelfAudit.cs")
     assert audit_cs.count("SetBackgroundShellHiddenForNowPlaying(false);") >= 2, (
         "W61.5: SelfAudit force-close paths must restore background shell visibility"
     )
-    core_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.PlayerMusic.Core.cs").read_text(encoding="utf-8")
+    core_cs = _read_android_surface("MainActivity.PlayerMusic.Core.cs")
     assert "playing ? 6f : 3f" in core_cs and "playing ? 18f : 7f" not in core_cs, (
         "W61.5: RoundedArtworkView must use <=6dp elevation to avoid 68px shadow-map GPU stall"
     )
 
     # 6. Pre-decode StopPlayback, Off-UI Disk Cleanup, Empty-Cache Short-Circuit, Debounced Online Enrich, & Coalesced Settings Refresh
-    ml_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.MediaLoader.cs").read_text(encoding="utf-8")
+    ml_cs = _read_android_surface("MainActivity.MediaLoader.cs")
     assert "void OffloadBackgroundCleanup(" in ml_cs, "W61.5: MediaLoader must offload disk cleanup & superseded disposals via OffloadBackgroundCleanup"
     m_open_local = re.search(r"OpenLocalPathWithFallbackTaskAsync\([\s\S]*?_ = Task\.Run\(", ml_cs)
     assert m_open_local and "StopPlayback();" in m_open_local.group(0), (
@@ -9608,15 +9785,15 @@ def _py_stage22_w61_5_zero_fbo_120hz_offui_modal_xrun_contracts() -> None:
     assert m_load_uri and "StopPlayback();" in m_load_uri.group(0), (
         "W61.5: LoadUriAsync must call StopPlayback() before Task.Run decode allocations"
     )
-    nw_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.NeuralWorkflows.cs").read_text(encoding="utf-8")
+    nw_cs = _read_android_surface("MainActivity.NeuralWorkflows.cs")
     assert "Directory.EnumerateFiles(diskCache.CacheDirectoryPath, \"*.ntc\").Any()" in nw_cs, (
         "W61.5: TryAutoBindCachedNeuralStemsAsync must short-circuit before Task.Run when neural_tracks cache is empty"
     )
-    pm_mod = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.PlayerMusic.Modals.cs").read_text(encoding="utf-8")
+    pm_mod = _read_android_surface("MainActivity.PlayerMusic.Modals.cs")
     assert "onlineEnrichCts" in pm_mod and "Task.Delay(1500, ct)" in pm_mod, (
         "W61.5: StartBackgroundOnlineEnrichment must cancel superseded CTS and debounce 1500ms"
     )
-    lb_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.LiveBridge.cs").read_text(encoding="utf-8")
+    lb_cs = _read_android_surface("MainActivity.LiveBridge.cs")
     assert "NotifyUiDomainChanged(UiStateDomain.All, immediate: false);" in lb_cs, (
         "W61.5: ApplySettingsChangedAsync must coalesce UI domain refresh instead of blocking UI thread 39 ms"
     )
@@ -9660,28 +9837,28 @@ def _py_stage23_w61_6_zero_gc_eac3_lgsr_120hz_contracts() -> None:
     assert "UnifyPcmBytesToStereoFloat" not in lgsr_cs and "ReadWavSampleNormalized" in lgsr_cs, (
         "W61.6: LosslessTwinDiscoveryService must decode MediaCodec buffers via chunked blocks without per-chunk UnifyPcmBytesToStereoFloat LOH allocs"
     )
-    sp42_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.SpatialV42.cs").read_text(encoding="utf-8")
-    ml_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.MediaLoader.cs").read_text(encoding="utf-8")
-    assert "startupDelayMs: 4500" in sp42_cs and "startupDelayMs: wasPlaying ? 4500 : 1200" in ml_cs, (
+    sp42_cs = _read_android_surface("MainActivity.SpatialV42.cs")
+    ml_cs = _read_android_surface("MainActivity.MediaLoader.cs")
+    assert "startupDelayMs: 4500" in sp42_cs and "startupDelayMs: swap.WasPlaying ? 4500 : 1200" in ml_cs, (
         "W61.6: Auto-load LGSR must use 4500ms settle delay to avoid transient MediaCodec FD/GC churn during rapid track switches"
     )
-    pt_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.PlayerTab.cs").read_text(encoding="utf-8")
-    assert "if (!isNowPlayingSheetOpen)" in pt_cs and "if (activeNowPlayingSubView == 2)" in pt_cs, (
+    pt_cs = _read_android_surface("MainActivity.PlayerTab.cs")
+    assert "if (!ui.Music.NowPlayingSheet.IsNowPlayingSheetOpen)" in pt_cs and "if (ui.Music.NowPlayingSheet.ActiveNowPlayingSubView == 2)" in pt_cs, (
         "W61.6: SyncPlaybackUi must skip hidden NowPlaying updates and gate inactive subviews"
     )
-    np_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.NowPlayingSheet.cs").read_text(encoding="utf-8")
-    ma_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.cs").read_text(encoding="utf-8")
-    assert "BehindViewsProvider = () => [backdropView]" in np_cs, (
+    np_cs = _read_android_surface("MainActivity.NowPlayingSheet.cs")
+    ma_cs = _read_android_surface("MainActivity.cs")
+    assert "BehindViewsProvider = () => [ui.ShellState.backdropView]" in np_cs, (
         "W61.6: miniPlayerBarHost must capture backdropView only instead of software-drawing full contentFrame"
     )
-    assert "BehindViewsProvider = () => [backdropView]" in ma_cs, (
+    assert "BehindViewsProvider = () => [ui.ShellState.backdropView]" in ma_cs, (
         "W61.6: navFrostedHost must capture backdropView only instead of software-drawing full contentFrame"
     )
     theme_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Theme" / "OneUiTheme.Controls.cs").read_text(encoding="utf-8")
     assert "cachedBackdropBitmap" in theme_cs and "canvas.DrawBitmap(cachedBackdropBitmap," in theme_cs, (
         "W61.6: OneUiBackdropView must bake gradients into a cached downscaled Bitmap to eliminate 4x full-screen overdraw"
     )
-    lib_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.PlayerMusic.Library.cs").read_text(encoding="utf-8")
+    lib_cs = _read_android_surface("MainActivity.PlayerMusic.Library.cs")
     assert "int inspectLimit = 12;" in lib_cs, (
         "W61.6: ShowSmartCleanInspectorModal must cap initial inflation to 12 items to eliminate 124ms frame jank"
     )
@@ -9696,7 +9873,7 @@ def _py_stage24_w62_sync_lgsr_library_contracts() -> None:
     stream_cs = (REPO_ROOT / "CavernSamples" / "Reusable" / "Cavernize.Logic" / "Rendering" / "RealtimePlayerEngine.Streaming.cs").read_text(encoding="utf-8")
     for tok in ("MapCrossVariantSamplePosition(", "bool useLiveCursor = false", "double timelineOffsetSamples = 0.0", "bool invertTimelineMapping = false"):
         assert tok in stream_cs, f"W62.1 missing {tok} in RealtimePlayerEngine.Streaming.cs"
-    loader_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.MediaLoader.cs").read_text(encoding="utf-8")
+    loader_cs = _read_android_surface("MainActivity.MediaLoader.cs")
     for tok in ("TryComputeCrossVariantSync(", "useLiveCursor:", "timelineOffsetSamples:", "invertTimelineMapping:"):
         assert tok in loader_cs, f"W62.1 missing {tok} in MainActivity.MediaLoader.cs"
     twin_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Services" / "LosslessTwinDiscoveryService.cs").read_text(encoding="utf-8")
@@ -9716,15 +9893,15 @@ def _py_stage24_w62_sync_lgsr_library_contracts() -> None:
     )
 
     # W62.3: Library tab cold-start load, empty-cache auto-scan & ReqPermissions handler
-    ma_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.cs").read_text(encoding="utf-8")
+    ma_cs = _read_android_surface("MainActivity.cs")
     assert "ScheduleLibraryLoadAndRenderAsync(loadCacheFromDisk: true);" in ma_cs, (
         "W62.3 missing cold-start ScheduleLibraryLoadAndRenderAsync in MainActivity.cs OnCreate"
     )
-    nav_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.Navigation.cs").read_text(encoding="utf-8")
-    for tok in ("requestCode == ReqPermissions", "HasAnyMediaReadPermission()", "ScheduleLibraryLoadAndRenderAsync(loadCacheFromDisk: true)"):
+    nav_cs = _read_android_surface("MainActivity.Navigation.cs")
+    for tok in ("ActivityRequestCodes.ReqPermissions", "HasAnyMediaReadPermission()", "RefreshLibraryScanAsync("):
         assert tok in nav_cs, f"W62.3 missing {tok} in MainActivity.Navigation.cs"
-    lib_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.PlayerMusic.Library.cs").read_text(encoding="utf-8")
-    assert "if (loadCacheFromDisk && loadedSnap == null && librarySnapshot == null" in lib_cs, (
+    lib_cs = _read_android_surface("MainActivity.PlayerMusic.Library.cs")
+    assert "if (loadCacheFromDisk && loadedSnap == null && ui.MusicRefs.librarySnapshot == null" in lib_cs, (
         "W62.3 missing empty-cache auto-scan in MainActivity.PlayerMusic.Library.cs"
     )
 
@@ -9740,7 +9917,7 @@ def _py_stage25_w62_5_sync_lgsr_startup_variant_contracts() -> None:
     lib_svc_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Services" / "MediaLibraryService.cs").read_text(encoding="utf-8")
     for tok in ("AreTrackVersionsCompatible(", "ExtractDistinctVersionQualifier("):
         assert tok in lib_svc_cs, f"W62.5 missing {tok} in MediaLibraryService.cs"
-    nw_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.NeuralWorkflows.cs").read_text(encoding="utf-8")
+    nw_cs = _read_android_surface("MainActivity.NeuralWorkflows.cs")
     assert "implausible multi-second low-confidence beat alias" in nw_cs, (
         "W62.5 missing CacheCrossVariantAlignment plausibility guard in MainActivity.NeuralWorkflows.cs"
     )
@@ -9764,12 +9941,12 @@ def _py_stage26_w62_6_forward_xfade_loudness_twincache_library_contracts() -> No
         assert tok in stream_cs, f"W62.6 missing {tok} in RealtimePlayerEngine.Streaming.cs"
 
     # Fix #2: Atomic pre-swap loudness priming & sibling variant pre-scan
-    loader_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.MediaLoader.cs").read_text(encoding="utf-8")
-    for tok in ("primedTrackLufs: targetPrimedLufs", "preboundLosslessTwin: preboundTwin", "armLgsrStandbyDelay: armStandby", "siblingVariantPaths"):
+    loader_cs = _read_android_surface("MainActivity.MediaLoader.cs")
+    for tok in ("primedTrackLufs: targetPrimedLufs", "preboundLosslessTwin: swap.PreboundTwin", "armLgsrStandbyDelay: armStandby", "siblingVariantPaths"):
         assert tok in loader_cs, f"W62.6 missing {tok} in MainActivity.MediaLoader.cs"
 
     # Fix #3: Persistent 2-entry session FLAC twin cache + COLA standby + SOH ArrayPool FLAC decode
-    nw_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.NeuralWorkflows.cs").read_text(encoding="utf-8")
+    nw_cs = _read_android_surface("MainActivity.NeuralWorkflows.cs")
     for tok in ("sessionLosslessTwinCache", "RetainSessionLosslessTwin(", "TryGetSessionLosslessTwin(", "SetAwaitingTwinDiscovery("):
         assert tok in nw_cs, f"W62.6 missing {tok} in MainActivity.NeuralWorkflows.cs"
     twin_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Services" / "LosslessTwinDiscoveryService.cs").read_text(encoding="utf-8")
@@ -9778,15 +9955,15 @@ def _py_stage26_w62_6_forward_xfade_loudness_twincache_library_contracts() -> No
 
     # Fix #4, #5, #6: Library 120Hz fluidity (zero .WithLayer() on category slide, resumable tab cache, idle prewarm)
     # & zero ConstantState.NewDrawable(Resources) density double-scaling
-    lib_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.PlayerMusic.Library.cs").read_text(encoding="utf-8")
-    assert "pendingLibraryCategorySlideDelayMs" in lib_cs and "libraryIdlePrewarmRunnable" in lib_cs, (
+    lib_cs = _read_android_surface("MainActivity.PlayerMusic.Library.cs")
+    assert "PendingLibraryCategorySlideDelayMs" in lib_cs and "LibraryIdlePrewarmRunnable" in lib_cs, (
         "W62.6 missing post-slide pump delay / idle prewarm cancellation in MainActivity.PlayerMusic.Library.cs"
     )
     slide_idx = lib_cs.find("libraryListHost.Animate()")
     assert slide_idx > 0 and ".WithLayer()" not in lib_cs[slide_idx:slide_idx + 420], (
         "W62.6 regression: .WithLayer() must not be present on libraryListHost.Animate() (causes HWUI FBO thrash)"
     )
-    views_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.PlayerMusic.LibraryViews.cs").read_text(encoding="utf-8")
+    views_cs = _read_android_surface("MainActivity.PlayerMusic.LibraryViews.cs")
     assert "NewDrawable(Resources)" not in views_cs.replace("// W62.6: NEVER use Drawable.ConstantState.NewDrawable(Resources)", "").replace("so NewDrawable(Resources)", ""), (
         "W62.6 regression: ConstantState.NewDrawable(Resources) causes 3.75x pill corner/stroke double-scaling!"
     )
@@ -9818,19 +9995,19 @@ def _py_stage27_w63_vocal_stability_loudness_cache_backdrop_morph_contracts() ->
     )
     for tok in ("track_loudness_lufs_v2.json", "LegacyLoudnessCacheFileName", "SupportsFfmpegDolbyDrcScale(", "-drc_scale", "[0.18, 0.48, 0.74]", "InvSqrt2"):
         assert tok in aq_cs, f"W63.2 missing {tok} in AudioQualityAnalyzer*.cs"
-    ml_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.MediaLoader.cs").read_text(encoding="utf-8")
+    ml_cs = _read_android_surface("MainActivity.MediaLoader.cs")
     assert "AnalyzedSeconds < 18.0" in ml_cs, "W63.2 missing >=18s live cache-write guard in MainActivity.MediaLoader.cs"
 
     # W63.3: Cold-start Albums search & 0-ms silent-video skip
     mls_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Services" / "MediaLibraryService.cs").read_text(encoding="utf-8")
     for tok in ("NoAudioTrackCacheEntry", "NoAudioTracks", "cachedNoAudioTracks"):
         assert tok in mls_cs, f"W63.3 missing {tok} in MediaLibraryService.cs"
-    lib_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.PlayerMusic.Library.cs").read_text(encoding="utf-8")
+    lib_cs = _read_android_surface("MainActivity.PlayerMusic.Library.cs")
     for tok in ("inFlightLibIndexFingerprint", "if (changed) {", "m.Variants.Any("):
         assert tok in lib_cs, f"W63.3 missing {tok} in MainActivity.PlayerMusic.Library.cs"
 
     # W63.4 & W63.5: Dynamic ambient backdrop + full-header swipe-down + 120 Hz GPU modular morph
-    np_cs = (REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.NowPlayingSheet.cs").read_text(encoding="utf-8")
+    np_cs = _read_android_surface("MainActivity.NowPlayingSheet.cs")
     for tok in (
         "Color.Argb(68, ColBg.R, ColBg.G, ColBg.B)",
         "backdropView.Visibility = ViewStates.Visible;",
@@ -9905,7 +10082,7 @@ def _py_stage29_w64_2_to_w64_5_overlay_hooks_ui_bridge_contracts() -> None:
     assert "SYSTEM_ALERT_WINDOW" not in manifest_xml, "W64.2 forbidden SYSTEM_ALERT_WINDOW in AndroidManifest.xml"
     assert "AudioPlaybackCapture" not in manifest_xml, "W64.2 forbidden AudioPlaybackCapture in AndroidManifest.xml"
 
-    ov_cs = (android_root / "Views" / "FloatingRecorderOverlayController.cs").read_text(encoding="utf-8")
+    ov_cs = _read_android_surface("Views/FloatingRecorderOverlayController.cs")
     for tok in (
         "WindowManagerTypes.ApplicationSubPanel",
         "IsAttachedToWindow",
@@ -9934,7 +10111,7 @@ def _py_stage29_w64_2_to_w64_5_overlay_hooks_ui_bridge_contracts() -> None:
     for tok in ("event Action<Dialog> DialogShown;", "event Action<Dialog> DialogDismissed;", "GetTopActiveDialog()"):
         assert tok in comp_cs, f"W64.2 missing {tok} in OneUiComponents.cs"
 
-    main_cs = (android_root / "MainActivity.cs").read_text(encoding="utf-8")
+    main_cs = _read_android_surface("MainActivity.cs")
     for tok in ("floatingRecorderOverlay", "DispatchTouchEvent(", "DispatchKeyEvent(", "IsPasswordEditText(", "IsEventInsideOverlay("):
         assert tok in main_cs, f"W64.2/3 missing {tok} in MainActivity.cs"
 
@@ -9950,13 +10127,13 @@ def _py_stage29_w64_2_to_w64_5_overlay_hooks_ui_bridge_contracts() -> None:
         ("MainActivity.Coordinator.cs", '"state_diff"'),
     ]
     for fname, marker in hook_checks:
-        src = (android_root / fname).read_text(encoding="utf-8")
+        src = _read_android_surface(fname)
         assert marker in src and "DiagnosticFlightRecorderService.IsRecording" in src, (
             f"W64.3 missing {marker} guarded by IsRecording in {fname}"
         )
 
     # W64.4 Diagnostics UI + 2-step delete + 4-lang L10n parity + <2000L monolith cap
-    diag_cs = (android_root / "MainActivity.Settings.Diagnostics.cs").read_text(encoding="utf-8")
+    diag_cs = _read_android_surface("MainActivity.Settings.Diagnostics.cs")
     for tok in ("FlightRecSectionTitle", "RefreshFlightRecorderUi()", "ShowSavedRecordingsManagerModal()", "ConfirmDestructiveAction", "UploadFlightRecordingSummaryAsync"):
         assert tok in diag_cs, f"W64.4 missing {tok} in MainActivity.Settings.Diagnostics.cs"
 
@@ -9988,7 +10165,7 @@ def _py_stage30_w2_hotswap_fgs_enospc_overlay_contracts() -> None:
     """Verify Wave 2 MediaLoader two-phase ownership, FGS service lifecycle, ENOSPC, CrashMarker, and overlay guards."""
     android_root = REPO_ROOT / "CavernSamples" / "CavernizeAndroid"
 
-    loader_cs = (android_root / "MainActivity.MediaLoader.cs").read_text(encoding="utf-8")
+    loader_cs = _read_android_surface("MainActivity.MediaLoader.cs")
     for tok in (
         "variantSwapLock",
         "trackResourceLock",
@@ -9998,10 +10175,10 @@ def _py_stage30_w2_hotswap_fgs_enospc_overlay_contracts() -> None:
         "CleanupWorkDirectory(",
     ):
         assert tok in loader_cs, f"W2 MediaLoader missing {tok}"
-    assert "variantSwapLock.Wait()" in loader_cs, "W2 MediaLoader missing background variantSwapLock.Wait()"
+    assert "variantSwapLock.WaitAsync(swap.SwapCt)" in loader_cs, "W2 MediaLoader missing background variantSwapLock.WaitAsync(swap.SwapCt)"
     assert "ArtworkBitmap.Recycle()" in loader_cs or "IsRecycled" in loader_cs, "W2 MediaLoader missing safe ArtworkBitmap guard"
 
-    player_core_cs = (android_root / "MainActivity.PlayerMusic.Core.cs").read_text(encoding="utf-8")
+    player_core_cs = _read_android_surface("MainActivity.PlayerMusic.Core.cs")
     for tok in ("TryEnsureActiveQueueFromMemory(", "EnsureActiveQueueForCurrentFileAsync("):
         assert tok in player_core_cs, f"W2 PlayerMusic.Core missing {tok}"
 
@@ -10029,7 +10206,7 @@ def _py_stage30_w2_hotswap_fgs_enospc_overlay_contracts() -> None:
     cache_cs = (android_root / "Services" / "NeuralTrackCacheService.cs").read_text(encoding="utf-8")
     assert "EnsureFreeSpaceOrEvictLocked(" in cache_cs and "IsDiskFullException(" in cache_cs, "W2 NeuralTrackCache missing LRU ENOSPC retry"
 
-    ov_cs = (android_root / "Views" / "FloatingRecorderOverlayController.cs").read_text(encoding="utf-8")
+    ov_cs = _read_android_surface("Views/FloatingRecorderOverlayController.cs")
     for tok in ("IsActivityAlive", "isOpeningNamingDialog", "RemoveCallbacksAndMessages(null)"):
         assert tok in ov_cs, f"W2 FloatingRecorderOverlayController missing {tok}"
 
@@ -10055,12 +10232,12 @@ def _py_stage31_w2_mvsep_sm_parallel_download_contracts() -> None:
         settings_cs,
     ), "W2 AppSettingsStore.LoadPendingMvsepJobsUnlocked must wrap deserialized jobs in OrdinalIgnoreCase dictionary"
 
-    neural_cs = (android_root / "MainActivity.NeuralWorkflows.cs").read_text(encoding="utf-8")
-    main_cs = (android_root / "MainActivity.cs").read_text(encoding="utf-8")
-    assert "CleanupOrphanedMvsepTempFiles(" in neural_cs and "CleanupOrphanedMvsepTempFiles(" in main_cs, (
+    neural_cs = _read_android_surface("MainActivity.NeuralWorkflows.cs")
+    main_cs = _read_android_surface("MainActivity.cs")
+    assert "CleanupOrphanedMvsepTempFiles(" in neural_cs and "CleanupOrphanedMvsepTempFilesSafe(" in main_cs, (
         "W2 must sweep orphaned mvsep_dl_* temp files on startup and pre-run"
     )
-    assert "Interlocked.Exchange(ref neuralPrepCts" in neural_cs and "Interlocked.Exchange(ref neuralPrepCts" in main_cs, (
+    assert "Interlocked.Exchange(ref ui.ShellState.neuralPrepCts" in neural_cs and "Interlocked.Exchange(ref ui.ShellState.neuralPrepCts" in main_cs, (
         "W2 must cancel+dispose neuralPrepCts atomically via Interlocked.Exchange"
     )
 
@@ -10109,21 +10286,21 @@ def _py_stage33_w3_twin_bs775_and_analyzer_cancel() -> None:
 def _py_stage34_w4_neural_modals_offui_and_selfaudit() -> None:
     """Verify Wave 4 NeuralModals split, off-UI Task.Run scans, and memory-only SelfAudit Pro restore."""
     android_root = REPO_ROOT / "CavernSamples" / "CavernizeAndroid"
-    modals_path = android_root / "MainActivity.Settings.NeuralModals.cs"
-    neural_path = android_root / "MainActivity.Settings.Neural.cs"
-    assert modals_path.is_file(), "W4 MainActivity.Settings.NeuralModals.cs missing"
+    modals_path = android_root / "Ui" / "Settings" / "SettingsNeuralModalsController.cs"
+    assert modals_path.is_file(), "W4 Ui/Settings/SettingsNeuralModalsController.cs missing"
     modals_lines = len(modals_path.read_text(encoding="utf-8").splitlines())
-    neural_txt = neural_path.read_text(encoding="utf-8")
-    neural_lines = len(neural_txt.splitlines())
-    assert modals_lines < 1200, f"W4 MainActivity.Settings.NeuralModals.cs too large ({modals_lines}L >= 1200L)"
-    assert neural_lines < 1400, f"W4 MainActivity.Settings.Neural.cs too large ({neural_lines}L >= 1400L)"
+    neural_txt = _read_android_surface("MainActivity.Settings.Neural.cs")
+    assert modals_lines < 600, f"W4 SettingsNeuralModalsController.cs too large ({modals_lines}L >= 600L)"
+    for sub in ("SettingsNeuralController.cs", "SettingsNeuralCacheController.cs", "SettingsOnnxImportController.cs"):
+        sub_lines = len((android_root / "Ui" / "Settings" / sub).read_text(encoding="utf-8").splitlines())
+        assert sub_lines < 600, f"W4 Ui/Settings/{sub} too large ({sub_lines}L >= 600L)"
     assert "Task.Run(" in neural_txt, "W4 MainActivity.Settings.Neural.cs must offload ONNX/CNTC dir scans via Task.Run"
 
-    core_cs = (android_root / "MainActivity.Settings.Core.cs").read_text(encoding="utf-8")
-    audit_cs = (android_root / "MainActivity.SelfAudit.cs").read_text(encoding="utf-8")
-    for tok in ("SetSettingsProModeForAudit", "suppressSettingsSearchTextChanged"):
+    core_cs = _read_android_surface("MainActivity.Settings.Core.cs")
+    audit_cs = _read_android_surface("MainActivity.SelfAudit.cs")
+    for tok in ("SetSettingsProModeForAudit", "SuppressSettingsSearchTextChanged"):
         assert tok in core_cs and tok in audit_cs, f"W4 missing {tok} across Core/SelfAudit"
-    for tok in ("isAdvancedExpanded", "isNeuralProExpanded"):
+    for tok in ("IsAdvancedExpanded", "IsNeuralProExpanded"):
         assert tok in audit_cs, f"W4 SelfAudit missing {tok} restore"
 
 
@@ -10147,11 +10324,11 @@ def _py_stage35_w4_mediastore_oneui_detach_and_boundedsync() -> None:
         "W4 OneUiTheme.Controls.cs must detach listeners and release cached bitmaps in Dispose"
     )
 
-    main_cs = (android_root / "MainActivity.cs").read_text(encoding="utf-8")
+    main_cs = _read_android_surface("MainActivity.cs")
     assert "uiTeardownCts" in main_cs and re.search(r"void\s+RunOnUiThreadSync\([^)]*int\s+timeoutMs", main_cs), (
         "W4 MainActivity.cs must define uiTeardownCts & bounded RunOnUiThreadSync"
     )
-    conv_cs = (android_root / "MainActivity.ConverterTab.cs").read_text(encoding="utf-8")
+    conv_cs = _read_android_surface("MainActivity.ConverterTab.cs")
     assert re.search(r"mre\.Wait\(TimeSpan\.FromSeconds\(", conv_cs), (
         "W4 MainActivity.ConverterTab.cs must bound TrueHD license Wait with TimeSpan"
     )
@@ -10170,7 +10347,7 @@ def _py_stage36_w64_8_flight_recorder_compact_voice_narration() -> None:
     for tok in ("PhoneMicNarrationCapture", "TryCompressVoiceNarration", "libopus", "BuiltinMic", "VoiceNarrationFile"):
         assert tok in rec_cs, f"W64.8 DiagnosticFlightRecorderService.cs missing {tok}"
 
-    ov_cs = (android_root / "Views" / "FloatingRecorderOverlayController.cs").read_text(encoding="utf-8")
+    ov_cs = _read_android_surface("Views/FloatingRecorderOverlayController.cs")
     for tok in ("micToggleBtn", "TapTarget.MicToggle", "RefreshVoiceToggleVisuals"):
         assert tok in ov_cs, f"W64.8 FloatingRecorderOverlayController.cs missing {tok}"
 
@@ -10239,15 +10416,15 @@ def _py_stage37_qa1_audiotrack_deadlock_resampler_tail_and_voice_join_race() -> 
 def _py_stage38_qa2_ui_cached_model_audio_retry_resampler_bridge_err() -> None:
     """Verify QA2 fixes: UI-thread cached model count, LegacyAudioTrack retry guard, ConvertDspToHardwareRate multi-chunk drain, and LiveCavernBridge error surfacing."""
     android_root = REPO_ROOT / "CavernSamples" / "CavernizeAndroid"
-    settings_core = (android_root / "MainActivity.Settings.Core.cs").read_text(encoding="utf-8")
-    m_hub = re.search(r"void\s+RefreshSettingsHubVisibility\s*\(\)\s*\{([\s\S]*?)^\s*void\s+SetFFmpegStatus\(", settings_core, re.MULTILINE)
+    settings_core = _read_android_surface("MainActivity.Settings.Core.cs")
+    m_hub = re.search(r"void\s+RefreshSettingsHubVisibility\s*\(\)\s*\{([\s\S]*?)^\s{4}\}", settings_core, re.MULTILINE)
     assert m_hub, "QA2: RefreshSettingsHubVisibility() block not found in MainActivity.Settings.Core.cs"
     hub_body = m_hub.group(1)
-    assert "GetCachedInstalledModelCount(this)" in hub_body, (
-        "QA2: RefreshSettingsHubVisibility() must use OnnxRuntimeInstallerService.GetCachedInstalledModelCount(this)"
+    assert "GetCachedInstalledModelCount(ui.Activity)" in hub_body, (
+        "QA2: RefreshSettingsHubVisibility() must use OnnxRuntimeInstallerService.GetCachedInstalledModelCount(ui.Activity)"
     )
     assert "GetInstalledModelIds(" not in hub_body, (
-        "QA2: RefreshSettingsHubVisibility() must NOT call uncached GetInstalledModelIds(this) on UI thread"
+        "QA2: RefreshSettingsHubVisibility() must NOT call uncached GetInstalledModelIds() on UI thread"
     )
 
     out_cs = (android_root / "Audio" / "AndroidAudioOutput.cs").read_text(encoding="utf-8")
@@ -10450,25 +10627,25 @@ def _py_stage39_qa3_nullsafe_modal_dismiss_proaudio_poll_warm_coevolve() -> None
 
     assert not violations, "QA3 null-unsafe OneUiModalDialog.Show() caller(s):\n" + "\n".join(violations)
 
-    lib_cs = (android_root / "MainActivity.PlayerMusic.Library.cs").read_text(encoding="utf-8")
+    lib_cs = _read_android_surface("MainActivity.PlayerMusic.Library.cs")
     assert re.search(
         r"if\s*\(dlg\s*!=\s*null\)\s*\{\s*dlg\.DismissEvent\s*\+=\s*\(_,\s*_\)\s*=>\s*CancelInspectorDebounce\(\);\s*\}\s*else\s*\{\s*CancelInspectorDebounce\(\);\s*\}",
         lib_cs,
     ), "QA3: ShowSmartCleanInspectorModal must guard dlg.DismissEvent and call CancelInspectorDebounce() when dlg == null"
 
-    modals_cs = (android_root / "MainActivity.PlayerMusic.Modals.cs").read_text(encoding="utf-8")
+    modals_cs = _read_android_surface("MainActivity.PlayerMusic.Modals.cs")
     assert re.search(
         r"if\s*\(dlg\s*!=\s*null\)\s*\{\s*dlg\.DismissEvent\s*\+=\s*\(_,\s*_\)\s*=>\s*dialogOpen\s*=\s*false;\s*\}\s*else\s*\{\s*dialogOpen\s*=\s*false;\s*\}",
         modals_cs,
     ), "QA3: ShowAudioSpecDialog must guard dlg.DismissEvent and reset dialogOpen = false when dlg == null"
 
-    pro_cs = (android_root / "MainActivity.Settings.ProAudio.cs").read_text(encoding="utf-8")
+    pro_cs = _read_android_surface("MainActivity.Settings.ProAudio.cs")
     assert re.search(
-        r"if\s*\(dlg\s*!=\s*null\)\s*\{\s*Java\.Lang\.Runnable\s+pollRunnable[\s\S]{0,1000}uiHandler\?\.PostDelayed\(pollRunnable,\s*250\);[\s\S]{0,400}dlg\.DismissEvent[\s\S]{0,600}\}\s*else\s*\{\s*dialogClosed\s*=\s*true;",
+        r"if\s*\(dlg\s*!=\s*null\)\s*\{\s*Java\.Lang\.Runnable\s+pollRunnable[\s\S]{0,1000}(?:uiHandler|handler)\?\.PostDelayed\(pollRunnable,\s*250\);[\s\S]{0,400}dlg\.DismissEvent[\s\S]{0,600}\}\s*else\s*\{\s*dialogClosed\s*=\s*true;",
         pro_cs,
     ), "QA3: ShowVocalLiveMonitorModal must schedule pollRunnable strictly inside if (dlg != null) and set dialogClosed = true on null"
     assert re.search(
-        r"if\s*\(dlg\s*!=\s*null\)\s*\{\s*Java\.Lang\.Runnable\s+scarlettPoll[\s\S]{0,2000}uiHandler\?\.PostDelayed\(scarlettPoll,\s*750\);[\s\S]{0,400}dlg\.DismissEvent[\s\S]{0,400}\}\s*else\s*\{\s*modalClosed\s*=\s*true;",
+        r"if\s*\(dlg\s*!=\s*null\)\s*\{\s*Java\.Lang\.Runnable\s+scarlettPoll[\s\S]{0,2000}(?:uiHandler|handler)\?\.PostDelayed\(scarlettPoll,\s*750\);[\s\S]{0,400}dlg\.DismissEvent[\s\S]{0,400}\}\s*else\s*\{\s*modalClosed\s*=\s*true;",
         pro_cs,
     ), "QA3: ShowScarlett2i2ControlsModal must schedule scarlettPoll strictly inside if (dlg != null) and set modalClosed = true on null"
 
@@ -10493,20 +10670,20 @@ def _py_stage40_qa4_resampler_ui_disk_io_subtitle_cache_and_docs() -> None:
     ), "QA4: ChannelRateConverter must never early-return on outCount <= 0 before calling resampler.Process"
 
     android_root = REPO_ROOT / "CavernSamples" / "CavernizeAndroid"
-    coord_cs = _strip_cs_comments_and_strings((android_root / "MainActivity.Coordinator.cs").read_text(encoding="utf-8"))
+    coord_cs = _strip_cs_comments_and_strings(_read_android_surface("MainActivity.Coordinator.cs"))
     for bad_api in ("GetAllRegisteredModels", "IsModelInstalled", "GetInstalledModelIds"):
         assert bad_api not in coord_cs, f"QA4: MainActivity.Coordinator.cs must not call sync {bad_api}() on UI thread"
-    assert "GetCachedCatalogSnapshot(this)" in coord_cs and "BuildCatalogSnapshot(appCtx)" in coord_cs, (
-        "QA4: MainActivity.Coordinator.cs must use GetCachedCatalogSnapshot(this) + off-UI BuildCatalogSnapshot(appCtx)"
+    assert "GetCachedCatalogSnapshot(host)" in coord_cs and "BuildCatalogSnapshot(appCtx)" in coord_cs, (
+        "QA4: MainActivity.Coordinator.cs must use GetCachedCatalogSnapshot(host) + off-UI BuildCatalogSnapshot(appCtx)"
     )
 
-    ext_cs = _strip_cs_comments_and_strings((android_root / "MainActivity.ExtractorTab.cs").read_text(encoding="utf-8"))
+    ext_cs = _strip_cs_comments_and_strings(_read_android_surface("MainActivity.ExtractorTab.cs"))
     assert "GetAllRegisteredModels" not in ext_cs, (
         "QA4: MainActivity.ExtractorTab.cs must not call sync GetAllRegisteredModels on UI thread"
     )
     m_prev = re.search(r"void\s+RefreshExtractAiChainPreviewUi\s*\([^)]*\)\s*\{([\s\S]*?)^    \}", ext_cs, re.M)
-    assert m_prev and "GetCachedCatalogSnapshot(this).ResolvePath" in m_prev.group(1), (
-        "QA4: RefreshExtractAiChainPreviewUi must resolve model path via GetCachedCatalogSnapshot(this)"
+    assert m_prev and "GetCachedCatalogSnapshot(ui.Activity).ResolvePath" in m_prev.group(1), (
+        "QA4: RefreshExtractAiChainPreviewUi must resolve model path via GetCachedCatalogSnapshot(ui.Activity)"
     )
     m_start = re.search(r"void\s+StartExtraction\s*\([^)]*\)\s*\{([\s\S]*?)Task\.Run\s*\(", ext_cs)
     assert m_start and "IsRuntimeInstalled" not in m_start.group(1) and "ResolveModelPath" not in m_start.group(1), (
@@ -10517,7 +10694,7 @@ def _py_stage40_qa4_resampler_ui_disk_io_subtitle_cache_and_docs() -> None:
     assert "event Action ModelCatalogCacheWarmed" in inst_cs, "QA4: OnnxRuntimeInstallerService must expose ModelCatalogCacheWarmed"
     assert "cachedCatalogSnapshot = null" in inst_cs, "QA4: InvalidateModelCountCache must clear cachedCatalogSnapshot"
 
-    core_cs = _strip_cs_comments_and_strings((android_root / "MainActivity.Settings.Core.cs").read_text(encoding="utf-8"))
+    core_cs = _strip_cs_comments_and_strings(_read_android_surface("MainActivity.Settings.Core.cs"))
     assert "ModelCatalogCacheWarmed += OnOnnxModelCatalogCacheWarmed" in core_cs and "RefreshSettingsCategorySubtitles()" in core_cs, (
         "QA4: MainActivity.Settings.Core.cs must subscribe to ModelCatalogCacheWarmed and refresh settings subtitles"
     )
@@ -10547,7 +10724,7 @@ def _py_stage40_qa4_resampler_ui_disk_io_subtitle_cache_and_docs() -> None:
 def _py_stage41_qa5_extractor_buildplan_offui_and_cache_warmed_unsubscribe() -> None:
     """Verify QA5 fixes: zero UI-thread BuildPlan disk scans in ExtractorTab and static ModelCatalogCacheWarmed unsubscription in MainActivity.OnDestroy."""
     android_root = REPO_ROOT / "CavernSamples" / "CavernizeAndroid"
-    ext_cs = _strip_cs_comments_and_strings((android_root / "MainActivity.ExtractorTab.cs").read_text(encoding="utf-8"))
+    ext_cs = _strip_cs_comments_and_strings(_read_android_surface("MainActivity.ExtractorTab.cs"))
 
     m_prev = re.search(r"void\s+RefreshExtractAiChainPreviewUi\s*\([^)]*\)\s*\{([\s\S]*?)^    \}", ext_cs, re.M)
     assert m_prev, "QA5: missing RefreshExtractAiChainPreviewUi in MainActivity.ExtractorTab.cs"
@@ -10555,8 +10732,8 @@ def _py_stage41_qa5_extractor_buildplan_offui_and_cache_warmed_unsubscribe() -> 
     assert ".BuildPlan(" not in prev_body and "IsRuntimeInstalled(" not in prev_body, (
         "QA5: RefreshExtractAiChainPreviewUi must NOT call synchronous BuildPlan() or IsRuntimeInstalled() on UI thread"
     )
-    assert "BuildPreviewPlan(" in prev_body and "IsRuntimeInstalledCached(this)" in prev_body, (
-        "QA5: RefreshExtractAiChainPreviewUi must use BuildPreviewPlan() + IsRuntimeInstalledCached(this)"
+    assert "BuildPreviewPlan(" in prev_body and "IsRuntimeInstalledCached(ui.Activity)" in prev_body, (
+        "QA5: RefreshExtractAiChainPreviewUi must use BuildPreviewPlan() + IsRuntimeInstalledCached(ui.Activity)"
     )
 
     m_start = re.search(r"void\s+StartExtraction\s*\([^)]*\)\s*\{([\s\S]*?)Task\.Run\s*\(", ext_cs)
@@ -10581,14 +10758,14 @@ def _py_stage41_qa5_extractor_buildplan_offui_and_cache_warmed_unsubscribe() -> 
         "QA5: NeuralPipelineOrchestrator must expose BuildPreviewPlan()"
     )
 
-    core_cs = _strip_cs_comments_and_strings((android_root / "MainActivity.Settings.Core.cs").read_text(encoding="utf-8"))
+    core_cs = _strip_cs_comments_and_strings(_read_android_surface("MainActivity.Settings.Core.cs"))
     m_detach = re.search(r"void\s+DetachOnnxModelCacheWarmedHook\s*\(\s*\)\s*\{([\s\S]*?)^    \}", core_cs, re.M)
     assert m_detach and "ModelCatalogCacheWarmed -= OnOnnxModelCatalogCacheWarmed" in m_detach.group(1), (
         "QA5: MainActivity.Settings.Core.cs must define DetachOnnxModelCacheWarmedHook() unsubscribing ModelCatalogCacheWarmed"
     )
 
-    main_cs = _strip_cs_comments_and_strings((android_root / "MainActivity.cs").read_text(encoding="utf-8"))
-    m_destroy = re.search(r"override\s+void\s+OnDestroy\s*\(\s*\)\s*\{([\s\S]*?)base\.OnDestroy\s*\(\s*\)\s*;", main_cs)
+    main_cs = _strip_cs_comments_and_strings(_read_android_surface("MainActivity.cs"))
+    m_destroy = re.search(r"public\s+void\s+OnDestroy\s*\(\s*\)\s*\{([\s\S]*?)^\s{4}\}", main_cs, re.M)
     assert m_destroy and "DetachOnnxModelCacheWarmedHook()" in m_destroy.group(1), (
         "QA5: MainActivity.OnDestroy() must call DetachOnnxModelCacheWarmedHook() to prevent static event Activity leak"
     )
@@ -10598,7 +10775,7 @@ def _py_stage42_qa6_offui_neural_prep_studio_soundhub_sync_and_cache_lock() -> N
     """Verify QA6 fixes: off-UI PlayerTab/StudioExport/ConverterTab/Settings.Core neural checks, SoundHub subtitle sync, and locked ONNX cache generation."""
     android_root = REPO_ROOT / "CavernSamples" / "CavernizeAndroid"
 
-    player_cs = _strip_cs_comments_and_strings((android_root / "MainActivity.PlayerTab.cs").read_text(encoding="utf-8"))
+    player_cs = _strip_cs_comments_and_strings(_read_android_surface("MainActivity.PlayerTab.cs"))
     m_prep = re.search(r"void\s+RefreshNeuralPrepUi\s*\(\s*\)\s*\{([\s\S]*?)^    \}", player_cs, re.M)
     assert m_prep, "QA6: missing RefreshNeuralPrepUi in MainActivity.PlayerTab.cs"
     prep_body = m_prep.group(1)
@@ -10607,11 +10784,11 @@ def _py_stage42_qa6_offui_neural_prep_studio_soundhub_sync_and_cache_lock() -> N
     )
     assert (
         "EnsureOnnxModelCacheWarmedHook()" in prep_body
-        and "GetCachedCatalogSnapshot(this)" in prep_body
+        and "GetCachedCatalogSnapshot(ui.Activity)" in prep_body
         and "BuildPreviewPlan(" in prep_body
-    ), "QA6: RefreshNeuralPrepUi must use EnsureOnnxModelCacheWarmedHook() + GetCachedCatalogSnapshot(this) + BuildPreviewPlan()"
+    ), "QA6: RefreshNeuralPrepUi must use EnsureOnnxModelCacheWarmedHook() + GetCachedCatalogSnapshot(ui.Activity) + BuildPreviewPlan()"
 
-    studio_cs = _strip_cs_comments_and_strings((android_root / "MainActivity.StudioExport.cs").read_text(encoding="utf-8"))
+    studio_cs = _strip_cs_comments_and_strings(_read_android_surface("MainActivity.StudioExport.cs"))
     m_ready = re.search(r"bool\s+IsComposableExportNeuralReady\s*\([^)]*\)\s*\{([\s\S]*?)^    \}", studio_cs, re.M)
     assert m_ready, "QA6: missing IsComposableExportNeuralReady in MainActivity.StudioExport.cs"
     ready_body = m_ready.group(1)
@@ -10620,22 +10797,22 @@ def _py_stage42_qa6_offui_neural_prep_studio_soundhub_sync_and_cache_lock() -> N
     )
     assert (
         "EnsureOnnxModelCacheWarmedHook()" in ready_body
-        and "IsRuntimeInstalledCached(this)" in ready_body
-        and "GetCachedCatalogSnapshot(this)" in ready_body
+        and "IsRuntimeInstalledCached(ui.Activity)" in ready_body
+        and "GetCachedCatalogSnapshot(ui.Activity)" in ready_body
         and "BuildPreviewPlan(" in ready_body
     ), "QA6: IsComposableExportNeuralReady must use EnsureOnnxModelCacheWarmedHook + IsRuntimeInstalledCached + GetCachedCatalogSnapshot + BuildPreviewPlan"
 
-    conv_cs = _strip_cs_comments_and_strings((android_root / "MainActivity.ConverterTab.cs").read_text(encoding="utf-8"))
+    conv_cs = _strip_cs_comments_and_strings(_read_android_surface("MainActivity.ConverterTab.cs"))
     m_sr = re.search(r"void\s+RefreshStudioReadinessUi\s*\(\s*\)\s*\{([\s\S]*?)^    \}", conv_cs, re.M)
     assert m_sr and "IsRuntimeInstalled(" not in m_sr.group(1), (
         "QA6: RefreshStudioReadinessUi must NOT call synchronous IsRuntimeInstalled(this)"
     )
     m_badge = re.search(r"void\s+OnOnnxReadinessBadgeClicked\s*\(\s*\)\s*\{([\s\S]*?)^    \}", conv_cs, re.M)
-    assert m_badge and "IsRuntimeInstalledCached(this)" in m_badge.group(1) and "IsRuntimeInstalled(" not in m_badge.group(1), (
-        "QA6: OnOnnxReadinessBadgeClicked must use IsRuntimeInstalledCached(this)"
+    assert m_badge and "IsRuntimeInstalledCached(host)" in m_badge.group(1) and "IsRuntimeInstalled(" not in m_badge.group(1), (
+        "QA6: OnOnnxReadinessBadgeClicked must use IsRuntimeInstalledCached(host)"
     )
 
-    core_cs = _strip_cs_comments_and_strings((android_root / "MainActivity.Settings.Core.cs").read_text(encoding="utf-8"))
+    core_cs = _strip_cs_comments_and_strings(_read_android_surface("MainActivity.Settings.Core.cs"))
     m_sub = re.search(r"string\s+BuildSettingsCategoryLiveSubtitle\s*\([^)]*\)\s*\{([\s\S]*?)^    \}", core_cs, re.M)
     assert m_sub and "IsRuntimeInstalled(" not in m_sub.group(1) and "case 4:" in m_sub.group(1), (
         "QA6: BuildSettingsCategoryLiveSubtitle must NOT call synchronous IsRuntimeInstalled(this)"
@@ -10643,14 +10820,14 @@ def _py_stage42_qa6_offui_neural_prep_studio_soundhub_sync_and_cache_lock() -> N
     m_warmed = re.search(r"void\s+OnOnnxModelCatalogCacheWarmed\s*\(\s*\)\s*\{([\s\S]*?)^    \}", core_cs, re.M)
     assert m_warmed, "QA6: missing OnOnnxModelCatalogCacheWarmed in MainActivity.Settings.Core.cs"
     warmed_body = m_warmed.group(1)
-    for req in ("RefreshSoundHubCardsUi()", "studioAiModelPickerBtn", "RefreshNeuralPrepUi()", "RefreshStudioReadinessUi()"):
+    for req in ("RefreshSoundHubCardsUi()", "AiModelPickerBtn", "RefreshNeuralPrepUi()", "RefreshStudioReadinessUi()"):
         assert req in warmed_body, f"QA6: OnOnnxModelCatalogCacheWarmed must update/call {req}"
 
-    neural_cs = _strip_cs_comments_and_strings((android_root / "MainActivity.Settings.Neural.cs").read_text(encoding="utf-8"))
+    neural_cs = _strip_cs_comments_and_strings(_read_android_surface("MainActivity.Settings.Neural.cs"))
     m_disk = re.search(r"void\s+RefreshNeuralDiskUiSnapshotAsync\s*\(\s*\)\s*\{([\s\S]*?)^    \}", neural_cs, re.M)
     assert m_disk, "QA6: missing RefreshNeuralDiskUiSnapshotAsync in MainActivity.Settings.Neural.cs"
     disk_body = m_disk.group(1)
-    for req in ("BuildCatalogSnapshot(appCtx)", "studioAiModelPickerBtn", "RefreshSoundHubCardsUi()", "RefreshNeuralPrepUi()", "RefreshStudioReadinessUi()"):
+    for req in ("BuildCatalogSnapshot(appCtx)", "AiModelPickerBtn", "RefreshSoundHubCardsUi()", "RefreshNeuralPrepUi()", "RefreshStudioReadinessUi()"):
         assert req in disk_body, f"QA6: RefreshNeuralDiskUiSnapshotAsync must update/call {req}"
 
     inst_cs = _strip_cs_comments_and_strings((android_root / "Services" / "OnnxRuntimeInstallerService.cs").read_text(encoding="utf-8"))
@@ -11316,6 +11493,85 @@ def _py_stage29_w4_inproc_parallel_determinism() -> None:
         assert seq_suite in gt_seq_body, f"W4: run_audio_ground_truth.py missing sequential partition suite {seq_suite}"
 
 
+def _py_stage49_w5_thin_ui_cutover_contracts() -> None:
+    """Verify W5 thin UI shell, non-partial Ui/ controllers (<=600L), UiModalRunner, and Logic service delegations."""
+    android_root = REPO_ROOT / "CavernSamples" / "CavernizeAndroid"
+
+    main_path = android_root / "MainActivity.cs"
+    main_src = main_path.read_text(encoding="utf-8")
+    main_lines = len(main_src.splitlines())
+    assert main_lines <= 500, f"W5: MainActivity.cs must be <= 500L (got {main_lines}L)"
+
+    partials = sorted(p.name for p in android_root.glob("MainActivity.*.cs"))
+    assert len(partials) == 0, f"W5: expected 0 MainActivity.*.cs partial files, found {partials}"
+
+    assert "public sealed class MainActivity : Activity, ICavernizeApp, ILiveBridgeAppHost" in main_src, (
+        "W5: MainActivity.cs must declare public sealed class MainActivity : Activity, ICavernizeApp, ILiveBridgeAppHost"
+    )
+    config_flags = (
+        "ConfigChanges.Orientation",
+        "ConfigChanges.ScreenSize",
+        "ConfigChanges.SmallestScreenSize",
+        "ConfigChanges.ScreenLayout",
+        "ConfigChanges.UiMode",
+        "ConfigChanges.Density",
+        "ConfigChanges.FontScale",
+        "ConfigChanges.LayoutDirection",
+        "ConfigChanges.Keyboard",
+        "ConfigChanges.KeyboardHidden",
+        "ConfigChanges.Navigation",
+        "ConfigChanges.Locale",
+        "ConfigChanges.ColorMode",
+    )
+    for flag in config_flags:
+        assert flag in main_src, f"W5: MainActivity.cs missing {flag}"
+    for lifecycle_method in ("OnConfigurationChanged", "OnSaveInstanceState", "OnTrimMemory", "OnLowMemory"):
+        assert lifecycle_method in main_src, f"W5: MainActivity.cs missing {lifecycle_method}"
+
+    ui_dir = android_root / "Ui"
+    ui_files = sorted(ui_dir.rglob("*.cs"))
+    assert len(ui_files) > 0, "W5: CavernSamples/CavernizeAndroid/Ui/ has no .cs files"
+    for cs_path in ui_files:
+        cs_src = cs_path.read_text(encoding="utf-8")
+        line_count = len(cs_src.splitlines())
+        rel = cs_path.relative_to(android_root).as_posix()
+        assert line_count <= 600, f"W5: {rel} exceeds 600L budget ({line_count}L)"
+        assert not re.search(r"\bpartial\s+class\b", _strip_cs_comments_and_strings(cs_src)), (
+            f"W5: {rel} must not contain partial class declarations"
+        )
+
+    fr_lines = len((ui_dir / "FloatingRecorderController.cs").read_text(encoding="utf-8").splitlines())
+    assert fr_lines <= 450, f"W5: Ui/FloatingRecorderController.cs exceeds 450L ({fr_lines}L)"
+
+    modal_src = (ui_dir / "UiModalRunner.cs").read_text(encoding="utf-8")
+    for tok in ("CanShowModals", "WindowManagerBadTokenException", "DismissAllSync"):
+        assert tok in modal_src, f"W5: Ui/UiModalRunner.cs missing {tok}"
+
+    media_dir = ui_dir / "Media"
+    for media_cs in sorted(media_dir.glob("*.cs")):
+        media_src = media_cs.read_text(encoding="utf-8")
+        rel = media_cs.relative_to(android_root).as_posix()
+        assert "DrainVariantSwapBeforeMutation" not in media_src, f"W5: forbidden DrainVariantSwapBeforeMutation in {rel}"
+        assert "GetAwaiter().GetResult()" not in media_src, f"W5: forbidden GetAwaiter().GetResult() in {rel}"
+
+    coord_src = (android_root / "Services" / "UiStateCoordinator.cs").read_text(encoding="utf-8")
+    assert "BindAppStateStore" in coord_src and "DispatchAsync" in coord_src, (
+        "W5: Services/UiStateCoordinator.cs must include BindAppStateStore and DispatchAsync"
+    )
+
+    for svc_name in (
+        "AudioTagReader.cs",
+        "AutoEqService.cs",
+        "BinauralProfileService.cs",
+        "LosslessTwinDiscoveryService.cs",
+        "AudioQualityAnalyzer.cs",
+        "LyricsService.cs",
+        "OnlineMetadataService.cs",
+    ):
+        svc_src = (android_root / "Services" / svc_name).read_text(encoding="utf-8")
+        assert "Cavernize.Logic" in svc_src, f"W5: Services/{svc_name} must delegate to Cavernize.Logic"
+
+
 PYTHON_CHECKS = [
     ("PY_StudioExportLifecycle_StreamingExportSink_FlacVsLgsr", _py_studio_export_lifecycle_check),
     ("PY_SpatialChoreo_SpatialGovernor_CntcAndMoodDigest", _py_spatial_choreo_cntc_and_mood_check),
@@ -11365,6 +11621,7 @@ PYTHON_CHECKS = [
     ("PY_T44_W3_SqliteBitmapsBatchedSettings_Contracts", _py_stage27_w3_sqlite_bitmaps_batched_settings_contracts),
     ("PY_T47_W4_SERVICE_WORKER_FIREWALL", _py_stage28_w4_service_worker_firewall),
     ("PY_T48_W4_INPROC_PARALLEL_DETERMINISM", _py_stage29_w4_inproc_parallel_determinism),
+    ("PY_T49_W5_THIN_UI_CUTOVER_CONTRACTS", _py_stage49_w5_thin_ui_cutover_contracts),
 ]
 
 SEQUENTIAL_PYTHON_CHECKS = frozenset({

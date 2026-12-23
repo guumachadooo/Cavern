@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Net;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Xml;
@@ -19,7 +20,7 @@ public static partial class MultiFormatLyricsParser {
     [GeneratedRegex(@"^\[offset\s*:\s*([+-]?\d+)\s*\]$", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
     private static partial Regex OffsetTagRegex();
 
-    [GeneratedRegex(@"^\[(?:ar|ti|al|au|by|length|re|ve|tool|id)\s*:[^\]]*\]$", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
+    [GeneratedRegex(@"^\[(?:ar|ti|al|au|by|length|re|ve|tool|id|offset)\s*:[^\]]*\]$", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
     private static partial Regex MetaTagRegex();
 
     [GeneratedRegex(@"\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]", RegexOptions.Compiled)]
@@ -40,6 +41,26 @@ public static partial class MultiFormatLyricsParser {
 
     [GeneratedRegex(@"\s{2,}", RegexOptions.Compiled)]
     private static partial Regex MultiSpaceRegex();
+
+    static readonly Regex TtmlParagraphRegex = new(
+        @"<p\b([^>]*)>([\s\S]*?)</p>",
+        RegexOptions.IgnoreCase | RegexOptions.NonBacktracking,
+        TimeSpan.FromMilliseconds(150));
+
+    static readonly Regex TtmlAttrRegex = new(
+        @"\b(begin|end|dur)\s*=\s*(?:""([^""]*)""|'([^']*)')",
+        RegexOptions.IgnoreCase | RegexOptions.NonBacktracking,
+        TimeSpan.FromMilliseconds(100));
+
+    static readonly Regex TtmlLeafSpanRegex = new(
+        @"<span\b([^>]*)>([^<]*)</span>",
+        RegexOptions.IgnoreCase | RegexOptions.NonBacktracking,
+        TimeSpan.FromMilliseconds(100));
+
+    static readonly Regex TtmlBrRegex = new(
+        @"<br\s*/?>",
+        RegexOptions.IgnoreCase | RegexOptions.NonBacktracking,
+        TimeSpan.FromMilliseconds(100));
 
     /// <summary>Parses <paramref name="rawText"/> into a structured <see cref="LyricsDocument"/>.</summary>
     /// <param name="rawText">Raw lyrics content.</param>
@@ -94,14 +115,7 @@ public static partial class MultiFormatLyricsParser {
                     continue;
                 }
 
-                string? endAttr = p.Attributes().FirstOrDefault(a => a.Name.LocalName.Equals("end", StringComparison.OrdinalIgnoreCase))?.Value;
-                string? durAttr = p.Attributes().FirstOrDefault(a => a.Name.LocalName.Equals("dur", StringComparison.OrdinalIgnoreCase))?.Value;
-                TimeSpan? end = null;
-                if (TryParseClockTimestamp(endAttr, out TimeSpan parsedEnd) && parsedEnd > start) {
-                    end = parsedEnd;
-                } else if (TryParseClockTimestamp(durAttr, out TimeSpan parsedDur) && parsedDur > TimeSpan.Zero) {
-                    end = start + parsedDur;
-                }
+                TimeSpan? end = ParseTtmlEndTimestamp(p, start);
 
                 List<LyricsWordTiming> words = new();
                 StringBuilder textBuilder = new();
@@ -126,9 +140,104 @@ public static partial class MultiFormatLyricsParser {
             lines.Sort(static (a, b) => a.Timestamp.CompareTo(b.Timestamp));
             document = new LyricsDocument(LyricsFormat.Ttml, lines, rawText, IsSynced: true);
             return true;
+        } catch (XmlException) {
+            if (!normalized.Contains("<!DOCTYPE", StringComparison.OrdinalIgnoreCase) &&
+                !normalized.Contains("<!ENTITY", StringComparison.OrdinalIgnoreCase)) {
+                return TryParseTtmlRegexFallback(normalized, rawText, out document);
+            }
+            return false;
         } catch {
             return false;
         }
+    }
+
+    static bool TryParseTtmlRegexFallback(string normalized, string rawText, out LyricsDocument document) {
+        document = default!;
+        try {
+            List<LyricsLine> lines = new();
+            foreach (Match pMatch in TtmlParagraphRegex.Matches(normalized)) {
+                if (!TryParseTtmlAttributes(pMatch.Groups[1].Value, out TimeSpan start, out TimeSpan? end)) {
+                    continue;
+                }
+
+                string inner = pMatch.Groups[2].Value;
+                List<LyricsWordTiming> words = new();
+                foreach (Match spanMatch in TtmlLeafSpanRegex.Matches(inner)) {
+                    if (!TryParseTtmlAttributes(spanMatch.Groups[1].Value, out TimeSpan wordTs, out TimeSpan? wordEnd)) {
+                        continue;
+                    }
+                    string wordText = WebUtility.HtmlDecode(spanMatch.Groups[2].Value).Trim();
+                    if (!string.IsNullOrEmpty(wordText)) {
+                        words.Add(new LyricsWordTiming(wordTs, wordText, wordEnd));
+                    }
+                }
+
+                string withoutBr = TtmlBrRegex.Replace(inner, " ");
+                string stripped = HtmlTagStripRegex().Replace(withoutBr, string.Empty);
+                string lineText = MultiSpaceRegex().Replace(WebUtility.HtmlDecode(stripped).Trim(), " ");
+                if (string.IsNullOrWhiteSpace(lineText)) {
+                    continue;
+                }
+
+                lines.Add(new LyricsLine(
+                    start,
+                    end,
+                    lineText,
+                    words.Count > 0 ? words : null));
+            }
+
+            if (lines.Count == 0) {
+                return false;
+            }
+
+            lines.Sort(static (a, b) => a.Timestamp.CompareTo(b.Timestamp));
+            document = new LyricsDocument(LyricsFormat.Ttml, lines, rawText, IsSynced: true);
+            return true;
+        } catch {
+            return false;
+        }
+    }
+
+    static bool TryParseTtmlAttributes(string attrText, out TimeSpan start, out TimeSpan? end) {
+        start = TimeSpan.Zero;
+        end = null;
+        string? beginRaw = null;
+        string? endRaw = null;
+        string? durRaw = null;
+
+        foreach (Match m in TtmlAttrRegex.Matches(attrText)) {
+            string name = m.Groups[1].Value;
+            string val = m.Groups[2].Success ? m.Groups[2].Value : m.Groups[3].Value;
+            if (name.Equals("begin", StringComparison.OrdinalIgnoreCase)) {
+                beginRaw ??= val;
+            } else if (name.Equals("end", StringComparison.OrdinalIgnoreCase)) {
+                endRaw ??= val;
+            } else if (name.Equals("dur", StringComparison.OrdinalIgnoreCase)) {
+                durRaw ??= val;
+            }
+        }
+
+        if (!TryParseClockTimestamp(beginRaw, out start)) {
+            return false;
+        }
+        if (TryParseClockTimestamp(endRaw, out TimeSpan parsedEnd) && parsedEnd > start) {
+            end = parsedEnd;
+        } else if (TryParseClockTimestamp(durRaw, out TimeSpan parsedDur) && parsedDur > TimeSpan.Zero) {
+            end = start + parsedDur;
+        }
+        return true;
+    }
+
+    static TimeSpan? ParseTtmlEndTimestamp(XElement element, TimeSpan start) {
+        string? endAttr = element.Attributes().FirstOrDefault(a => a.Name.LocalName.Equals("end", StringComparison.OrdinalIgnoreCase))?.Value;
+        string? durAttr = element.Attributes().FirstOrDefault(a => a.Name.LocalName.Equals("dur", StringComparison.OrdinalIgnoreCase))?.Value;
+        if (TryParseClockTimestamp(endAttr, out TimeSpan parsedEnd) && parsedEnd > start) {
+            return parsedEnd;
+        }
+        if (TryParseClockTimestamp(durAttr, out TimeSpan parsedDur) && parsedDur > TimeSpan.Zero) {
+            return start + parsedDur;
+        }
+        return null;
     }
 
     static void ExtractTtmlElementContent(XElement element, List<LyricsWordTiming> words, StringBuilder textBuilder) {
@@ -148,14 +257,18 @@ public static partial class MultiFormatLyricsParser {
                 }
 
                 if (child.Name.LocalName.Equals("span", StringComparison.OrdinalIgnoreCase)) {
-                    string? spanBeginAttr = child.Attributes().FirstOrDefault(a => a.Name.LocalName.Equals("begin", StringComparison.OrdinalIgnoreCase))?.Value;
-                    if (TryParseClockTimestamp(spanBeginAttr, out TimeSpan wordTs)) {
-                        string spanText = child.Value.Trim();
-                        if (!string.IsNullOrEmpty(spanText)) {
-                            words.Add(new LyricsWordTiming(wordTs, spanText));
+                    bool hasNestedSpan = child.Descendants().Any(d => d.Name.LocalName.Equals("span", StringComparison.OrdinalIgnoreCase));
+                    if (!hasNestedSpan) {
+                        string? spanBeginAttr = child.Attributes().FirstOrDefault(a => a.Name.LocalName.Equals("begin", StringComparison.OrdinalIgnoreCase))?.Value;
+                        if (TryParseClockTimestamp(spanBeginAttr, out TimeSpan wordTs)) {
+                            string spanText = child.Value.Trim();
+                            if (!string.IsNullOrEmpty(spanText)) {
+                                TimeSpan? wordEnd = ParseTtmlEndTimestamp(child, wordTs);
+                                words.Add(new LyricsWordTiming(wordTs, spanText, wordEnd));
+                            }
+                            textBuilder.Append(child.Value);
+                            continue;
                         }
-                        textBuilder.Append(child.Value);
-                        continue;
                     }
                 }
 
@@ -323,9 +436,10 @@ public static partial class MultiFormatLyricsParser {
         List<LyricsLine> lines = new(rawLines.Length);
         foreach (string line in rawLines) {
             string trimmed = line.Trim();
-            if (!string.IsNullOrEmpty(trimmed)) {
-                lines.Add(new LyricsLine(TimeSpan.Zero, null, trimmed));
+            if (string.IsNullOrEmpty(trimmed) || MetaTagRegex().IsMatch(trimmed) || OffsetTagRegex().IsMatch(trimmed)) {
+                continue;
             }
+            lines.Add(new LyricsLine(TimeSpan.Zero, null, trimmed));
         }
 
         if (lines.Count == 0) {

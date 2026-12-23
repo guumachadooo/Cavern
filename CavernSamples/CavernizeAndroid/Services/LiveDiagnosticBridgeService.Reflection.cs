@@ -33,93 +33,6 @@ namespace CavernizeAndroid.Services;
 public static partial class LiveDiagnosticBridgeService {
     // ==================== TIER-2 UNRESTRICTED DYNAMIC REFLECTION & SANDBOXED SHELL ====================
 
-    const BindingFlags ReflectAny = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.IgnoreCase;
-
-    static Type ResolveDynamicType(string typeName) {
-        if (string.IsNullOrWhiteSpace(typeName)) {
-            return null;
-        }
-        string clean = typeName.Trim();
-        Type direct = Type.GetType(clean, throwOnError: false, ignoreCase: true);
-        if (direct != null) {
-            return direct;
-        }
-        foreach (Assembly asm in AppDomain.CurrentDomain.GetAssemblies()) {
-            try {
-                Type exact = asm.GetType(clean, throwOnError: false, ignoreCase: true);
-                if (exact != null) {
-                    return exact;
-                }
-            } catch {
-                // Skip dynamic/unreadable assembly
-            }
-        }
-        foreach (Assembly asm in AppDomain.CurrentDomain.GetAssemblies()) {
-            try {
-                Type byShort = asm.GetTypes().FirstOrDefault(t =>
-                    string.Equals(t.Name, clean, StringComparison.OrdinalIgnoreCase) ||
-                    string.Equals(t.FullName, clean, StringComparison.OrdinalIgnoreCase) ||
-                    (t.FullName?.EndsWith("." + clean, StringComparison.OrdinalIgnoreCase) ?? false));
-                if (byShort != null) {
-                    return byShort;
-                }
-            } catch {
-                // Skip assembly load errors
-            }
-        }
-        return null;
-    }
-
-    static (bool ok, object target, Type targetType, string error) ResolveReflectionTarget(
-        ILiveBridgeAppHost host, AppSettingsStore store, string rootName, string typeName, string dotPath) {
-        object current = null;
-        Type currentType = null;
-
-        if (!string.IsNullOrWhiteSpace(rootName)) {
-            if (string.Equals(rootName, "store", StringComparison.OrdinalIgnoreCase)) {
-                current = store;
-            } else if (host != null) {
-                current = host.GetReflectionRoot(rootName);
-            }
-            if (current == null) {
-                return (false, null, null, $"Reflection root '{rootName}' unavailable (ensure MainActivity is open for UI roots).");
-            }
-            currentType = current.GetType();
-        } else if (!string.IsNullOrWhiteSpace(typeName)) {
-            currentType = ResolveDynamicType(typeName);
-            if (currentType == null) {
-                return (false, null, null, $"Type '{typeName}' not found in loaded assemblies.");
-            }
-        } else {
-            return (false, null, null, "Provide either {root} or {type}.");
-        }
-
-        if (string.IsNullOrWhiteSpace(dotPath)) {
-            return (true, current, currentType, "");
-        }
-
-        string[] segments = dotPath.Split('.', StringSplitOptions.RemoveEmptyEntries);
-        foreach (string seg in segments) {
-            if (IsSecretSettingName(seg)) {
-                return (false, null, null, $"Access denied: '{seg}' is a protected secret member.");
-            }
-            PropertyInfo pi = currentType.GetProperty(seg, ReflectAny);
-            if (pi != null && pi.CanRead && pi.GetIndexParameters().Length == 0) {
-                current = pi.GetValue(current);
-                currentType = current?.GetType() ?? pi.PropertyType;
-                continue;
-            }
-            FieldInfo fi = currentType.GetField(seg, ReflectAny);
-            if (fi != null) {
-                current = fi.GetValue(current);
-                currentType = current?.GetType() ?? fi.FieldType;
-                continue;
-            }
-            return (false, null, null, $"Member '{seg}' not found on type '{currentType.FullName}'.");
-        }
-        return (true, current, currentType, "");
-    }
-
     static (bool ok, string output) ExecuteReflectTypes(JsonElement argsEl) {
         string filter = GetArgString(argsEl, "filter", "");
         string asmFilter = GetArgString(argsEl, "assembly", "");
@@ -168,10 +81,10 @@ public static partial class LiveDiagnosticBridgeService {
         string path = GetArgString(argsEl, "path", "");
         string filter = GetArgString(argsEl, "filter", "");
         bool includeNonPublic = GetArgBool(argsEl, "includeNonPublic", true);
-        bool uiThread = GetArgBool(argsEl, "uiThread", false);
+        bool uiThread = GetArgBool(argsEl, "uiThread", LiveBridgeReflectionHelper.IsUiReflectionRoot(rootName));
 
         (bool ok, string output) Work() {
-            (bool resolved, _, Type t, string err) = ResolveReflectionTarget(host, store, rootName, typeName, path);
+            (bool resolved, _, Type t, string err) = LiveBridgeReflectionHelper.ResolveReflectionTarget(host, store, rootName, typeName, path, IsSecretSettingName);
             if (!resolved || t == null) {
                 return (false, err);
             }
@@ -202,10 +115,10 @@ public static partial class LiveDiagnosticBridgeService {
         string rootName = GetArgString(argsEl, "root", "");
         string typeName = GetArgString(argsEl, "type", "");
         string path = GetArgString(argsEl, "path", "");
-        bool uiThread = GetArgBool(argsEl, "uiThread", string.Equals(rootName, "activity", StringComparison.OrdinalIgnoreCase));
+        bool uiThread = GetArgBool(argsEl, "uiThread", LiveBridgeReflectionHelper.IsUiReflectionRoot(rootName));
 
         (bool ok, string output) Work() {
-            (bool resolved, object val, Type t, string err) = ResolveReflectionTarget(host, store, rootName, typeName, path);
+            (bool resolved, object val, Type t, string err) = LiveBridgeReflectionHelper.ResolveReflectionTarget(host, store, rootName, typeName, path, IsSecretSettingName);
             if (!resolved) {
                 return (false, err);
             }
@@ -216,11 +129,11 @@ public static partial class LiveDiagnosticBridgeService {
             : Work();
     }
 
-    static async Task<(bool ok, string output)> ExecuteReflectSetAsync(ILiveBridgeAppHost host, AppSettingsStore store, JsonElement argsEl) {
+    static async Task<(bool ok, string output)> ExecuteReflectSetAsync(Context context, ILiveBridgeAppHost host, AppSettingsStore store, JsonElement argsEl) {
         string rootName = GetArgString(argsEl, "root", "");
         string typeName = GetArgString(argsEl, "type", "");
         string path = GetArgString(argsEl, "path", "");
-        bool uiThread = GetArgBool(argsEl, "uiThread", string.Equals(rootName, "activity", StringComparison.OrdinalIgnoreCase));
+        bool uiThread = GetArgBool(argsEl, "uiThread", LiveBridgeReflectionHelper.IsUiReflectionRoot(rootName));
         if (string.IsNullOrWhiteSpace(path) || argsEl.ValueKind != JsonValueKind.Object || !argsEl.TryGetProperty("value", out JsonElement valEl)) {
             return (false, "reflect_set requires {root|type, path, value}.");
         }
@@ -233,21 +146,29 @@ public static partial class LiveDiagnosticBridgeService {
             if (IsSecretSettingName(leaf)) {
                 return (false, $"Rejected: '{leaf}' is a protected secret member.");
             }
-            (bool resolved, object target, Type t, string err) = ResolveReflectionTarget(host, store, rootName, typeName, parentPath);
+            (bool resolved, object target, Type t, string err) = LiveBridgeReflectionHelper.ResolveReflectionTarget(host, store, rootName, typeName, parentPath, IsSecretSettingName);
             if (!resolved || t == null) {
                 return (false, err);
             }
-            PropertyInfo pi = t.GetProperty(leaf, ReflectAny);
-            if (pi != null && pi.CanWrite) {
-                object converted = ConvertDynamicArg(clonedVal, pi.PropertyType, null, host, store);
-                pi.SetValue(target, converted);
-                return (true, $"Set {t.Name}.{pi.Name} = {converted ?? "null"}");
+            if (target == null && (!string.IsNullOrWhiteSpace(parentPath) || !string.IsNullOrWhiteSpace(rootName))) {
+                return (false, $"Parent target '{parentPath}' evaluated to null; cannot set '{leaf}'.");
             }
-            FieldInfo fi = t.GetField(leaf, ReflectAny);
-            if (fi != null && !fi.IsInitOnly && !fi.IsLiteral) {
-                object converted = ConvertDynamicArg(clonedVal, fi.FieldType, null, host, store);
-                fi.SetValue(target, converted);
-                return (true, $"Set {t.Name}.{fi.Name} = {converted ?? "null"}");
+            object[] candidates = target == null ? [null] : LiveBridgeReflectionHelper.EnumerateReflectionCandidates(target).ToArray();
+            foreach (object cand in candidates) {
+                Type candType = cand?.GetType() ?? t;
+                BindingFlags flags = cand == null ? LiveBridgeReflectionHelper.ReflectStatic : LiveBridgeReflectionHelper.ReflectAny;
+                PropertyInfo pi = LiveBridgeReflectionHelper.FindPropertySafe(candType, leaf, flags, requireWritable: true);
+                if (pi != null) {
+                    object converted = ConvertDynamicArg(clonedVal, pi.PropertyType, context, host, store);
+                    pi.SetValue(pi.SetMethod?.IsStatic == true ? null : cand, converted);
+                    return (true, $"Set {candType.Name}.{pi.Name} = {converted ?? "null"}");
+                }
+                FieldInfo fi = LiveBridgeReflectionHelper.FindFieldSafe(candType, leaf, flags, requireWritable: true);
+                if (fi != null) {
+                    object converted = ConvertDynamicArg(clonedVal, fi.FieldType, context, host, store);
+                    fi.SetValue(fi.IsStatic ? null : cand, converted);
+                    return (true, $"Set {candType.Name}.{fi.Name} = {converted ?? "null"}");
+                }
             }
             return (false, $"Writable property/field '{leaf}' not found on '{t.FullName}'.");
         }
@@ -256,12 +177,13 @@ public static partial class LiveDiagnosticBridgeService {
             : Work();
     }
 
-    static async Task<(bool ok, string output)> ExecuteReflectInvokeAsync(Context context, ILiveBridgeAppHost host, AppSettingsStore store, JsonElement argsEl) {
+    static async Task<(bool ok, string output)> ExecuteReflectInvokeAsync(Context context, ILiveBridgeAppHost host, AppSettingsStore store, JsonElement argsEl, CancellationToken ct) {
         string rootName = GetArgString(argsEl, "root", "");
         string typeName = GetArgString(argsEl, "type", "");
         string path = GetArgString(argsEl, "path", "");
         string methodName = GetArgString(argsEl, "method", "");
-        bool uiThread = GetArgBool(argsEl, "uiThread", string.Equals(rootName, "activity", StringComparison.OrdinalIgnoreCase));
+        bool uiThread = GetArgBool(argsEl, "uiThread", LiveBridgeReflectionHelper.IsUiReflectionRoot(rootName));
+        int timeoutSec = GetArgInt(argsEl, "timeoutSec", 15, 1, 60);
         if (string.IsNullOrWhiteSpace(methodName)) {
             return (false, "reflect_invoke requires {root|type, method, args?:[]}.");
         }
@@ -280,53 +202,88 @@ public static partial class LiveDiagnosticBridgeService {
         bool invokeOk = false;
 
         (bool ok, string output) InvokeCore() {
-            (bool resolved, object target, Type t, string err) = ResolveReflectionTarget(host, store, rootName, typeName, path);
+            (bool resolved, object target, Type t, string err) = LiveBridgeReflectionHelper.ResolveReflectionTarget(host, store, rootName, typeName, path, IsSecretSettingName);
             if (!resolved || t == null) {
                 invokeError = err;
                 return (false, err);
             }
-            MethodInfo[] candidates = t.GetMethods(ReflectAny)
-                .Where(m => string.Equals(m.Name, methodName, StringComparison.OrdinalIgnoreCase) && !m.IsGenericMethodDefinition)
-                .ToArray();
-            if (candidates.Length == 0) {
-                invokeError = $"Method '{methodName}' not found on '{t.FullName}'.";
+            if (target == null && (!string.IsNullOrWhiteSpace(path) || !string.IsNullOrWhiteSpace(rootName))) {
+                invokeError = $"Target '{path}' evaluated to null; cannot invoke '{methodName}'.";
                 return (false, invokeError);
             }
-
+            object invokeTarget = null;
             MethodInfo chosen = null;
             object[] finalArgs = null;
-            foreach (MethodInfo m in candidates) {
-                ParameterInfo[] ps = m.GetParameters();
-                int reqCount = ps.Count(p => !p.HasDefaultValue);
-                if (rawArgs.Count < reqCount || rawArgs.Count > ps.Length) {
-                    continue;
-                }
-                try {
-                    object[] converted = new object[ps.Length];
-                    for (int i = 0; i < ps.Length; i++) {
-                        converted[i] = i < rawArgs.Count
-                            ? ConvertDynamicArg(rawArgs[i], ps[i].ParameterType, context, host, store)
-                            : ps[i].DefaultValue;
+            int bestScore = int.MinValue;
+            int bestDepth = -1;
+            bool anyNameMatch = false;
+            int candOrder = 0;
+            foreach (object cand in target == null ? new object[] { null } : LiveBridgeReflectionHelper.EnumerateReflectionCandidates(target)) {
+                Type candType = cand?.GetType() ?? t;
+                BindingFlags flags = cand == null ? LiveBridgeReflectionHelper.ReflectStatic : LiveBridgeReflectionHelper.ReflectAny;
+                foreach (MethodInfo m in candType.GetMethods(flags)) {
+                    if (!string.Equals(m.Name, methodName, StringComparison.OrdinalIgnoreCase) || m.IsGenericMethodDefinition) {
+                        continue;
                     }
-                    chosen = m;
-                    finalArgs = converted;
-                    break;
-                } catch {
-                    // Try next overload
+                    anyNameMatch = true;
+                    ParameterInfo[] ps = m.GetParameters();
+                    if (rawArgs.Count > ps.Length) {
+                        continue;
+                    }
+                    bool signatureOk = true;
+                    for (int i = 0; i < ps.Length; i++) {
+                        if (ps[i].ParameterType.IsByRef || (i >= rawArgs.Count && !ps[i].HasDefaultValue)) {
+                            signatureOk = false;
+                            break;
+                        }
+                    }
+                    if (!signatureOk) {
+                        continue;
+                    }
+                    try {
+                        object[] converted = new object[ps.Length];
+                        int score = (ps.Length == rawArgs.Count ? 1000 : -50 * (ps.Length - rawArgs.Count)) - (candOrder * 25);
+                        for (int i = 0; i < ps.Length; i++) {
+                            if (i < rawArgs.Count) {
+                                converted[i] = ConvertDynamicArg(rawArgs[i], ps[i].ParameterType, context, host, store);
+                                score += LiveBridgeReflectionHelper.ScoreJsonArgMatch(rawArgs[i], ps[i].ParameterType);
+                            } else {
+                                converted[i] = ps[i].DefaultValue;
+                            }
+                        }
+                        int depth = LiveBridgeReflectionHelper.GetTypeHierarchyDepth(m.DeclaringType);
+                        if (chosen == null || score > bestScore || (score == bestScore && depth > bestDepth)) {
+                            chosen = m;
+                            invokeTarget = cand;
+                            finalArgs = converted;
+                            bestScore = score;
+                            bestDepth = depth;
+                        }
+                    } catch {
+                        // Try next overload
+                    }
                 }
+                candOrder++;
+            }
+            if (!anyNameMatch) {
+                invokeError = $"Method '{methodName}' not found on '{t.FullName}'.";
+                return (false, invokeError);
             }
             if (chosen == null) {
                 invokeError = $"No matching overload for {t.Name}.{methodName} accepting {rawArgs.Count} arg(s).";
                 return (false, invokeError);
             }
-            invokedResult = chosen.Invoke(chosen.IsStatic ? null : target, finalArgs);
+            invokedResult = chosen.Invoke(chosen.IsStatic ? null : invokeTarget, finalArgs);
             invokeOk = true;
             return (true, "invoked");
         }
 
         try {
             if (uiThread && host != null) {
-                await host.ExecuteOnUiThreadReflectAsync(InvokeCore).ConfigureAwait(false);
+                (bool uiOk, string uiOut) = await host.ExecuteOnUiThreadReflectAsync(InvokeCore).ConfigureAwait(false);
+                if (!uiOk && !invokeOk) {
+                    return (false, !string.IsNullOrWhiteSpace(invokeError) ? invokeError : (!string.IsNullOrWhiteSpace(uiOut) ? uiOut : "Reflection invocation failed."));
+                }
             } else {
                 InvokeCore();
             }
@@ -334,14 +291,23 @@ public static partial class LiveDiagnosticBridgeService {
                 return (false, invokeError ?? "Reflection invocation failed.");
             }
             if (invokedResult is Task task) {
-                await task.ConfigureAwait(false);
-                Type taskType = task.GetType();
-                if (taskType.IsGenericType) {
-                    PropertyInfo resProp = taskType.GetProperty("Result");
-                    invokedResult = resProp?.GetValue(task);
+                using CancellationTokenSource waitCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                waitCts.CancelAfter(TimeSpan.FromSeconds(timeoutSec));
+                try {
+                    await task.WaitAsync(waitCts.Token).ConfigureAwait(false);
+                } catch (System.OperationCanceledException) {
+                    _ = task.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+                    return (false, ct.IsCancellationRequested ? "reflect_invoke cancelled." : $"reflect_invoke task timed out after {timeoutSec}s.");
+                }
+                Type genericTask = LiveBridgeReflectionHelper.FindGenericTaskType(task.GetType());
+                if (genericTask != null && genericTask.GetGenericArguments()[0].Name != "VoidTaskResult") {
+                    invokedResult = genericTask.GetProperty("Result")?.GetValue(task);
                 } else {
                     invokedResult = "Task completed (void)";
                 }
+            }
+            if (uiThread && host != null) {
+                return await host.ExecuteOnUiThreadReflectAsync(() => (true, FormatReflectedValue(invokedResult, invokedResult?.GetType()))).ConfigureAwait(false);
             }
             return (true, FormatReflectedValue(invokedResult, invokedResult?.GetType()));
         } catch (TargetInvocationException tie) {
@@ -353,27 +319,44 @@ public static partial class LiveDiagnosticBridgeService {
     }
 
     static object ConvertDynamicArg(JsonElement el, Type targetType, Context context, ILiveBridgeAppHost host, AppSettingsStore store) {
+        if (targetType.IsByRef) {
+            throw new NotSupportedException($"ByRef parameter '{targetType.Name}' is not supported.");
+        }
+        bool acceptsNull = !targetType.IsValueType || Nullable.GetUnderlyingType(targetType) != null;
         if (el.ValueKind == JsonValueKind.Null) {
+            if (!acceptsNull) throw new InvalidCastException($"Cannot pass null to {targetType.Name}.");
             return null;
         }
         if (el.ValueKind == JsonValueKind.String) {
             string s = el.GetString() ?? "";
-            if (s == "$null") return null;
-            if (s == "$context") return context;
-            if (s == "$activity") return host;
-            if (s == "$store") return store;
+            if (s == "$null") {
+                if (!acceptsNull) throw new InvalidCastException($"Cannot pass $null to {targetType.Name}.");
+                return null;
+            }
+            if (s is "$context" or "$activity" or "$store") {
+                object resolved = s == "$context" ? context : (s == "$activity" ? host?.GetReflectionRoot("activity") : store);
+                if (resolved == null) {
+                    if (!acceptsNull) throw new InvalidCastException($"Token {s} is null for {targetType.Name}.");
+                    return null;
+                }
+                if (!targetType.IsInstanceOfType(resolved)) {
+                    throw new InvalidCastException($"Token {s} ({resolved.GetType().Name}) is not assignable to {targetType.Name}.");
+                }
+                return resolved;
+            }
         }
         Type underlying = Nullable.GetUnderlyingType(targetType) ?? targetType;
         if (underlying.IsEnum) {
-            return el.ValueKind == JsonValueKind.String
-                ? Enum.Parse(underlying, el.GetString()!, ignoreCase: true)
-                : Enum.ToObject(underlying, el.GetInt32());
+            return LiveBridgeReflectionHelper.ParseEnumValue(el, underlying);
         }
         if (IsSimpleSettingType(underlying)) {
             return ConvertJsonToType(el, underlying);
         }
         if (underlying == typeof(CancellationToken)) {
-            return CancellationToken.None;
+            if (el.ValueKind == JsonValueKind.String && (el.GetString() is "" or "$none" or "$ct" or "none")) {
+                return CancellationToken.None;
+            }
+            throw new InvalidCastException("CancellationToken argument only accepts null, \"\", or \"$none\".");
         }
         return JsonSerializer.Deserialize(el.GetRawText(), underlying);
     }
@@ -383,10 +366,10 @@ public static partial class LiveDiagnosticBridgeService {
             return "null";
         }
         Type actual = val.GetType();
-        if (IsSimpleSettingType(actual) || actual.IsEnum) {
-            return JsonSerializer.Serialize(new { type = actual.FullName, value = val }, new JsonSerializerOptions { WriteIndented = true });
-        }
         try {
+            if (IsSimpleSettingType(actual) || actual.IsEnum) {
+                return JsonSerializer.Serialize(new { type = actual.FullName, value = val }, BridgeJsonOpts);
+            }
             if (val is System.Collections.IEnumerable enumerable && val is not string) {
                 List<string> items = [];
                 int n = 0;
@@ -397,7 +380,7 @@ public static partial class LiveDiagnosticBridgeService {
                     }
                     items.Add(item?.ToString() ?? "null");
                 }
-                return JsonSerializer.Serialize(new { type = actual.FullName, count = items.Count, items }, new JsonSerializerOptions { WriteIndented = true });
+                return JsonSerializer.Serialize(new { type = actual.FullName, count = items.Count, items }, BridgeJsonOpts);
             }
             Dictionary<string, string> snap = new(StringComparer.Ordinal);
             foreach (PropertyInfo p in actual.GetProperties(BindingFlags.Public | BindingFlags.Instance).Take(40)) {
@@ -415,7 +398,7 @@ public static partial class LiveDiagnosticBridgeService {
                 type = actual.FullName,
                 toString = val.ToString(),
                 properties = snap.Count > 0 ? snap : null
-            }, new JsonSerializerOptions { WriteIndented = true });
+            }, BridgeJsonOpts);
         } catch {
             return $"{t?.FullName ?? actual.FullName}: {val}";
         }
@@ -453,16 +436,22 @@ public static partial class LiveDiagnosticBridgeService {
         using CancellationTokenSource timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeoutCts.CancelAfter(TimeSpan.FromSeconds(timeoutSec));
 
-        Task<string> outTask = proc.StandardOutput.ReadToEndAsync(timeoutCts.Token);
-        Task<string> errTask = proc.StandardError.ReadToEndAsync(timeoutCts.Token);
+        Task<string> outTask = LiveBridgeReflectionHelper.ReadBoundedAsync(proc.StandardOutput, 52_000, timeoutCts.Token);
+        Task<string> errTask = LiveBridgeReflectionHelper.ReadBoundedAsync(proc.StandardError, 20_000, timeoutCts.Token);
+        string stdout;
+        string stderr;
         try {
             await proc.WaitForExitAsync(timeoutCts.Token).ConfigureAwait(false);
+            stdout = await outTask.ConfigureAwait(false);
+            stderr = await errTask.ConfigureAwait(false);
         } catch (System.OperationCanceledException) {
             try { proc.Kill(entireProcessTree: true); } catch { }
-            return (false, $"shell_exec timed out after {timeoutSec}s.");
+            try { await proc.WaitForExitAsync(CancellationToken.None).WaitAsync(TimeSpan.FromMilliseconds(500)).ConfigureAwait(false); } catch { }
+            try { await Task.WhenAny(Task.WhenAll(outTask, errTask), Task.Delay(250)).ConfigureAwait(false); } catch { }
+            _ = outTask.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+            _ = errTask.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+            return (false, ct.IsCancellationRequested ? "shell_exec cancelled by caller." : $"shell_exec timed out after {timeoutSec}s.");
         }
-        string stdout = await outTask.ConfigureAwait(false);
-        string stderr = await errTask.ConfigureAwait(false);
         return (proc.ExitCode == 0, JsonSerializer.Serialize(new {
             exitCode = proc.ExitCode,
             cwd,

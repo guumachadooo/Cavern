@@ -7,6 +7,8 @@ using System.Text.Json;
 using Android.Content;
 using Android.Media;
 
+using Cavernize.Logic.Spatial;
+
 using IOFile = System.IO.File;
 using IOPath = System.IO.Path;
 
@@ -1077,11 +1079,11 @@ public static partial class AudioQualityAnalyzer {
                 int l = BinaryPrimitives.ReadInt32LittleEndian(raw.AsSpan(off, 4));
                 int r = BinaryPrimitives.ReadInt32LittleEndian(raw.AsSpan(off + 4, 4));
                 // In s32le, true 24-bit occupies top 24 bits (bits 8..31); fake 24-bit (16-bit padded) has bottom 16 bits == 0
-                if (Math.Abs(l) > 65536) {
+                if (l < -65536 || l > 65536) {
                     nonSilent++;
                     if ((l & 0xFFFF) == 0) zero16Lsb++;
                 }
-                if (Math.Abs(r) > 65536) {
+                if (r < -65536 || r > 65536) {
                     nonSilent++;
                     if ((r & 0xFFFF) == 0) zero16Lsb++;
                 }
@@ -1367,7 +1369,7 @@ public static partial class AudioQualityAnalyzer {
                 frameEnergy += v * v;
             }
             if (frameEnergy < 1e-5) continue;
-            Radix2Fft(re, im);
+            MixedRadixFft.Transform(re, im, fftSize, inverse: false);
             for (int k = 1; k < half; k++) {
                 powerAvg[k] += re[k] * re[k] + im[k] * im[k];
             }
@@ -1430,41 +1432,6 @@ public static partial class AudioQualityAnalyzer {
             }
         }
         cutoffHz = Math.Clamp(detectedCutoff, 8000, sr / 2);
-    }
-
-    static void Radix2Fft(double[] re, double[] im) {
-        int n = re.Length;
-        for (int i = 1, j = 0; i < n; i++) {
-            int bit = n >> 1;
-            for (; (j & bit) != 0; bit >>= 1) j ^= bit;
-            j ^= bit;
-            if (i < j) {
-                (re[i], re[j]) = (re[j], re[i]);
-                (im[i], im[j]) = (im[j], im[i]);
-            }
-        }
-        for (int len = 2; len <= n; len <<= 1) {
-            double ang = -2.0 * Math.PI / len;
-            double wlenRe = Math.Cos(ang);
-            double wlenIm = Math.Sin(ang);
-            int halfLen = len >> 1;
-            for (int i = 0; i < n; i += len) {
-                double wRe = 1.0, wIm = 0.0;
-                for (int j = 0; j < halfLen; j++) {
-                    int u = i + j;
-                    int v = u + halfLen;
-                    double tRe = re[v] * wRe - im[v] * wIm;
-                    double tIm = re[v] * wIm + im[v] * wRe;
-                    re[v] = re[u] - tRe;
-                    im[v] = im[u] - tIm;
-                    re[u] += tRe;
-                    im[u] += tIm;
-                    double nextRe = wRe * wlenRe - wIm * wlenIm;
-                    wIm = wRe * wlenIm + wIm * wlenRe;
-                    wRe = nextRe;
-                }
-            }
-        }
     }
 
     static string ResolveSafeFfmpegPath(Context ctx, string ffmpegPath) {

@@ -20,7 +20,76 @@
     "warn_lines_all": 2000,
     "fail_lines": 2000,
     "split_target_lines": 1800,
-    "monolith_baseline": {}
+    "monolith_baseline": {},
+    "partial_class_ratchet": {
+      "enabled": true,
+      "ratchet_enabled": true,
+      "max_partials": 6,
+      "max_lines": 1800,
+      "max_fields": 0,
+      "baseline": {
+        "AndroidAudioOutput": {
+          "lines": 3476,
+          "partials": 3
+        },
+        "AndroidStrings": {
+          "lines": 4863,
+          "partials": 4
+        },
+        "AppSettingsStore": {
+          "lines": 2776,
+          "partials": 3
+        },
+        "AudioQualityAnalyzer": {
+          "lines": 2116,
+          "partials": 2
+        },
+        "EnhancedAC3Body": {
+          "lines": 2731,
+          "partials": 16
+        },
+        "Layer1AudioForensics": {
+          "lines": 3248,
+          "partials": 2
+        },
+        "LiveDiagnosticBridgeService": {
+          "lines": 3280,
+          "partials": 4
+        },
+        "MediaLibraryService": {
+          "lines": 2347,
+          "partials": 2
+        },
+        "NativeOnnxRuntimeBridge": {
+          "lines": 2236,
+          "partials": 3
+        },
+        "OneUiTheme": {
+          "lines": 2083,
+          "partials": 2
+        },
+        "QMath": {
+          "lines": 942,
+          "partials": 8
+        },
+        "RealtimePlayerEngine": {
+          "lines": 4018,
+          "partials": 3
+        },
+        "RoomSimulatorView": {
+          "lines": 2303,
+          "partials": 2
+        },
+        "SpatialChoreoTrack": {
+          "lines": 3248,
+          "partials": 2
+        },
+        "StudioBatchExporter": {
+          "lines": 3715,
+          "partials": 4
+        }
+      }
+    }
   },
   "memory_weight_limits": {
     "project_history_max_lines": 150,
@@ -178,7 +247,7 @@
       "AGENTS.md",
       "CavernSamples/CavernizeAndroid/AGENTS.md"
     ],
-    "message": "Memory Feedback Reminder: multiple code files are modified in this commit without a recent update to `.agents/docs/PROJECT_HISTORY.md` or `.agents/docs/BUILD_LESSONS.md`. If this cycle fixed a non-obvious bug/build error, prepend a 1–4 line summary in `PROJECT_HISTORY.md` && run `python3 -B .agents/plugins/dynamic-fractal-planner/scripts/plan_tool.py learn` to capture any new timeless build lesson (version-agnostic + dynamic lookup) before committing — or retry `git commit` if N/A."
+    "message": "Memory Feedback Reminder: multiple code files are modified in this commit without a recent update to `.agents/docs/PROJECT_HISTORY.md` or `.agents/docs/BUILD_LESSONS.md`. If this cycle fixed a non-obvious bug/build error, prepend a 1\u20134 line summary in `PROJECT_HISTORY.md` && run `python3 -B .agents/plugins/dynamic-fractal-planner/scripts/plan_tool.py learn` to capture any new timeless build lesson (version-agnostic + dynamic lookup) before committing \u2014 or retry `git commit` if N/A."
   },
   "file_guards": [
     {
@@ -570,9 +639,9 @@
         "oneui",
         "ui",
         "layout",
-        "botão",
+        "bot\u00e3o",
         "botoes",
-        "botões",
+        "bot\u00f5es",
         "button*",
         "aba",
         "abas",
@@ -586,14 +655,14 @@
         "switch*",
         "modal",
         "dialog*",
-        "ícone*",
+        "\u00edcone*",
         "icone*",
         "icon*",
         "fonte*",
         "font*",
         "lyrics",
         "letra*",
-        "animaç*",
+        "anima\u00e7*",
         "animac*",
         "animat*",
         "canvas",
@@ -605,7 +674,7 @@
         "cor",
         "cores",
         "color*",
-        "traduç*",
+        "tradu\u00e7*",
         "traduc*",
         "pt-br",
         "androidstrings*",
@@ -740,11 +809,11 @@
         "targetsdk*",
         "filesdir",
         "ndk",
-        "binário*",
+        "bin\u00e1rio*",
         "binario*",
         "binary",
         "permiss*",
-        "notificaç*",
+        "notifica\u00e7*",
         "notificac*",
         "notification*",
         "mediasession",
@@ -803,9 +872,9 @@
       "keywords": [
         "biblioteca",
         "library",
-        "álbum",
+        "\u00e1lbum",
         "album",
-        "álbuns",
+        "\u00e1lbuns",
         "artista*",
         "artist*",
         "faixa*",
@@ -860,7 +929,7 @@
         "buildandroid*",
         "ota",
         "appupdate*",
-        "versão",
+        "vers\u00e3o",
         "versao",
         "version*",
         "commit",

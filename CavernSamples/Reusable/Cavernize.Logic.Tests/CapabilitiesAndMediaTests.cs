@@ -357,6 +357,79 @@ public sealed class CapabilitiesAndMediaTests {
     }
 
     [Fact]
+    public void MultiFormatLyricsParser_TtmlNestedSpans_XmlExceptionFallback_AndPlainHeaderStrip() {
+        const string nestedTtml =
+            "<tt xmlns:ttm=\"http://www.w3.org/ns/ttml#metadata\"><body><div><p begin=\"1.0s\" end=\"4.0s\"><span begin=\"1.0s\" ttm:role=\"x-bg\"><span begin=\"1.1s\" end=\"1.4s\">ooh</span> <span begin=\"1.5s\" dur=\"0.3s\">yeah</span></span></p></div></body></tt>";
+        LyricsDocument nested = MultiFormatLyricsParser.Parse(nestedTtml, "ttml");
+        Assert.Equal(LyricsFormat.Ttml, nested.Format);
+        Assert.Single(nested.Lines);
+        Assert.Equal(2, nested.Lines[0].WordTimings!.Count);
+        Assert.Equal("ooh", nested.Lines[0].WordTimings![0].Text);
+        Assert.Equal(TimeSpan.FromSeconds(1.4), nested.Lines[0].WordTimings![0].EndTimestamp);
+        Assert.Equal("yeah", nested.Lines[0].WordTimings![1].Text);
+        Assert.Equal(TimeSpan.FromSeconds(1.8), nested.Lines[0].WordTimings![1].EndTimestamp);
+
+        const string unescapedFragment = "<p begin=\"1.0s\" end=\"3.0s\">Rock & Roll</p>\n<p begin=\"4.0s\" dur=\"1.5s\">Night &amp; Day</p>";
+        LyricsDocument fragment = MultiFormatLyricsParser.Parse(unescapedFragment, "ttml");
+        Assert.Equal(LyricsFormat.Ttml, fragment.Format);
+        Assert.Equal(2, fragment.Lines.Count);
+        Assert.Equal("Rock & Roll", fragment.Lines[0].Text);
+        Assert.Equal("Night & Day", fragment.Lines[1].Text);
+        Assert.Equal(TimeSpan.FromSeconds(5.5), fragment.Lines[1].EndTimestamp);
+
+        LyricsDocument plain = MultiFormatLyricsParser.Parse("[ar:Artist]\n[ti:Title]\n[al:Album]\n[by:Author]\n[offset:+200]\nActual lyric line");
+        Assert.Equal(LyricsFormat.Plain, plain.Format);
+        Assert.Single(plain.Lines);
+        Assert.Equal("Actual lyric line", plain.Lines[0].Text);
+    }
+
+    [Fact]
+    public async Task Lrclib_SkipsGetWithoutArtist_And_OnlineArtworkProvider_UsesConfigurableLimit() {
+        FakeHttpTransport lyricsHttp = new(url => """[{"instrumental":false,"syncedLyrics":"[00:02.00]Found"}]""");
+        LrclibLyricsProvider lrclib = new(lyricsHttp);
+        LyricsDocument? doc = await lrclib.FetchLyricsAsync(new LyricsQuery("Track", null, "Album", 180));
+
+        Assert.NotNull(doc);
+        Assert.Single(lyricsHttp.RequestedUrls);
+        Assert.Contains("/api/search?", lyricsHttp.RequestedUrls[0], StringComparison.Ordinal);
+
+        byte[] pngBytes = { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x01 };
+        FakeHttpTransport defaultArtworkHttp = new(
+            _ => """{"results":[{"trackName":"Track","artistName":"Artist","collectionName":"Album","artworkUrl100":"https://cdn.example.com/art/100x100bb.jpg"}]}""",
+            _ => pngBytes);
+        OnlineArtworkProvider defaultArtwork = new(defaultArtworkHttp);
+        _ = await defaultArtwork.FetchArtworkAsync(new ArtworkQuery("Track", "Artist", "Album"));
+        Assert.Contains("&limit=8", defaultArtworkHttp.RequestedUrls[0], StringComparison.Ordinal);
+
+        FakeHttpTransport customArtworkHttp = new(
+            _ => """{"results":[{"trackName":"Track","artistName":"Artist","collectionName":"Album","artworkUrl100":"https://cdn.example.com/art/100x100bb.jpg"}]}""",
+            _ => pngBytes);
+        OnlineArtworkProvider customArtwork = new(customArtworkHttp, searchLimit: 12);
+        _ = await customArtwork.FetchArtworkAsync(new ArtworkQuery("Track", "Artist", "Album"));
+        Assert.Contains("&limit=12", customArtworkHttp.RequestedUrls[0], StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ContainerTagReader_OutOfRangeBinaryGnreAtom_DoesNotWriteGarbage() {
+        byte[] ftypPayload = Encoding.ASCII.GetBytes("M4A \0\0\0\0M4A ");
+        byte[] ilstBox = WrapMp4Box(
+            "ilst",
+            BuildMp4DataAtom("gnre", 0u, new byte[] { 0x00, 0x00 }),
+            BuildMp4DataAtom("gnre", 0u, new byte[] { 0x01, 0x2C }));
+        byte[] moovBox = WrapMp4Box("moov", WrapMp4Box("udta", WrapMp4Box("meta", new byte[4], ilstBox)));
+
+        using MemoryStream ms = new();
+        using (BinaryWriter bw = new(ms, Encoding.Latin1, leaveOpen: true)) {
+            WriteMp4Box(bw, "ftyp", ftypPayload);
+            bw.Write(moovBox);
+        }
+        ms.Position = 0;
+
+        AudioContainerTags tags = ContainerTagReader.Read(ms, "genre.m4a");
+        Assert.Null(tags.Genre);
+    }
+
+    [Fact]
     public void ContainerTagReader_ReadsSyntheticMp4M4aBoxesAndMetadata() {
         using MemoryStream ms = BuildSyntheticMp4M4a(
             timescale: 1000,

@@ -3,10 +3,12 @@ using System.Text;
 
 using Android.Content;
 
+using Cavern.Filters;
 using Cavern.Format;
 using Cavern.Virtualizer;
 using Cavern.Waveforms;
 
+using Cavernize.Logic.DspRouting;
 using Cavernize.Logic.Spatial;
 
 using CavernizeAndroid.Language;
@@ -73,195 +75,55 @@ public static class BinauralProfileService {
     /// <summary>
     /// Official laboratory distance progression measured on the same TH Köln Neumann KU100 DFC setup.
     /// </summary>
-    public static readonly (string ProfileId, float Meters, string ShortLabel)[] ThKolnDistanceSeries = [
-        ("thk_ku100_nf050", 0.50f, "0.50 m"),
-        ("thk_ku100_nf075", 0.75f, "0.75 m"),
-        ("thk_ku100_nf100", 1.00f, "1.00 m"),
-        ("thk_ku100_nf150", 1.50f, "1.50 m"),
-        ("thk_ku100_ff_dfc", 3.25f, "3.25 m")
-    ];
+    public static readonly (string ProfileId, float Meters, string ShortLabel)[] ThKolnDistanceSeries =
+        [.. BinauralProfileCatalog.ThKolnDistanceSeries];
 
     /// <summary>
     /// Complete catalog of official and built-in binaural profiles (Min-Phase + ITD is now a universal toggle).
     /// </summary>
-    public static IReadOnlyList<BinauralProfileInfo> Profiles { get; } = [
-        // SADIE II — D1 (Neumann KU100, Apache 2.0)
-        new BinauralProfileInfo {
-            Id = "sadie_d1_dfc",
-            Group = BinauralProfileGroup.SadieD1,
-            TitleKey = "ProfSadieD1Dfc",
-            SubtitleKey = "ProfSadieD1DfcSub",
-            ShortBadge = "KU100 DFC",
-            AssetFile = "sadie_d1_dfc.chrir",
-            ReferenceDistanceMeters = 1.20f
-        },
-        new BinauralProfileInfo {
-            Id = "sadie_d1_brir",
-            Group = BinauralProfileGroup.SadieD1,
-            TitleKey = "ProfSadieD1Brir",
-            SubtitleKey = "ProfSadieD1BrirSub",
-            ShortBadge = "KU100 BRIR",
-            AssetFile = "sadie_d1_brir.chrirz",
-            ReferenceDistanceMeters = 1.50f,
-            IsBrir = true
-        },
+    public static IReadOnlyList<BinauralProfileInfo> Profiles { get; } =
+        BinauralProfileCatalog.BuiltIn.Profiles.Select(ToProfileInfo).ToArray();
 
-        // TH Köln / Bernschütz (Neumann KU100, CC BY) — Real Laboratory Distance Series
-        new BinauralProfileInfo {
-            Id = "thk_ku100_ff_dfc",
-            Group = BinauralProfileGroup.ThKoln,
-            TitleKey = "ProfThkFfDfc",
-            SubtitleKey = "ProfThkFfDfcSub",
-            ShortBadge = "THK 3.25m",
-            AssetFile = "thk_ku100_ff_dfc.chrir",
-            ReferenceDistanceMeters = 3.25f,
-            IsThKolnDistanceSeries = true
-        },
-        new BinauralProfileInfo {
-            Id = "thk_ku100_nf150",
-            Group = BinauralProfileGroup.ThKoln,
-            TitleKey = "ProfThkNf150",
-            SubtitleKey = "ProfThkNf150Sub",
-            ShortBadge = "THK 1.50m",
-            AssetFile = "thk_ku100_nf150.chrir",
-            ReferenceDistanceMeters = 1.50f,
-            IsThKolnDistanceSeries = true
-        },
-        new BinauralProfileInfo {
-            Id = "thk_ku100_nf100",
-            Group = BinauralProfileGroup.ThKoln,
-            TitleKey = "ProfThkNf100",
-            SubtitleKey = "ProfThkNf100Sub",
-            ShortBadge = "THK 1.00m",
-            AssetFile = "thk_ku100_nf100.chrir",
-            ReferenceDistanceMeters = 1.00f,
-            IsThKolnDistanceSeries = true
-        },
-        new BinauralProfileInfo {
-            Id = "thk_ku100_nf075",
-            Group = BinauralProfileGroup.ThKoln,
-            TitleKey = "ProfThkNf075",
-            SubtitleKey = "ProfThkNf075Sub",
-            ShortBadge = "THK 0.75m",
-            AssetFile = "thk_ku100_nf075.chrir",
-            ReferenceDistanceMeters = 0.75f,
-            IsThKolnDistanceSeries = true
-        },
-        new BinauralProfileInfo {
-            Id = "thk_ku100_nf050",
-            Group = BinauralProfileGroup.ThKoln,
-            TitleKey = "ProfThkNf050",
-            SubtitleKey = "ProfThkNf050Sub",
-            ShortBadge = "THK 0.50m",
-            AssetFile = "thk_ku100_nf050.chrir",
-            ReferenceDistanceMeters = 0.50f,
-            IsThKolnDistanceSeries = true
-        },
-        new BinauralProfileInfo {
-            Id = "thk_ku100_ff_raw",
-            Group = BinauralProfileGroup.ThKoln,
-            TitleKey = "ProfThkFfRaw",
-            SubtitleKey = "ProfThkFfRawSub",
-            ShortBadge = "THK Raw",
-            AssetFile = "thk_ku100_ff_raw.chrir",
-            ReferenceDistanceMeters = 3.25f,
-            IsRawUncompensated = true
-        },
+    static readonly Dictionary<string, BinauralProfileInfo> ProfilesById =
+        Profiles.ToDictionary(p => p.Id, StringComparer.OrdinalIgnoreCase);
 
-        // SADIE II — D2 (KEMAR 45BB, Apache 2.0)
-        new BinauralProfileInfo {
-            Id = "sadie_d2_dfc",
-            Group = BinauralProfileGroup.SadieD2,
-            TitleKey = "ProfSadieD2Dfc",
-            SubtitleKey = "ProfSadieD2DfcSub",
-            ShortBadge = "KEMAR DFC",
-            AssetFile = "sadie_d2_dfc.chrir",
-            ReferenceDistanceMeters = 1.20f
-        },
-        new BinauralProfileInfo {
-            Id = "sadie_d2_brir",
-            Group = BinauralProfileGroup.SadieD2,
-            TitleKey = "ProfSadieD2Brir",
-            SubtitleKey = "ProfSadieD2BrirSub",
-            ShortBadge = "KEMAR BRIR",
-            AssetFile = "sadie_d2_brir.chrirz",
-            ReferenceDistanceMeters = 1.50f,
-            IsBrir = true
-        },
-
-        // Standard modes
-        new BinauralProfileInfo {
-            Id = ClassicId,
-            Group = BinauralProfileGroup.Standard,
-            TitleKey = "ProfCavernClassic",
-            SubtitleKey = "ProfCavernClassicSub",
-            ShortBadge = "Classic",
-            ReferenceDistanceMeters = 1.00f,
-            IsClassic = true
-        },
-        new BinauralProfileInfo {
-            Id = Direct20Id,
-            Group = BinauralProfileGroup.Standard,
-            TitleKey = "ProfDirect20",
-            SubtitleKey = "ProfDirect20Sub",
-            ShortBadge = "Direct 2.0",
-            ReferenceDistanceMeters = 0f,
-            IsDirectStereo = true
-        },
-
-        // Custom user-imported .wav or .sofa
-        new BinauralProfileInfo {
-            Id = CustomId,
-            Group = BinauralProfileGroup.Custom,
-            TitleKey = "ProfCustom",
-            SubtitleKey = "ProfCustomSub",
-            ShortBadge = "Custom",
-            ReferenceDistanceMeters = 0f,
-            IsCustom = true
-        }
-    ];
+    static BinauralProfileInfo ToProfileInfo(BinauralProfileEntry e) => new() {
+        Id = e.Id,
+        Group = (BinauralProfileGroup)(int)e.Group,
+        TitleKey = e.TitleKey ?? string.Empty,
+        SubtitleKey = e.SubtitleKey ?? string.Empty,
+        ShortBadge = e.ShortBadge,
+        AssetFile = e.AssetFile,
+        ReferenceDistanceMeters = e.ReferenceDistanceMeters,
+        IsThKolnDistanceSeries = e.IsThKolnDistanceSeries,
+        IsDirectStereo = e.IsDirectStereo,
+        IsClassic = e.IsClassic,
+        IsCustom = e.IsCustom,
+        IsBrir = e.IsBrir,
+        IsRawUncompensated = e.IsRawUncompensated
+    };
 
     /// <summary>
     /// Looks up a profile descriptor by its unique identifier.
     /// </summary>
     public static BinauralProfileInfo FindById(string id) {
-        if (string.IsNullOrEmpty(id)) return null;
-        for (int i = 0; i < Profiles.Count; i++) {
-            if (string.Equals(Profiles[i].Id, id, StringComparison.OrdinalIgnoreCase)) {
-                return Profiles[i];
-            }
-        }
-        return null;
+        if (string.IsNullOrWhiteSpace(id)) return null;
+        return ProfilesById.TryGetValue(id.Trim(), out BinauralProfileInfo found) ? found : null;
     }
 
     /// <summary>
     /// Resolves the stored HRTF profile ID, seamlessly migrating legacy Min-Phase IDs to DFC + MinimumPhaseHrir toggle.
     /// </summary>
     public static string ResolveStoredHrtfProfileId(AppSettingsStore store) {
-        string stored = store.BinauralProfileId;
-        if (!string.IsNullOrEmpty(stored)) {
-            if (string.Equals(stored, "sadie_d1_minphase", StringComparison.OrdinalIgnoreCase)) {
-                store.BinauralProfileId = "sadie_d1_dfc";
-                store.MinimumPhaseHrir = true;
-                return "sadie_d1_dfc";
-            }
-            if (string.Equals(stored, "sadie_d2_minphase", StringComparison.OrdinalIgnoreCase)) {
-                store.BinauralProfileId = "sadie_d2_dfc";
-                store.MinimumPhaseHrir = true;
-                return "sadie_d2_dfc";
-            }
-            BinauralProfileInfo info = FindById(stored);
-            if (info != null && !info.IsDirectStereo) {
-                if (info.IsCustom && (string.IsNullOrEmpty(store.HrirPath) || !File.Exists(store.HrirPath))) {
-                    return DefaultProfileId;
-                }
-                return info.Id;
-            }
+        bool hasValidCustom = !string.IsNullOrEmpty(store.HrirPath) && File.Exists(store.HrirPath);
+        (string resolvedId, bool migratedMinPhase) = BinauralProfileCatalog.BuiltIn.ResolveStoredProfileId(
+            store.BinauralProfileId,
+            hasValidCustom);
+        if (migratedMinPhase) {
+            store.BinauralProfileId = resolvedId;
+            store.MinimumPhaseHrir = true;
         }
-        if (!string.IsNullOrEmpty(store.HrirPath) && File.Exists(store.HrirPath)) {
-            return CustomId;
-        }
-        return DefaultProfileId;
+        return resolvedId;
     }
 
     /// <summary>
@@ -377,18 +239,8 @@ public static class BinauralProfileService {
     /// <summary>
     /// Returns the next laboratory distance profile ID in the TH Köln KU100 DFC progression (wrapping around).
     /// </summary>
-    public static string GetNextDistanceProfileId(AppSettingsStore store) {
-        if (ThKolnDistanceSeries.Length == 0) {
-            return DefaultProfileId;
-        }
-        string curId = ResolveStoredHrtfProfileId(store);
-        for (int i = 0; i < ThKolnDistanceSeries.Length; i++) {
-            if (string.Equals(ThKolnDistanceSeries[i].ProfileId, curId, StringComparison.OrdinalIgnoreCase)) {
-                return ThKolnDistanceSeries[(i + 1) % ThKolnDistanceSeries.Length].ProfileId;
-            }
-        }
-        return ThKolnDistanceSeries[0].ProfileId;
-    }
+    public static string GetNextDistanceProfileId(AppSettingsStore store) =>
+        BinauralProfileCatalog.GetNextDistanceProfileId(ResolveStoredHrtfProfileId(store));
 
     /// <summary>
     /// Applies the user's saved binaural profile at app startup, safely falling back to Cavern Classic if an asset fails.
@@ -410,17 +262,13 @@ public static class BinauralProfileService {
     /// Returns the acoustic compensation mode of the currently active binaural profile so Slot 6A AutoEq
     /// can automatically engage the Zero Double-EQ Guard whenever a Raw uncompensated HRIR is active.
     /// </summary>
-    public static Cavern.Filters.BinauralCompensationMode GetActiveCompensationMode(AppSettingsStore store) {
-        if (store == null || !store.HeadphoneVirtualizer) {
-            return Cavern.Filters.BinauralCompensationMode.DirectStereo;
+    public static BinauralCompensationMode GetActiveCompensationMode(AppSettingsStore store) {
+        if (store == null) {
+            return BinauralCompensationMode.DirectStereo;
         }
-        BinauralProfileInfo info = FindById(ResolveStoredHrtfProfileId(store));
-        if (info == null || info.IsDirectStereo) {
-            return Cavern.Filters.BinauralCompensationMode.DirectStereo;
-        }
-        return info.IsRawUncompensated
-            ? Cavern.Filters.BinauralCompensationMode.RawUncompensatedHrir
-            : Cavern.Filters.BinauralCompensationMode.DiffuseFieldCompensatedHrir;
+        return BinauralProfileCatalog.BuiltIn.GetCompensationMode(
+            ResolveStoredHrtfProfileId(store),
+            store.HeadphoneVirtualizer);
     }
 
     /// <summary>

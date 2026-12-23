@@ -36,7 +36,7 @@ BUILD_YML_PATH = REPO_ROOT / ".github" / "workflows" / "BuildAndroid.yml"
 UPDATE_SVC_PATH = REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Services" / "AppUpdateService.cs"
 BRIDGE_SVC_PATH = REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Services" / "LiveDiagnosticBridgeService.cs"
 BRIDGE_CMD_PATH = REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Services" / "LiveDiagnosticBridgeService.Commands.cs"
-MAIN_BRIDGE_PATH = REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "MainActivity.LiveBridge.cs"
+MAIN_BRIDGE_PATH = REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Ui" / "Diagnostics" / "LiveBridgeActionExecutor.cs"
 SETTINGS_STORE_PATH = REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Services" / "AppSettingsStore.cs"
 SETTINGS_BATCH_PATH = REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Services" / "AppSettingsStore.BatchAndHelpers.cs"
 SETTINGS_SCHEMA_PATH = REPO_ROOT / "CavernSamples" / "CavernizeAndroid" / "Services" / "AppSettingsStore.Schema.cs"
@@ -438,7 +438,7 @@ def check_bridge_cmd(
     if _RE_HARDCODED_TAB_ARG.search(cmd_src):
         errors.append("bridge_cmd: hardcoded tab upper bound `4` still present in LiveDiagnosticBridgeService.Commands.cs (use MaxTabIndex)")
     if _RE_HARDCODED_TAB_TGT.search(main_src):
-        errors.append("bridge_cmd: hardcoded tab upper bound `4` still present in MainActivity.LiveBridge.cs (use MaxTabIndex)")
+        errors.append("bridge_cmd: hardcoded tab upper bound `4` still present in LiveBridgeActionExecutor.cs (use MaxTabIndex)")
 
     # Verify tab_switch & open_file arg schema ranges match max_tab
     expected_tab_range = f"0..{max_tab}"

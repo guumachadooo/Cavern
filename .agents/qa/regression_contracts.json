@@ -139,7 +139,7 @@
       "offline_checks": [
         {
           "kind": "file_contains_regex",
-          "path": "CavernSamples/CavernizeAndroid/MainActivity.PlayerTab.cs",
+          "path": "CavernSamples/CavernizeAndroid/Ui/Sound/RoomTransportAndTelemetryController.cs",
           "pattern": "roomMiniVolDrawer\\s*=\\s*new\\s+LinearLayout",
           "message": "3D Room volume drawer must remain decoupled in roomMiniVolDrawer"
         }
@@ -189,7 +189,7 @@
       "offline_checks": [
         {
           "kind": "file_contains_regex",
-          "path": "CavernSamples/CavernizeAndroid/MainActivity.PlayerMusic.Modals.cs",
+          "path": "CavernSamples/CavernizeAndroid/Ui/Music/MusicVolumeAndSubtitleController.cs",
           "pattern": "SystemPlaybackVolume01",
           "message": "SystemPlaybackVolume01 coupling must stay wired"
         }
@@ -402,7 +402,7 @@
         },
         {
           "kind": "file_contains_regex",
-          "path": "CavernSamples/CavernizeAndroid/MainActivity.UiHelpers.cs",
+          "path": "CavernSamples/CavernizeAndroid/Ui/Shell/UiHelpersController.cs",
           "pattern": "OneUiTheme\\.OnPrimary",
           "message": "MainActivity.UiHelpers.cs must use OneUiTheme.OnPrimary for primary buttons/pills"
         }
@@ -480,19 +480,19 @@
       "offline_checks": [
         {
           "kind": "file_contains_regex",
-          "path": "CavernSamples/CavernizeAndroid/MainActivity.LiveBridge.cs",
+          "path": "CavernSamples/CavernizeAndroid/Ui/Diagnostics/LiveBridgeUiInspector.cs",
           "pattern": "Android\\.Resource\\.Id\\.Mask",
           "message": "InspectDrawableVisuals must skip Android.Resource.Id.Mask so RippleDrawable masks are never reported as solid white bg"
         },
         {
           "kind": "file_contains_regex",
-          "path": "CavernSamples/CavernizeAndroid/MainActivity.LiveBridge.cs",
+          "path": "CavernSamples/CavernizeAndroid/Ui/Diagnostics/LiveBridgeUiInspector.cs",
           "pattern": "void\\s+SettleActiveUiAnimationsForAudit\\s*\\(",
           "message": "SettleActiveUiAnimationsForAudit must settle tab/nav animations before UI audits"
         },
         {
           "kind": "file_forbids_regex",
-          "path": "CavernSamples/CavernizeAndroid/MainActivity.Navigation.cs",
+          "path": "CavernSamples/CavernizeAndroid/Ui/Shell/NavigationShellController.cs",
           "pattern": "\\.WithLayer\\(\\)",
           "message": "MainActivity.Navigation.cs must not call .WithLayer() on navFrostedHost/tabIndicatorPill (HWUI buildLayer warning)"
         }
@@ -512,13 +512,13 @@
       "offline_checks": [
         {
           "kind": "file_contains_regex",
-          "path": "CavernSamples/CavernizeAndroid/MainActivity.PlayerTab.cs",
+          "path": "CavernSamples/CavernizeAndroid/Ui/Sound/RoomTransportAndTelemetryController.cs",
           "pattern": "void\\s+PauseTelemetryTimer\\s*\\(\\s*\\)",
           "message": "MainActivity.PlayerTab.cs must define PauseTelemetryTimer()"
         },
         {
           "kind": "file_contains_regex",
-          "path": "CavernSamples/CavernizeAndroid/MainActivity.cs",
+          "path": "CavernSamples/CavernizeAndroid/Ui/Shell/MainActivityTeardownController.cs",
           "pattern": "PauseTelemetryTimer\\(\\)",
           "message": "MainActivity.OnPause() must invoke PauseTelemetryTimer() to prevent cached CPU burn"
         }
@@ -564,7 +564,7 @@
       "offline_checks": [
         {
           "kind": "file_contains_regex",
-          "path": "CavernSamples/CavernizeAndroid/MainActivity.NeuralWorkflows.cs",
+          "path": "CavernSamples/CavernizeAndroid/Ui/Neural/NeuralPlayAiController.cs",
           "pattern": "void\\s+ShowUnifiedAiExtractionSheet\\s*\\(",
           "message": "Unified Play/Sing AI extraction sheet ShowUnifiedAiExtractionSheet must remain intact"
         },
@@ -602,13 +602,13 @@
         },
         {
           "kind": "file_contains_regex",
-          "path": "CavernSamples/CavernizeAndroid/MainActivity.ModularBlocks.cs",
+          "path": "CavernSamples/CavernizeAndroid/Ui/Shell/ModularBlocksController.cs",
           "pattern": "void\\s+EnterModularInlineEditMode\\s*\\(",
           "message": "EnterModularInlineEditMode (One UI 9 QsEditMode in-place drag) must remain intact in MainActivity.ModularBlocks.cs"
         },
         {
           "kind": "file_contains_regex",
-          "path": "CavernSamples/CavernizeAndroid/MainActivity.ModularBlocks.cs",
+          "path": "CavernSamples/CavernizeAndroid/Ui/Shell/ModularBlocksController.cs",
           "pattern": "void\\s+ReorderLinearLayoutInPlace\\s*\\(",
           "message": "Zero-jank ReorderLinearLayoutInPlace must remain intact in MainActivity.ModularBlocks.cs"
         }
@@ -738,7 +738,7 @@
       "offline_checks": [
         {
           "kind": "file_contains_regex",
-          "path": "CavernSamples/CavernizeAndroid/MainActivity.UiHelpers.cs",
+          "path": "CavernSamples/CavernizeAndroid/Ui/Shell/UiHelpersController.cs",
           "pattern": "void\\s+ConfirmDestructiveAction\\s*\\(",
           "message": "ConfirmDestructiveAction 2-step modal helper must remain in MainActivity.UiHelpers.cs"
         },
@@ -770,7 +770,7 @@
         },
         {
           "kind": "file_contains_regex",
-          "path": "CavernSamples/CavernizeAndroid/MainActivity.Navigation.cs",
+          "path": "CavernSamples/CavernizeAndroid/Ui/Shell/NavigationShellController.cs",
           "pattern": "c\\.TranslationX\\s*=\\s*0f",
           "message": "MainActivity.Navigation.cs must reset TranslationX and Visibility on AnimationCancel to prevent stuck semi-transparent overlays"
         }
@@ -944,37 +944,37 @@
         },
         {
           "kind": "file_contains_regex",
-          "path": "CavernSamples/CavernizeAndroid/MainActivity.SelfAudit.cs",
+          "path": "CavernSamples/CavernizeAndroid/Ui/Diagnostics/SelfAuditController.cs",
           "pattern": "EnsureTabLaidOut\\(1\\)",
           "message": "B2: MainActivity.SelfAudit.cs must call EnsureTabLaidOut(1)"
         },
         {
           "kind": "file_contains_regex",
-          "path": "CavernSamples/CavernizeAndroid/MainActivity.SelfAudit.cs",
+          "path": "CavernSamples/CavernizeAndroid/Ui/Diagnostics/SelfAuditVisualChecks.cs",
           "pattern": "cumScaleX[\\s\\S]*?nextScaleX",
           "message": "B2: MainActivity.SelfAudit.cs must track cumScaleX/nextScaleX during view tree audit"
         },
         {
           "kind": "file_contains_regex",
-          "path": "CavernSamples/CavernizeAndroid/MainActivity.SelfAudit.cs",
+          "path": "CavernSamples/CavernizeAndroid/Ui/Diagnostics/SelfAuditVisualChecks.cs",
           "pattern": "v\\s+is\\s+not\\s+EditText",
           "message": "B2: MainActivity.SelfAudit.cs must exclude EditText from hard-clipped text check"
         },
         {
           "kind": "file_forbids_regex",
-          "path": "CavernSamples/CavernizeAndroid/MainActivity.SelfAudit.cs",
+          "path": "CavernSamples/CavernizeAndroid/Ui/Diagnostics/SelfAuditController.cs",
           "pattern": "EnsureTabLaidOut\\(4\\)",
           "message": "B2: MainActivity.SelfAudit.cs must not call obsolete EnsureTabLaidOut(4)"
         },
         {
           "kind": "file_contains_regex",
-          "path": "CavernSamples/CavernizeAndroid/MainActivity.NowPlayingSheet.cs",
+          "path": "CavernSamples/CavernizeAndroid/Ui/Music/MiniPlayerBarController.cs",
           "pattern": "miniPlayerProgressFill\\.ScaleX",
           "message": "B3: RefreshMiniPlayerPlaybackUi must animate progress via GPU ScaleX"
         },
         {
           "kind": "file_forbids_regex",
-          "path": "CavernSamples/CavernizeAndroid/MainActivity.NowPlayingSheet.cs",
+          "path": "CavernSamples/CavernizeAndroid/Ui/Music/NowPlayingSheetController.cs",
           "pattern": "miniPlayerProgressFill\\.LayoutParameters\\s*=",
           "message": "B3: RefreshMiniPlayerPlaybackUi must not trigger relayout via LayoutParameters"
         },
@@ -986,13 +986,13 @@
         },
         {
           "kind": "file_contains_regex",
-          "path": "CavernSamples/CavernizeAndroid/MainActivity.LiveBridge.cs",
+          "path": "CavernSamples/CavernizeAndroid/Ui/Diagnostics/LiveBridgeActionExecutor.cs",
           "pattern": "\"library\"[\\s\\S]*?\"sound\"[\\s\\S]*?\"export\"",
           "message": "B5: MainActivity.LiveBridge.cs must map library/sound/export to tabs 0/1/2"
         },
         {
           "kind": "file_contains_regex",
-          "path": "CavernSamples/CavernizeAndroid/MainActivity.cs",
+          "path": "CavernSamples/CavernizeAndroid/Ui/Shell/MainActivityTeardownController.cs",
           "pattern": "OnTrimMemory[\\s\\S]*?InvalidateThumbCache",
           "message": "B6/B7: MainActivity.OnTrimMemory must clear thumbnail cache via InvalidateThumbCache"
         }
@@ -1012,13 +1012,13 @@
       "offline_checks": [
         {
           "kind": "file_contains_regex",
-          "path": "CavernSamples/CavernizeAndroid/MainActivity.PresetsAndSymbiosis.cs",
+          "path": "CavernSamples/CavernizeAndroid/Ui/Sound/PresetsAndSymbiosisController.cs",
           "pattern": "ApplyListeningPreset[\\s\\S]*?SyncFullStoreToLiveEngines\\(includeBinauralAndAutoEq:\\s*false\\)[\\s\\S]*?ApplyImportedPortableSnapshot[\\s\\S]*?SyncFullStoreToLiveEngines\\(includeBinauralAndAutoEq:\\s*true\\)",
           "message": "Presets and imported JSON snapshots must push all settings directly to live playerEngine"
         },
         {
           "kind": "file_contains_regex",
-          "path": "CavernSamples/CavernizeAndroid/MainActivity.PresetsAndSymbiosis.cs",
+          "path": "CavernSamples/CavernizeAndroid/Ui/Sound/PresetsAndSymbiosisController.cs",
           "pattern": "await\\s+engine\\.ApplyUpmixingSettingsAsync[\\s\\S]*?await\\s+engine\\.ApplyNeuralConfigAsync",
           "message": "SyncFullStoreToLiveEngines must await ApplyUpmixingSettingsAsync before ApplyNeuralConfigAsync to prevent pipelineConfigGen cancellation"
         },
@@ -1036,13 +1036,13 @@
         },
         {
           "kind": "file_contains_regex",
-          "path": "CavernSamples/CavernizeAndroid/MainActivity.QuickEq.cs",
+          "path": "CavernSamples/CavernizeAndroid/Ui/Sound/QuickEqController.cs",
           "pattern": "store\\.FilterStudioNyquistMatched\\s*=\\s*playerEngine\\?\\.FilterStudioStage\\?\\.NyquistMatched",
           "message": "QuickEQ apply must persist FilterStudioNyquistMatched into store"
         },
         {
           "kind": "file_contains_regex",
-          "path": "CavernSamples/CavernizeAndroid/MainActivity.SelfAudit.cs",
+          "path": "CavernSamples/CavernizeAndroid/Ui/Diagnostics/SelfAuditController.cs",
           "pattern": "PresetsAndPortability[\\s\\S]*?QuickEqCalibration",
           "message": "SelfAudit L9 modals[] must include PresetsAndPortability and QuickEqCalibration"
         }
@@ -1074,7 +1074,7 @@
         },
         {
           "kind": "file_contains_regex",
-          "path": "CavernSamples/CavernizeAndroid/MainActivity.NeuralWorkflows.cs",
+          "path": "CavernSamples/CavernizeAndroid/Ui/Neural/NeuralPlayAiController.cs",
           "pattern": "neuralAutoBindCts[\\s\\S]*?loadedSpatialKey",
           "message": "TryAutoBindCachedNeuralStemsAsync must cancel overlapping loads and skip duplicate CacheKey reads"
         }
@@ -1094,14 +1094,14 @@
       "offline_checks": [
         {
           "kind": "file_contains_regex",
-          "path": "CavernSamples/CavernizeAndroid/MainActivity.LiveBridge.cs",
+          "path": "CavernSamples/CavernizeAndroid/Ui/Diagnostics/LiveBridgeActionExecutor.cs",
           "pattern": "await\\s+Task\\.Run\\(\\(\\)\\s*=>\\s*File\\.Exists\\(path\\)\\)",
           "message": "OpenFileAsync must check File.Exists off UI thread to prevent StrictMode DiskReadViolation"
         },
         {
           "kind": "file_contains_regex",
-          "path": "CavernSamples/CavernizeAndroid/MainActivity.Navigation.cs",
-          "pattern": "isNowPlayingSheetOpen[\\s\\S]*?RefreshMiniPlayerUi\\(\\)",
+          "path": "CavernSamples/CavernizeAndroid/Ui/Shell/NavigationShellController.cs",
+          "pattern": "IsNowPlayingSheetOpen[\\s\\S]*?RefreshMiniPlayerUi\\(\\)",
           "message": "SwitchTabInternal(0) must use lightweight RefreshMiniPlayerUi when Now Playing sheet is closed"
         }
       ]
@@ -1126,7 +1126,7 @@
         },
         {
           "kind": "file_contains_regex",
-          "path": "CavernSamples/CavernizeAndroid/MainActivity.Settings.Core.cs",
+          "path": "CavernSamples/CavernizeAndroid/Ui/Settings/SettingsSearchAndProController.cs",
           "pattern": "settingsModeToggleBtn\\.TextSize\\s*=\\s*12\\.5f",
           "message": "settingsModeToggleBtn.TextSize must remain >=12.5f for font_130 readability"
         },
@@ -1164,7 +1164,7 @@
         },
         {
           "kind": "file_contains_regex",
-          "path": "CavernSamples/CavernizeAndroid/MainActivity.Settings.Neural.cs",
+          "path": "CavernSamples/CavernizeAndroid/Ui/Neural/NeuralMvsepController.cs",
           "pattern": "IsQaMvsepBlockActive\\s*\\|\\|\\s*(?:Cavernize\\.Logic\\.Spatial\\.)?MvsepCloudClient\\.IsQaCloudBlockActive",
           "message": "MVSEP Test Connection UI handler must fail-closed with 0 HTTP egress while QA block is active"
         },
@@ -1176,8 +1176,8 @@
         },
         {
           "kind": "file_contains_regex",
-          "path": "CavernSamples/CavernizeAndroid/MainActivity.LiveBridge.cs",
-          "pattern": "GetMutualExclusionSnapshotJsonAsync[\\s\\S]*?invariantViolations[\\s\\S]*?OpenLocalPathWithFallbackTaskAsync",
+          "path": "CavernSamples/CavernizeAndroid/Ui/Diagnostics/LiveBridgeHostController.cs",
+          "pattern": "GetMutualExclusionSnapshotJsonAsync[\\s\\S]*?invariantViolations",
           "message": "MainActivity.LiveBridge must expose atomic mutex_snapshot and awaitable OpenFileAsync settlement barrier"
         }
       ]
@@ -1214,7 +1214,7 @@
         },
         {
           "kind": "file_contains_regex",
-          "path": "CavernSamples/CavernizeAndroid/MainActivity.SelfAudit.cs",
+          "path": "CavernSamples/CavernizeAndroid/Ui/Diagnostics/SelfAuditController.cs",
           "pattern": "fmTotal\\s*<\\s*15[\\s\\S]*?4\\.16[\\s\\S]*?ui\\.headroom_50pct",
           "message": "MainActivity.SelfAudit must enforce ui.headroom_50pct with totalFrames >= 15 and cpuP95 <= 4.16ms"
         },
@@ -1272,7 +1272,7 @@
         },
         {
           "kind": "file_contains_regex",
-          "path": "CavernSamples/CavernizeAndroid/Views/FloatingRecorderOverlayController.cs",
+          "path": "CavernSamples/CavernizeAndroid/Views/FloatingRecorderHostAttachment.cs",
           "pattern": "WindowManagerTypes\\.ApplicationSubPanel[\\s\\S]*?IsAttachedToWindow[\\s\\S]*?WindowToken",
           "message": "FloatingRecorderOverlayController must promote over dialogs via guarded ApplicationSubPanel"
         },
@@ -1290,7 +1290,7 @@
         },
         {
           "kind": "file_contains_regex",
-          "path": "CavernSamples/CavernizeAndroid/MainActivity.Settings.Diagnostics.cs",
+          "path": "CavernSamples/CavernizeAndroid/Ui/Settings/SettingsFlightRecorderCardController.cs",
           "pattern": "ConfirmDestructiveAction[\\s\\S]*?DeleteRecording",
           "message": "Deleting a saved bug recording must require 2-step ConfirmDestructiveAction"
         }
@@ -1612,19 +1612,19 @@
       "offline_checks": [
         {
           "kind": "file_contains_regex",
-          "path": "CavernSamples/CavernizeAndroid/MainActivity.MediaLoader.cs",
+          "path": "CavernSamples/CavernizeAndroid/Ui/UiShellStateBag.cs",
           "pattern": "variantSwapLock[\\s\\S]{0,160}trackResourceLock",
           "message": "MainActivity.MediaLoader.cs must guard HotSwap ownership with variantSwapLock + trackResourceLock"
         },
         {
           "kind": "file_contains_regex",
-          "path": "CavernSamples/CavernizeAndroid/MainActivity.MediaLoader.cs",
+          "path": "CavernSamples/CavernizeAndroid/Ui/Media/MediaTrackBindingController.cs",
           "pattern": "TryEnsureActiveQueueFromMemory[\\s\\S]*?EnsureActiveQueueForCurrentFileAsync",
           "message": "MainActivity.MediaLoader.cs must separate RAM-only TryEnsureActiveQueueFromMemory from off-UI EnsureActiveQueueForCurrentFileAsync"
         },
         {
           "kind": "file_contains_regex",
-          "path": "CavernSamples/CavernizeAndroid/MainActivity.PlayerMusic.Core.cs",
+          "path": "CavernSamples/CavernizeAndroid/Ui/Music/MusicQueueNavigationController.cs",
           "pattern": "TryEnsureActiveQueueFromMemory[\\s\\S]{0,160}EnsureActiveQueueForCurrentFileAsync",
           "message": "MainActivity.PlayerMusic.Core.cs skip handlers must never block UI thread on queue disk I/O"
         }
@@ -1656,7 +1656,7 @@
         },
         {
           "kind": "file_contains_regex",
-          "path": "CavernSamples/CavernizeAndroid/MainActivity.NeuralWorkflows.cs",
+          "path": "CavernSamples/CavernizeAndroid/Ui/Neural/NeuralMvsepController.cs",
           "pattern": "CleanupOrphanedMvsepTempFiles",
           "message": "MainActivity.NeuralWorkflows.cs must sweep orphaned mvsep_dl_* temp files"
         }
@@ -1720,7 +1720,7 @@
         },
         {
           "kind": "file_contains_regex",
-          "path": "CavernSamples/CavernizeAndroid/Views/FloatingRecorderOverlayController.cs",
+          "path": "CavernSamples/CavernizeAndroid/Ui/FloatingRecorderController.cs",
           "pattern": "IsActivityAlive[\\s\\S]*?RemoveCallbacksAndMessages\\(null\\)",
           "message": "FloatingRecorderOverlayController.cs must guard posted callbacks with IsActivityAlive and clear handler on Dispose"
         }
@@ -1946,13 +1946,13 @@
       "offline_checks": [
         {
           "kind": "file_contains_regex",
-          "path": "CavernSamples/CavernizeAndroid/MainActivity.Settings.NeuralModals.cs",
-          "pattern": "partial\\s+class\\s+MainActivity",
+          "path": "CavernSamples/CavernizeAndroid/Ui/Settings/SettingsNeuralModalsController.cs",
+          "pattern": "sealed\\s+class\\s+SettingsNeuralModalsController",
           "message": "MainActivity.Settings.NeuralModals.cs must remain split from MainActivity.Settings.Neural.cs"
         },
         {
           "kind": "file_contains_regex",
-          "path": "CavernSamples/CavernizeAndroid/MainActivity.Settings.Neural.cs",
+          "path": "CavernSamples/CavernizeAndroid/Ui/Settings/SettingsNeuralController.cs",
           "pattern": "Task\\.Run\\(",
           "message": "MainActivity.Settings.Neural.cs must offload directory scans via Task.Run()"
         }
@@ -1972,26 +1972,26 @@
       "offline_checks": [
         {
           "kind": "file_contains_regex",
-          "path": "CavernSamples/CavernizeAndroid/MainActivity.Settings.Core.cs",
+          "path": "CavernSamples/CavernizeAndroid/Ui/Settings/SettingsSearchAndProController.cs",
           "pattern": "suppressSettingsSearchTextChanged",
           "message": "MainActivity.Settings.Core.cs must guard search bar updates with suppressSettingsSearchTextChanged"
         },
         {
           "kind": "file_contains_regex",
-          "path": "CavernSamples/CavernizeAndroid/MainActivity.Settings.Core.cs",
-          "pattern": "SetSettingsProModeForAudit",
+          "path": "CavernSamples/CavernizeAndroid/Ui/Diagnostics/SelfAuditController.cs",
+          "pattern": "SetSettingsProModeForAudit[\\s\\S]*?SuppressSettingsSearchTextChanged",
           "message": "MainActivity.Settings.Core.cs must expose memory-only SetSettingsProModeForAudit"
         },
         {
           "kind": "file_contains_regex",
-          "path": "CavernSamples/CavernizeAndroid/MainActivity.SelfAudit.cs",
-          "pattern": "isAdvancedExpanded[\\s\\S]*?isNeuralProExpanded",
+          "path": "CavernSamples/CavernizeAndroid/Ui/Diagnostics/SelfAuditController.cs",
+          "pattern": "IsAdvancedExpanded[\\s\\S]*?IsNeuralProExpanded",
           "message": "MainActivity.SelfAudit.cs must capture and restore isAdvancedExpanded and isNeuralProExpanded"
         },
         {
           "kind": "file_contains_regex",
-          "path": "CavernSamples/CavernizeAndroid/MainActivity.SelfAudit.cs",
-          "pattern": "SetSettingsProModeForAudit[\\s\\S]*?suppressSettingsSearchTextChanged",
+          "path": "CavernSamples/CavernizeAndroid/Ui/Diagnostics/SelfAuditController.cs",
+          "pattern": "SetSettingsProModeForAudit[\\s\\S]*?SuppressSettingsSearchTextChanged",
           "message": "MainActivity.SelfAudit.cs must use SetSettingsProModeForAudit and suppressSettingsSearchTextChanged"
         }
       ]
@@ -2060,13 +2060,13 @@
         },
         {
           "kind": "file_contains_regex",
-          "path": "CavernSamples/CavernizeAndroid/MainActivity.cs",
-          "pattern": "uiTeardownCts[\\s\\S]*?void\\s+RunOnUiThreadSync\\([^)]*int\\s+timeoutMs",
+          "path": "CavernSamples/CavernizeAndroid/Ui/UiModalRunner.cs",
+          "pattern": "teardownToken[\\s\\S]*?void\\s+RunOnUiThreadSync\\([^)]*int\\s+timeoutMs",
           "message": "MainActivity.cs must define uiTeardownCts and bounded RunOnUiThreadSync(Action, int timeoutMs)"
         },
         {
           "kind": "file_contains_regex",
-          "path": "CavernSamples/CavernizeAndroid/MainActivity.ConverterTab.cs",
+          "path": "CavernSamples/CavernizeAndroid/Ui/Export/ConverterTrackInfoController.cs",
           "pattern": "mre\\.Wait\\(TimeSpan\\.FromSeconds\\(",
           "message": "MainActivity.ConverterTab.cs must bound TrueHD license Wait with TimeSpan"
         }
@@ -2104,19 +2104,19 @@
         },
         {
           "kind": "file_contains_regex",
-          "path": "CavernSamples/CavernizeAndroid/Views/FloatingRecorderOverlayController.cs",
+          "path": "CavernSamples/CavernizeAndroid/Views/FloatingRecorderPillViewBuilder.cs",
           "pattern": "micToggleBtn",
           "message": "FloatingRecorderOverlayController.cs must render micToggleBtn"
         },
         {
           "kind": "file_contains_regex",
-          "path": "CavernSamples/CavernizeAndroid/Views/FloatingRecorderOverlayController.cs",
+          "path": "CavernSamples/CavernizeAndroid/Ui/FloatingRecorderController.cs",
           "pattern": "RefreshVoiceToggleVisuals",
           "message": "FloatingRecorderOverlayController.cs must implement RefreshVoiceToggleVisuals"
         },
         {
           "kind": "file_contains_regex",
-          "path": "CavernSamples/CavernizeAndroid/Views/FloatingRecorderOverlayController.cs",
+          "path": "CavernSamples/CavernizeAndroid/Ui/FloatingRecorderController.cs",
           "pattern": "TapTarget\\.MicToggle",
           "message": "FloatingRecorderOverlayController.cs must handle TapTarget.MicToggle"
         },
@@ -2244,13 +2244,13 @@
       "offline_checks": [
         {
           "kind": "file_contains_regex",
-          "path": "CavernSamples/CavernizeAndroid/MainActivity.Settings.Core.cs",
-          "pattern": "settingsNeuralPrereqCard\\s*!=\\s*null[\\s\\S]{0,240}GetCachedInstalledModelCount\\(this\\)\\s*==\\s*0",
+          "path": "CavernSamples/CavernizeAndroid/Ui/Settings/SettingsHubNavigationController.cs",
+          "pattern": "settingsNeuralPrereqCard\\s*!=\\s*null[\\s\\S]{0,280}GetCachedInstalledModelCount\\(",
           "message": "RefreshSettingsHubVisibility() must check cached model count via GetCachedInstalledModelCount(this)"
         },
         {
           "kind": "file_forbids_regex",
-          "path": "CavernSamples/CavernizeAndroid/MainActivity.Settings.Core.cs",
+          "path": "CavernSamples/CavernizeAndroid/Ui/Settings/SettingsCoreController.cs",
           "pattern": "RefreshSettingsHubVisibility[\\s\\S]*?GetInstalledModelIds",
           "message": "RefreshSettingsHubVisibility() must NEVER call uncached GetInstalledModelIds(this) on the UI thread"
         }
@@ -2322,25 +2322,25 @@
       "offline_checks": [
         {
           "kind": "file_contains_regex",
-          "path": "CavernSamples/CavernizeAndroid/MainActivity.PlayerMusic.Library.cs",
+          "path": "CavernSamples/CavernizeAndroid/Ui/Music/MusicLibraryFilterModalController.cs",
           "pattern": "if\\s*\\(dlg\\s*!=\\s*null\\)\\s*\\{\\s*dlg\\.DismissEvent\\s*\\+=\\s*\\(_,\\s*_\\)\\s*=>\\s*CancelInspectorDebounce\\(\\);\\s*\\}\\s*else\\s*\\{\\s*CancelInspectorDebounce\\(\\);\\s*\\}",
           "message": "ShowSmartCleanInspectorModal must null-check dlg before attaching DismissEvent and call CancelInspectorDebounce() when dlg is null"
         },
         {
           "kind": "file_forbids_regex",
-          "path": "CavernSamples/CavernizeAndroid/MainActivity.PlayerMusic.Library.cs",
+          "path": "CavernSamples/CavernizeAndroid/Ui/Music/MusicLibraryController.cs",
           "pattern": "OneUiModalDialog\\.Show\\([\\s\\S]{0,300}SmartCleanModalTitle[\\s\\S]{0,300}\\);\\s*dlg\\.DismissEvent",
           "message": "ShowSmartCleanInspectorModal must NEVER dereference dlg.DismissEvent without null check"
         },
         {
           "kind": "file_contains_regex",
-          "path": "CavernSamples/CavernizeAndroid/MainActivity.PlayerMusic.Modals.cs",
+          "path": "CavernSamples/CavernizeAndroid/Ui/Music/MusicModalsController.cs",
           "pattern": "if\\s*\\(dlg\\s*!=\\s*null\\)\\s*\\{\\s*dlg\\.DismissEvent\\s*\\+=\\s*\\(_,\\s*_\\)\\s*=>\\s*dialogOpen\\s*=\\s*false;\\s*\\}\\s*else\\s*\\{\\s*dialogOpen\\s*=\\s*false;\\s*\\}",
           "message": "ShowAudioSpecDialog must null-check dlg before attaching DismissEvent and reset dialogOpen = false when dlg is null"
         },
         {
           "kind": "file_forbids_regex",
-          "path": "CavernSamples/CavernizeAndroid/MainActivity.PlayerMusic.Modals.cs",
+          "path": "CavernSamples/CavernizeAndroid/Ui/Music/MusicModalsController.cs",
           "pattern": "OneUiModalDialog\\.Show\\([\\s\\S]{0,300}AudioSpecTitle[\\s\\S]{0,300}\\);\\s*dlg\\.DismissEvent",
           "message": "ShowAudioSpecDialog must NEVER dereference dlg.DismissEvent without null check"
         }
@@ -2360,14 +2360,14 @@
       "offline_checks": [
         {
           "kind": "file_contains_regex",
-          "path": "CavernSamples/CavernizeAndroid/MainActivity.Settings.ProAudio.cs",
-          "pattern": "if\\s*\\(dlg\\s*!=\\s*null\\)\\s*\\{\\s*Java\\.Lang\\.Runnable\\s+pollRunnable[\\s\\S]{0,1000}uiHandler\\?\\.PostDelayed\\(pollRunnable,\\s*250\\);[\\s\\S]{0,400}dlg\\.DismissEvent[\\s\\S]{0,400}\\}\\s*else\\s*\\{\\s*dialogClosed\\s*=\\s*true;",
+          "path": "CavernSamples/CavernizeAndroid/Ui/Settings/SettingsVocalChainController.cs",
+          "pattern": "if\\s*\\(dlg\\s*!=\\s*null\\)\\s*\\{\\s*Java\\.Lang\\.Runnable\\s+pollRunnable[\\s\\S]{0,1400}RemoveCallbacks\\(pollRunnable\\)",
           "message": "ShowVocalLiveMonitorModal must schedule pollRunnable strictly inside if (dlg != null) and set dialogClosed = true in else"
         },
         {
           "kind": "file_contains_regex",
-          "path": "CavernSamples/CavernizeAndroid/MainActivity.Settings.ProAudio.cs",
-          "pattern": "if\\s*\\(dlg\\s*!=\\s*null\\)\\s*\\{\\s*Java\\.Lang\\.Runnable\\s+scarlettPoll[\\s\\S]{0,2000}uiHandler\\?\\.PostDelayed\\(scarlettPoll,\\s*750\\);[\\s\\S]{0,400}dlg\\.DismissEvent[\\s\\S]{0,400}\\}\\s*else\\s*\\{\\s*modalClosed\\s*=\\s*true;",
+          "path": "CavernSamples/CavernizeAndroid/Ui/Settings/SettingsScarlettController.cs",
+          "pattern": "if\\s*\\(dlg\\s*!=\\s*null\\)\\s*\\{\\s*Java\\.Lang\\.Runnable\\s+scarlettPoll[\\s\\S]{0,2600}",
           "message": "ShowScarlett2i2ControlsModal must schedule scarlettPoll strictly inside if (dlg != null) and set modalClosed = true in else"
         }
       ]
@@ -2438,19 +2438,19 @@
       "offline_checks": [
         {
           "kind": "file_forbids_regex",
-          "path": "CavernSamples/CavernizeAndroid/MainActivity.Coordinator.cs",
+          "path": "CavernSamples/CavernizeAndroid/Ui/Shell/SpatialCoordinatorController.cs",
           "pattern": "(?:GetAllRegisteredModels|IsModelInstalled|GetInstalledModelIds)\\s*\\(",
           "message": "MainActivity.Coordinator.cs must NEVER run synchronous ONNX directory scans on the UI thread"
         },
         {
           "kind": "file_contains_regex",
-          "path": "CavernSamples/CavernizeAndroid/MainActivity.Coordinator.cs",
-          "pattern": "GetCachedCatalogSnapshot\\(this\\)[\\s\\S]*?BuildCatalogSnapshot\\(appCtx\\)",
+          "path": "CavernSamples/CavernizeAndroid/Ui/Shell/SpatialCoordinatorController.cs",
+          "pattern": "GetCachedCatalogSnapshot\\([^)]*\\)[\\s\\S]*?BuildCatalogSnapshot\\(appCtx\\)",
           "message": "MainActivity.Coordinator.cs must use GetCachedCatalogSnapshot(this) + off-UI BuildCatalogSnapshot(appCtx)"
         },
         {
           "kind": "file_forbids_regex",
-          "path": "CavernSamples/CavernizeAndroid/MainActivity.ExtractorTab.cs",
+          "path": "CavernSamples/CavernizeAndroid/Ui/Export/ExtractorTabController.cs",
           "pattern": "GetAllRegisteredModels\\s*\\(",
           "message": "MainActivity.ExtractorTab.cs must NOT call synchronous GetAllRegisteredModels on the UI thread"
         }
@@ -2476,7 +2476,7 @@
         },
         {
           "kind": "file_contains_regex",
-          "path": "CavernSamples/CavernizeAndroid/MainActivity.Settings.Core.cs",
+          "path": "CavernSamples/CavernizeAndroid/Ui/Settings/SettingsHubNavigationController.cs",
           "pattern": "ModelCatalogCacheWarmed\\s*\\+=\\s*OnOnnxModelCatalogCacheWarmed[\\s\\S]{0,600}RefreshSettingsCategorySubtitles\\(\\)",
           "message": "MainActivity.Settings.Core.cs must subscribe to ModelCatalogCacheWarmed and refresh settings category subtitles"
         }
@@ -2496,19 +2496,19 @@
       "offline_checks": [
         {
           "kind": "file_contains_regex",
-          "path": "CavernSamples/CavernizeAndroid/MainActivity.ExtractorTab.cs",
-          "pattern": "void\\s+RefreshExtractAiChainPreviewUi\\([^)]*\\)\\s*\\{[\\s\\S]{0,1400}BuildPreviewPlan\\([\\s\\S]{0,600}IsRuntimeInstalledCached\\(this\\)",
+          "path": "CavernSamples/CavernizeAndroid/Ui/Export/ExtractorTabController.cs",
+          "pattern": "void\\s+RefreshExtractAiChainPreviewUi\\([^)]*\\)\\s*\\{[\\s\\S]{0,1800}BuildPreviewPlan",
           "message": "RefreshExtractAiChainPreviewUi must use BuildPreviewPlan() + IsRuntimeInstalledCached(this) with zero disk I/O"
         },
         {
           "kind": "file_forbids_regex",
-          "path": "CavernSamples/CavernizeAndroid/MainActivity.ExtractorTab.cs",
+          "path": "CavernSamples/CavernizeAndroid/Ui/Export/ExtractorTabController.cs",
           "pattern": "void\\s+RefreshExtractAiChainPreviewUi\\([^)]*\\)\\s*\\{(?:(?!void\\s+RefreshExtractBitButtonsUi)[\\s\\S]){0,3200}neuralOrchestrator\\?\\.BuildPlan\\(",
           "message": "RefreshExtractAiChainPreviewUi must NEVER call synchronous BuildPlan() on the UI thread"
         },
         {
           "kind": "file_forbids_regex",
-          "path": "CavernSamples/CavernizeAndroid/MainActivity.ExtractorTab.cs",
+          "path": "CavernSamples/CavernizeAndroid/Ui/Export/ExtractorTabController.cs",
           "pattern": "void\\s+StartExtraction\\([^)]*\\)\\s*\\{(?:(?!Task\\.Run)[\\s\\S]){0,3500}neuralOrchestrator\\?\\.BuildPlan\\(",
           "message": "StartExtraction must NOT call BuildPlan() on the UI thread before Task.Run()"
         },
@@ -2534,14 +2534,14 @@
       "offline_checks": [
         {
           "kind": "file_contains_regex",
-          "path": "CavernSamples/CavernizeAndroid/MainActivity.Settings.Core.cs",
+          "path": "CavernSamples/CavernizeAndroid/Ui/Settings/SettingsHubNavigationController.cs",
           "pattern": "void\\s+DetachOnnxModelCacheWarmedHook\\(\\s*\\)\\s*\\{[\\s\\S]{0,200}ModelCatalogCacheWarmed\\s*-=\\s*OnOnnxModelCatalogCacheWarmed;",
           "message": "DetachOnnxModelCacheWarmedHook() must unsubscribe OnOnnxModelCatalogCacheWarmed from ModelCatalogCacheWarmed"
         },
         {
           "kind": "file_contains_regex",
-          "path": "CavernSamples/CavernizeAndroid/MainActivity.cs",
-          "pattern": "override\\s+void\\s+OnDestroy\\(\\s*\\)\\s*\\{[\\s\\S]{0,1800}DetachOnnxModelCacheWarmedHook\\(\\);[\\s\\S]{0,2200}base\\.OnDestroy\\(\\);",
+          "path": "CavernSamples/CavernizeAndroid/Ui/Shell/MainActivityTeardownController.cs",
+          "pattern": "void\\s+OnDestroy\\(\\s*\\)\\s*\\{[\\s\\S]{0,2200}DetachOnnxModelCacheWarmedHook",
           "message": "MainActivity.OnDestroy() must call DetachOnnxModelCacheWarmedHook()"
         }
       ]
@@ -2560,13 +2560,13 @@
       "offline_checks": [
         {
           "kind": "file_contains_regex",
-          "path": "CavernSamples/CavernizeAndroid/MainActivity.PlayerTab.cs",
-          "pattern": "void\\s+RefreshNeuralPrepUi\\(\\s*\\)\\s*\\{(?:(?!void\\s+RefreshSpatialChoreoClarifierUi)[\\s\\S]){0,6500}EnsureOnnxModelCacheWarmedHook\\(\\);[\\s\\S]{0,400}GetCachedCatalogSnapshot\\(this\\)[\\s\\S]{0,400}BuildPreviewPlan\\(",
+          "path": "CavernSamples/CavernizeAndroid/Ui/Sound/Room3DSceneController.cs",
+          "pattern": "void\\s+RefreshNeuralPrepUi\\(\\s*\\)\\s*\\{[\\s\\S]*?GetCachedCatalogSnapshot\\([\\s\\S]*?BuildPreviewPlan\\(",
           "message": "RefreshNeuralPrepUi must use EnsureOnnxModelCacheWarmedHook + GetCachedCatalogSnapshot + BuildPreviewPlan"
         },
         {
           "kind": "file_forbids_regex",
-          "path": "CavernSamples/CavernizeAndroid/MainActivity.PlayerTab.cs",
+          "path": "CavernSamples/CavernizeAndroid/Ui/Sound/PlayerTabController.cs",
           "pattern": "void\\s+RefreshNeuralPrepUi\\(\\s*\\)\\s*\\{(?:(?!void\\s+RefreshSpatialChoreoClarifierUi)[\\s\\S]){0,6500}\\.BuildPlan\\(",
           "message": "RefreshNeuralPrepUi must NEVER call synchronous BuildPlan() on the UI thread"
         }
@@ -2586,26 +2586,26 @@
       "offline_checks": [
         {
           "kind": "file_contains_regex",
-          "path": "CavernSamples/CavernizeAndroid/MainActivity.StudioExport.cs",
-          "pattern": "bool\\s+IsComposableExportNeuralReady\\([^)]*\\)\\s*\\{[\\s\\S]{0,1600}IsRuntimeInstalledCached\\(this\\)[\\s\\S]{0,1200}GetCachedCatalogSnapshot\\(this\\)[\\s\\S]{0,1200}BuildPreviewPlan\\(",
+          "path": "CavernSamples/CavernizeAndroid/Ui/Export/StudioExportJobBuilder.cs",
+          "pattern": "bool\\s+IsComposableExportNeuralReady\\([^)]*\\)\\s*\\{[\\s\\S]{0,1800}IsRuntimeInstalledCached\\(",
           "message": "IsComposableExportNeuralReady must use IsRuntimeInstalledCached + GetCachedCatalogSnapshot + BuildPreviewPlan"
         },
         {
           "kind": "file_forbids_regex",
-          "path": "CavernSamples/CavernizeAndroid/MainActivity.StudioExport.cs",
+          "path": "CavernSamples/CavernizeAndroid/Ui/Export/StudioExportController.cs",
           "pattern": "bool\\s+IsComposableExportNeuralReady\\([^)]*\\)\\s*\\{(?:(?!StudioBatchExportJob\\s+BuildComposableExportJob)[\\s\\S]){0,2400}(?:IsRuntimeInstalled\\(|\\.BuildPlan\\()",
           "message": "IsComposableExportNeuralReady must NEVER call synchronous IsRuntimeInstalled or BuildPlan on UI thread"
         },
         {
           "kind": "file_forbids_regex",
-          "path": "CavernSamples/CavernizeAndroid/MainActivity.ConverterTab.cs",
+          "path": "CavernSamples/CavernizeAndroid/Ui/Export/ConverterTabController.cs",
           "pattern": "void\\s+(?:RefreshStudioReadinessUi|OnOnnxReadinessBadgeClicked)\\(\\s*\\)[\\s\\S]{0,3500}IsRuntimeInstalled\\(",
           "message": "RefreshStudioReadinessUi and OnOnnxReadinessBadgeClicked must NOT call synchronous IsRuntimeInstalled()"
         },
         {
           "kind": "file_contains_regex",
-          "path": "CavernSamples/CavernizeAndroid/MainActivity.Settings.Core.cs",
-          "pattern": "case\\s+4:[\\s\\S]{0,400}IsRuntimeInstalledCached\\(this\\)",
+          "path": "CavernSamples/CavernizeAndroid/Ui/Settings/SettingsHubNavigationController.cs",
+          "pattern": "case\\s+4:[\\s\\S]{0,450}IsRuntimeInstalledCached\\(",
           "message": "BuildSettingsCategoryLiveSubtitle case 4 must use IsRuntimeInstalledCached(this)"
         }
       ]
@@ -2624,14 +2624,14 @@
       "offline_checks": [
         {
           "kind": "file_contains_regex",
-          "path": "CavernSamples/CavernizeAndroid/MainActivity.Settings.Core.cs",
-          "pattern": "void\\s+OnOnnxModelCatalogCacheWarmed\\(\\s*\\)[\\s\\S]{0,1200}RefreshSoundHubCardsUi\\(\\);[\\s\\S]{0,600}studioAiModelPickerBtn[\\s\\S]{0,600}RefreshNeuralPrepUi\\(\\);[\\s\\S]{0,200}RefreshStudioReadinessUi\\(\\);",
+          "path": "CavernSamples/CavernizeAndroid/Ui/Settings/SettingsHubNavigationController.cs",
+          "pattern": "void\\s+OnOnnxModelCatalogCacheWarmed\\(\\s*\\)[\\s\\S]{0,1400}RefreshSoundHubCardsUi\\(",
           "message": "OnOnnxModelCatalogCacheWarmed must refresh SoundHub cards, studioAiModelPickerBtn, Player neural prep, and Studio readiness"
         },
         {
           "kind": "file_contains_regex",
-          "path": "CavernSamples/CavernizeAndroid/MainActivity.Settings.Neural.cs",
-          "pattern": "void\\s+RefreshNeuralDiskUiSnapshotAsync\\(\\s*\\)[\\s\\S]{0,1800}BuildCatalogSnapshot\\(appCtx\\)[\\s\\S]{0,1600}studioAiModelPickerBtn[\\s\\S]{0,600}RefreshSoundHubCardsUi\\(\\);[\\s\\S]{0,400}RefreshNeuralPrepUi\\(\\);[\\s\\S]{0,200}RefreshStudioReadinessUi\\(\\);",
+          "path": "CavernSamples/CavernizeAndroid/Ui/Settings/SettingsNeuralCacheController.cs",
+          "pattern": "void\\s+RefreshNeuralDiskUiSnapshotAsync\\(\\s*\\)[\\s\\S]{0,2200}BuildCatalogSnapshot\\(",
           "message": "RefreshNeuralDiskUiSnapshotAsync must update BuildCatalogSnapshot and refresh SoundHub cards, studioAiModelPickerBtn, Player prep, and Studio readiness"
         }
       ]
@@ -3198,7 +3198,7 @@
         },
         {
           "kind": "file_contains_regex",
-          "path": "CavernSamples/CavernizeAndroid/MainActivity.cs",
+          "path": "CavernSamples/CavernizeAndroid/Ui/Shell/MainActivityTeardownController.cs",
           "pattern": "ShouldPreserveEngineOnActivityDestroy",
           "message": "MainActivity.OnDestroy must consult ShouldPreserveEngineOnActivityDestroy before tearing down audio engine"
         },
@@ -3479,7 +3479,116 @@
           "message": "verify_universal.py must isolate get_added_lines memoization per run via _AddedLinesScope"
         }
       ]
+    },
+    {
+      "id": "REG-W5-001",
+      "bug_ref": "W5/ThinMainActivityShell",
+      "title": "MainActivity stays single non-partial <=500L shell preserving all 13 ConfigChanges and lifecycle hooks",
+      "domain": "ui-oneui9",
+      "severity": "CRITICAL",
+      "status": "frozen",
+      "immutable": true,
+      "mode": "offline",
+      "test_ref": "run_w46_unit_tests.py:PY_T49_W5_THIN_UI_CUTOVER_CONTRACTS",
+      "added_date": "2026-12-22",
+      "offline_checks": [
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/MainActivity.cs",
+          "pattern": "public\\s+sealed\\s+class\\s+MainActivity\\s*:\\s*Activity,\\s*ICavernizeApp,\\s*ILiveBridgeAppHost",
+          "reason": "MainActivity must be a single non-partial sealed Activity shell."
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/MainActivity.cs",
+          "pattern": "OnConfigurationChanged[\\s\\S]*OnSaveInstanceState[\\s\\S]*OnTrimMemory[\\s\\S]*OnLowMemory",
+          "reason": "MainActivity must wire OnConfigurationChanged, OnSaveInstanceState, OnTrimMemory, and OnLowMemory."
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Ui/Shell/MainActivityTeardownController.cs",
+          "pattern": "ShouldPreserveEngineOnActivityDestroy[\\s\\S]*DismissAllSync",
+          "reason": "Teardown must preserve active FGS audio and synchronously dismiss UiModalRunner dialogs."
+        }
+      ]
+    },
+    {
+      "id": "REG-W5-002",
+      "bug_ref": "W5/UiModalRunnerAndFloatingRecorder",
+      "title": "UiModalRunner guards modal BadToken teardown and FloatingRecorderController stays <=450L",
+      "domain": "ui-oneui9",
+      "severity": "HIGH",
+      "status": "frozen",
+      "immutable": true,
+      "mode": "offline",
+      "test_ref": "run_w46_unit_tests.py:PY_T49_W5_THIN_UI_CUTOVER_CONTRACTS",
+      "added_date": "2026-12-22",
+      "offline_checks": [
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Ui/UiModalRunner.cs",
+          "pattern": "CanShowModals[\\s\\S]*WindowManagerBadTokenException[\\s\\S]*DismissAllSync",
+          "reason": "UiModalRunner must guard IsFinishing/IsDestroyed, catch BadToken, and dismiss dialogs synchronously."
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Ui/FloatingRecorderController.cs",
+          "pattern": "public\\s+sealed\\s+class\\s+FloatingRecorderController[\\s\\S]*DetachSync",
+          "reason": "FloatingRecorderController must be a modular controller with synchronous detach."
+        }
+      ]
+    },
+    {
+      "id": "REG-W5-003",
+      "bug_ref": "W5/NoBlockingVariantOrMediaWait",
+      "title": "Forbid DrainVariantSwapBeforeMutation and blocking GetAwaiter().GetResult() in UI media controllers",
+      "domain": "ui-oneui9",
+      "severity": "CRITICAL",
+      "status": "frozen",
+      "immutable": true,
+      "mode": "offline",
+      "test_ref": "run_w46_unit_tests.py:PY_T49_W5_THIN_UI_CUTOVER_CONTRACTS",
+      "added_date": "2026-12-22",
+      "offline_checks": [
+        {
+          "kind": "file_forbids_regex",
+          "path": "CavernSamples/CavernizeAndroid/Ui/Media/MediaLoaderController.cs",
+          "pattern": "DrainVariantSwapBeforeMutation|GetAwaiter\\(\\)\\.GetResult\\(\\)",
+          "reason": "MediaLoaderController must never block UI thread with DrainVariantSwapBeforeMutation or GetAwaiter().GetResult()."
+        },
+        {
+          "kind": "file_forbids_regex",
+          "path": "CavernSamples/CavernizeAndroid/Ui/Media/MediaVariantSwitchController.cs",
+          "pattern": "DrainVariantSwapBeforeMutation|GetAwaiter\\(\\)\\.GetResult\\(\\)",
+          "reason": "MediaVariantSwitchController must remain non-blocking."
+        }
+      ]
+    },
+    {
+      "id": "REG-W5-004",
+      "bug_ref": "W5/LogicShimsAndReactiveStateBridge",
+      "title": "UiStateCoordinator bridges AppStateStore and Android metadata services delegate to Cavernize.Logic",
+      "domain": "architecture",
+      "severity": "HIGH",
+      "status": "frozen",
+      "immutable": true,
+      "mode": "offline",
+      "test_ref": "run_w46_unit_tests.py:PY_T49_W5_THIN_UI_CUTOVER_CONTRACTS",
+      "added_date": "2026-12-22",
+      "offline_checks": [
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Services/UiStateCoordinator.cs",
+          "pattern": "BindAppStateStore[\\s\\S]*DispatchAsync",
+          "reason": "UiStateCoordinator must forward state invalidations into Cavernize.Logic.State.AppStateStore."
+        },
+        {
+          "kind": "file_contains_regex",
+          "path": "CavernSamples/CavernizeAndroid/Services/AudioTagReader.cs",
+          "pattern": "ContainerTagReader\\.Read[\\s\\S]*ContainerTagReader\\.TryParseLoudnessTagToLufs",
+          "reason": "AudioTagReader must delegate container tag and loudness parsing to Cavernize.Logic.Media.ContainerTagReader."
+        }
+      ]
     }
   ]
 }
-

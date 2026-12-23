@@ -64,7 +64,8 @@ public sealed class PlaybackStateManager : IDisposable {
 
     long currentOwnerToken;
     int activityDetachedFlag;
-    bool disposed;
+    int disposedFlag;
+    volatile bool disposed;
 
     /// <summary>Raised when external system audio focus or becoming-noisy events pause or resume playback.</summary>
     public event Action<bool>? ExternalPlaybackStateChanged;
@@ -167,47 +168,380 @@ public sealed class PlaybackStateManager : IDisposable {
     public bool IsCurrentOwner(long ownerToken) =>
         ownerToken != 0 && ownerToken == Interlocked.Read(ref currentOwnerToken);
 
-    /// <summary>Raised when a detached prior Activity completes a track variant hot-swap on the retained engine.</summary>
-    public event Action<RetainedMediaSessionState>? RetainedMediaSwapped;
+    /// <summary>Process-wide lock serializing engine track hot-swaps and teardown disposal across Activity instances.</summary>
+    public static readonly SemaphoreSlim SharedEngineSwapLock = new(1, 1);
 
-    /// <summary>Atomically updates retained media state from an external/stale-owner hot-swap and notifies the active UI owner.</summary>
-    public void ApplyExternalMediaSwap(RetainedMediaSessionState next) {
-        if (disposed || next == null) {
+    readonly record struct DeferredTeardownEntry(
+        RealtimePlayerEngine? BoundEngine,
+        RetainedMediaSessionState State,
+        Action? PostEngineCleanup);
+
+    readonly object deferredTeardownLock = new();
+    readonly List<DeferredTeardownEntry> deferredTeardownMedia = [];
+    int deferredDrainScheduled;
+    int pendingEngineTeardowns;
+    long trackLoadEpoch;
+    long engineMediaEpoch;
+
+    /// <summary>True while one or more superseded <see cref="RealtimePlayerEngine"/> instances are still being disposed off-UI.</summary>
+    public bool HasPendingEngineTeardown => Volatile.Read(ref pendingEngineTeardowns) > 0;
+
+    /// <summary>Monotonic epoch incremented on track opens, resets, cancellations, engine replacement, and teardown.</summary>
+    public long TrackLoadEpoch => Interlocked.Read(ref trackLoadEpoch);
+
+    /// <summary>Monotonic epoch incremented on every track load, hot-swap commit, or retained engine teardown.</summary>
+    public long EngineMediaEpoch => Interlocked.Read(ref engineMediaEpoch);
+
+    /// <summary>Advances both track-load and media epochs, returning the new media epoch and the prior <paramref name="prevMediaEpoch"/>.</summary>
+    public long AdvanceTrackLoadEpoch(out long prevMediaEpoch) {
+        Interlocked.Increment(ref trackLoadEpoch);
+        long newEpoch = Interlocked.Increment(ref engineMediaEpoch);
+        prevMediaEpoch = newEpoch - 1;
+        return newEpoch;
+    }
+
+    /// <summary>Advances both track-load and media epochs so any in-flight variant swap targeting the prior track aborts before touching the engine.</summary>
+    public long AdvanceTrackLoadEpoch() => AdvanceTrackLoadEpoch(out _);
+
+    /// <summary>Advances and returns the monotonic media epoch for the active retained engine.</summary>
+    public long AdvanceEngineMediaEpoch() => Interlocked.Increment(ref engineMediaEpoch);
+
+    /// <summary>Raised when a detached prior Activity completes a track variant hot-swap on the retained engine; passes (nextState, previousState, committedEpoch) and returns true when an active UI owner accepted handoff.</summary>
+    public event Func<RetainedMediaSessionState, RetainedMediaSessionState?, long, bool>? RetainedMediaSwapped;
+
+    bool TryEnterStateGate() {
+        if (disposed) {
+            return false;
+        }
+        try {
+            stateGate.Wait();
+            if (disposed) {
+                ExitStateGate();
+                return false;
+            }
+            return true;
+        } catch (ObjectDisposedException) {
+            return false;
+        }
+    }
+
+    void ExitStateGate() {
+        try {
+            stateGate.Release();
+        } catch (ObjectDisposedException) {
+        }
+    }
+
+    bool IsDeferredEntryEligible(DeferredTeardownEntry entry) {
+        if (Volatile.Read(ref pendingEngineTeardowns) > 0) {
+            return false;
+        }
+        if (entry.BoundEngine == null) {
+            return true;
+        }
+        return !ReferenceEquals(Volatile.Read(ref engine), entry.BoundEngine);
+    }
+
+    bool HasEligibleDeferredTeardown() {
+        if (Volatile.Read(ref pendingEngineTeardowns) > 0) {
+            return false;
+        }
+        lock (deferredTeardownLock) {
+            for (int i = 0; i < deferredTeardownMedia.Count; i++) {
+                if (IsDeferredEntryEligible(deferredTeardownMedia[i])) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Queues detached media handles and optional <paramref name="postEngineCleanup"/> for off-UI disposal
+    /// behind <see cref="SharedEngineSwapLock"/> strictly after any pending engine teardown completes.
+    /// </summary>
+    public void EnqueueDeferredMediaCleanup(RealtimePlayerEngine? boundEngine, RetainedMediaSessionState state, Action? postEngineCleanup = null) {
+        if (state == null && postEngineCleanup == null) {
             return;
         }
-        stateGate.Wait();
-        try {
-            retainedMediaState = next;
-        } finally {
-            stateGate.Release();
+        EnqueueDeferredTeardown(
+            boundEngine,
+            state ?? new RetainedMediaSessionState(null, null, null, null, null, null, null, null),
+            postEngineCleanup);
+    }
+
+    void EnqueueDeferredTeardown(RealtimePlayerEngine? boundEngine, RetainedMediaSessionState state, Action? postEngineCleanup = null) {
+        lock (deferredTeardownLock) {
+            deferredTeardownMedia.Add(new DeferredTeardownEntry(boundEngine, state, postEngineCleanup));
         }
-        RetainedMediaSwapped?.Invoke(next);
+        ScheduleDeferredTeardownDrain();
+    }
+
+    void ScheduleDeferredTeardownDrain(SemaphoreSlim? effectiveLock = null) {
+        if (!HasEligibleDeferredTeardown() || Interlocked.CompareExchange(ref deferredDrainScheduled, 1, 0) != 0) {
+            return;
+        }
+        SemaphoreSlim targetLock = effectiveLock ?? SharedEngineSwapLock;
+        _ = Task.Run(() => {
+            try {
+                while (true) {
+                    bool lockAcquired = false;
+                    try {
+                        targetLock.Wait();
+                        lockAcquired = true;
+                        List<DeferredTeardownEntry>? extra = DrainDeferredTeardown();
+                        if (extra != null) {
+                            foreach (DeferredTeardownEntry stale in extra) {
+                                DisposeDeferredEntry(stale);
+                            }
+                        }
+                    } catch {
+                        // Ignore teardown disposal errors
+                    } finally {
+                        if (lockAcquired) {
+                            try { targetLock.Release(); } catch { }
+                        }
+                    }
+                    Volatile.Write(ref deferredDrainScheduled, 0);
+                    if (!HasEligibleDeferredTeardown()) {
+                        break;
+                    }
+                    if (Interlocked.CompareExchange(ref deferredDrainScheduled, 1, 0) != 0) {
+                        break;
+                    }
+                }
+            } catch {
+                Volatile.Write(ref deferredDrainScheduled, 0);
+            }
+        });
+    }
+
+    List<DeferredTeardownEntry>? DrainDeferredTeardown() {
+        if (Volatile.Read(ref pendingEngineTeardowns) > 0) {
+            return null;
+        }
+        lock (deferredTeardownLock) {
+            if (deferredTeardownMedia.Count == 0) {
+                return null;
+            }
+            List<DeferredTeardownEntry>? drained = null;
+            for (int i = deferredTeardownMedia.Count - 1; i >= 0; i--) {
+                DeferredTeardownEntry entry = deferredTeardownMedia[i];
+                if (IsDeferredEntryEligible(entry)) {
+                    (drained ??= []).Add(entry);
+                    deferredTeardownMedia.RemoveAt(i);
+                }
+            }
+            return drained;
+        }
+    }
+
+    static void DisposeDeferredEntry(DeferredTeardownEntry entry, RetainedMediaSessionState? alreadyDisposed = null) {
+        if (alreadyDisposed == null) {
+            DisposeRetainedMedia(entry.State);
+        } else {
+            RetainedMediaSessionState s = entry.State;
+            RetainedMediaSessionState dedup = new(
+                ReferenceEquals(s.LoadedFile, alreadyDisposed.LoadedFile) ? null : s.LoadedFile,
+                s.SelectedTrack,
+                ReferenceEquals(s.DecodedTrueHDTrack, alreadyDisposed.DecodedTrueHDTrack) ? null : s.DecodedTrueHDTrack,
+                string.Equals(s.ActiveTrueHDSessionDir, alreadyDisposed.ActiveTrueHDSessionDir, StringComparison.Ordinal) ? null : s.ActiveTrueHDSessionDir,
+                string.Equals(s.ActiveFallbackSessionDir, alreadyDisposed.ActiveFallbackSessionDir, StringComparison.Ordinal) ? null : s.ActiveFallbackSessionDir,
+                ReferenceEquals(s.ActiveLosslessTwin, alreadyDisposed.ActiveLosslessTwin) ? null : s.ActiveLosslessTwin,
+                ReferenceEquals(s.CurrentMediaMeta, alreadyDisposed.CurrentMediaMeta) ? null : s.CurrentMediaMeta,
+                s.CurrentMediaUri);
+            DisposeRetainedMedia(dedup);
+        }
+        if (entry.PostEngineCleanup != null) {
+            try {
+                entry.PostEngineCleanup();
+            } catch {
+                // Ignore post-engine cleanup errors
+            }
+        }
+    }
+
+    void OffloadTeardownMedia(SemaphoreSlim effectiveLock, RealtimePlayerEngine? eng, RetainedMediaSessionState? mediaToDispose) {
+        bool decrementsPending = eng != null;
+        if (!decrementsPending && mediaToDispose == null && !HasEligibleDeferredTeardown()) {
+            return;
+        }
+        bool taskQueued = false;
+        try {
+            _ = Task.Run(() => {
+                bool lockAcquired = false;
+                try {
+                    effectiveLock.Wait();
+                    lockAcquired = true;
+                    DisposeEngineAndRetainedMedia(eng, mediaToDispose);
+                    if (decrementsPending) {
+                        decrementsPending = false;
+                        Interlocked.Decrement(ref pendingEngineTeardowns);
+                    }
+                    List<DeferredTeardownEntry>? extra = DrainDeferredTeardown();
+                    if (extra != null) {
+                        foreach (DeferredTeardownEntry stale in extra) {
+                            DisposeDeferredEntry(stale, mediaToDispose);
+                        }
+                    }
+                } catch {
+                    // Ignore teardown disposal errors
+                } finally {
+                    if (decrementsPending) {
+                        Interlocked.Decrement(ref pendingEngineTeardowns);
+                    }
+                    if (lockAcquired) {
+                        try { effectiveLock.Release(); } catch { }
+                    }
+                    if (HasEligibleDeferredTeardown()) {
+                        ScheduleDeferredTeardownDrain(effectiveLock);
+                    }
+                }
+            });
+            taskQueued = true;
+        } catch {
+            // Ignore task scheduling errors; pendingEngineTeardowns is decremented in finally
+        } finally {
+            if (!taskQueued && decrementsPending) {
+                Interlocked.Decrement(ref pendingEngineTeardowns);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Atomically commits <paramref name="nextState"/> right after <c>HotSwapTrackSeamless</c> while holding <see cref="SharedEngineSwapLock"/>.
+    /// If the engine was torn down or <see cref="TrackLoadEpoch"/> advanced concurrently, queues <paramref name="nextState"/> for post-engine disposal behind <see cref="SharedEngineSwapLock"/>.
+    /// </summary>
+    public bool CommitHotSwapStateLocked(
+        RealtimePlayerEngine expectedEngine,
+        RetainedMediaSessionState nextState,
+        long expectedTrackLoadEpoch,
+        out long committedEpoch,
+        out RetainedMediaSessionState? previousState) =>
+        CommitHotSwapStateLocked(
+            expectedEngine, nextState, expectedTrackLoadEpoch,
+            out committedEpoch, out previousState,
+            postEngineTwinCleanup: null, out _);
+
+    /// <summary>
+    /// Atomically commits <paramref name="nextState"/> right after <c>HotSwapTrackSeamless</c> while holding <see cref="SharedEngineSwapLock"/>.
+    /// When rejected, queues non-UI media handles (and optional <paramref name="postEngineTwinCleanup"/>) so they are disposed ONLY after <paramref name="expectedEngine"/> is torn down.
+    /// </summary>
+    public bool CommitHotSwapStateLocked(
+        RealtimePlayerEngine expectedEngine,
+        RetainedMediaSessionState nextState,
+        long expectedTrackLoadEpoch,
+        out long committedEpoch,
+        out RetainedMediaSessionState? previousState,
+        Action? postEngineTwinCleanup,
+        out bool deferredToEngineTeardown) {
+        previousState = null;
+        deferredToEngineTeardown = false;
+        if (expectedEngine == null || nextState == null) {
+            committedEpoch = Interlocked.Read(ref engineMediaEpoch);
+            return false;
+        }
+        RetainedMediaSessionState BuildDeferredState() => new(
+            nextState.LoadedFile,
+            nextState.SelectedTrack,
+            nextState.DecodedTrueHDTrack,
+            nextState.ActiveTrueHDSessionDir,
+            nextState.ActiveFallbackSessionDir,
+            postEngineTwinCleanup == null ? nextState.ActiveLosslessTwin : null,
+            CurrentMediaMeta: null,
+            nextState.CurrentMediaUri);
+        if (!TryEnterStateGate()) {
+            EnqueueDeferredTeardown(expectedEngine, BuildDeferredState(), postEngineTwinCleanup);
+            deferredToEngineTeardown = true;
+            committedEpoch = Interlocked.Read(ref engineMediaEpoch);
+            return false;
+        }
+        try {
+            if (disposed || engine == null || !ReferenceEquals(engine, expectedEngine) ||
+                Interlocked.Read(ref trackLoadEpoch) != expectedTrackLoadEpoch) {
+                EnqueueDeferredTeardown(expectedEngine, BuildDeferredState(), postEngineTwinCleanup);
+                deferredToEngineTeardown = true;
+                committedEpoch = Interlocked.Read(ref engineMediaEpoch);
+                return false;
+            }
+            previousState = retainedMediaState;
+            retainedMediaState = nextState;
+            committedEpoch = Interlocked.Increment(ref engineMediaEpoch);
+            return true;
+        } finally {
+            ExitStateGate();
+        }
+    }
+
+    /// <summary>Notifies the active UI owner of an externally committed hot-swap at <paramref name="committedEpoch"/>.</summary>
+    public bool NotifyExternalMediaSwapped(RetainedMediaSessionState nextState, RetainedMediaSessionState? previousState, long committedEpoch) {
+        if (disposed || nextState == null) {
+            return false;
+        }
+        bool notified = false;
+        Func<RetainedMediaSessionState, RetainedMediaSessionState?, long, bool>? handler = RetainedMediaSwapped;
+        if (handler != null) {
+            foreach (Delegate d in handler.GetInvocationList()) {
+                try {
+                    if (d is Func<RetainedMediaSessionState, RetainedMediaSessionState?, long, bool> fn && fn(nextState, previousState, committedEpoch)) {
+                        notified = true;
+                    }
+                } catch { /* Ignore detached subscriber errors */ }
+            }
+        }
+        return notified;
     }
 
     /// <summary>Persists active media handles/metadata for restoration across Activity recreation.</summary>
-    public void SaveRetainedMediaState(RetainedMediaSessionState? state, long ownerToken = 0) {
-        if (disposed) {
-            return;
+    public bool SaveRetainedMediaState(RetainedMediaSessionState? state, long ownerToken = 0) =>
+        SaveRetainedMediaState(state, ownerToken, expectedEpoch: -1L, out _);
+
+    /// <summary>Persists active media handles/metadata with optional optimistic <paramref name="expectedEpoch"/> check to prevent stale teardown overwrites.</summary>
+    public bool SaveRetainedMediaState(RetainedMediaSessionState? state, long ownerToken, long expectedEpoch, out long resultingEpoch) {
+        resultingEpoch = Interlocked.Read(ref engineMediaEpoch);
+        if (!TryEnterStateGate()) {
+            return false;
         }
-        stateGate.Wait();
         try {
-            if (ownerToken != 0 && ownerToken != Interlocked.Read(ref currentOwnerToken)) {
-                return;
+            if (engine == null) {
+                return false;
             }
+            if (ownerToken != 0 && ownerToken != Interlocked.Read(ref currentOwnerToken)) {
+                return false;
+            }
+            long curEpoch = Interlocked.Read(ref engineMediaEpoch);
+            if (expectedEpoch >= 0 && curEpoch != expectedEpoch) {
+                resultingEpoch = curEpoch;
+                return false;
+            }
+            bool mediaChanged = !ReferenceEquals(retainedMediaState?.LoadedFile, state?.LoadedFile) ||
+                !ReferenceEquals(retainedMediaState?.DecodedTrueHDTrack, state?.DecodedTrueHDTrack) ||
+                !ReferenceEquals(retainedMediaState?.SelectedTrack, state?.SelectedTrack);
             retainedMediaState = state;
+            resultingEpoch = mediaChanged ? Interlocked.Increment(ref engineMediaEpoch) : curEpoch;
+            return true;
         } finally {
-            stateGate.Release();
+            ExitStateGate();
         }
     }
 
     /// <summary>Attempts to retrieve retained media handles/metadata saved before Activity teardown.</summary>
-    public bool TryGetRetainedMediaState(out RetainedMediaSessionState? state) {
-        stateGate.Wait();
+    public bool TryGetRetainedMediaState(out RetainedMediaSessionState? state) =>
+        TryGetRetainedMediaState(out state, out _);
+
+    /// <summary>Atomically retrieves retained media handles/metadata together with the current media epoch.</summary>
+    public bool TryGetRetainedMediaState(out RetainedMediaSessionState? state, out long mediaEpoch) {
+        if (!TryEnterStateGate()) {
+            state = null;
+            mediaEpoch = Interlocked.Read(ref engineMediaEpoch);
+            return false;
+        }
         try {
             state = retainedMediaState;
+            mediaEpoch = Interlocked.Read(ref engineMediaEpoch);
             return state != null;
         } finally {
-            stateGate.Release();
+            ExitStateGate();
         }
     }
 
@@ -223,10 +557,33 @@ public sealed class PlaybackStateManager : IDisposable {
         if (disposed) {
             return 0L;
         }
-        long token = Interlocked.Increment(ref currentOwnerToken);
-        stateGate.Wait();
+        long token;
+        RealtimePlayerEngine? obsoleteEngine = null;
+        AndroidAudioOutput? obsoleteOutput = null;
+        UsbProAudioDeviceManager? obsoleteUsb = null;
+        HeadTrackingManager? obsoleteHt = null;
+        AudioDeviceProfileManager? obsoleteDevProf = null;
+        MediaPlaybackNotificationManager? obsoleteNotif = null;
+        RetainedMediaSessionState? obsoleteRetained = null;
+        if (!TryEnterStateGate()) {
+            return 0L;
+        }
         try {
+            token = Interlocked.Increment(ref currentOwnerToken);
             UnsubscribeHeadlessNotificationHandlersLocked();
+            obsoleteOutput = audioOutput != null && !ReferenceEquals(audioOutput, output) ? audioOutput : null;
+            obsoleteUsb = usbManager != null && !ReferenceEquals(usbManager, usb) ? usbManager : null;
+            obsoleteHt = this.headTracker != null && !ReferenceEquals(this.headTracker, headTracker) ? this.headTracker : null;
+            obsoleteDevProf = deviceProfiles != null && !ReferenceEquals(deviceProfiles, devProfiles) ? deviceProfiles : null;
+            obsoleteNotif = notificationManager != null && !ReferenceEquals(notificationManager, notification) ? notificationManager : null;
+            if (this.engine != null && !ReferenceEquals(this.engine, engine)) {
+                obsoleteEngine = this.engine;
+                obsoleteRetained = retainedMediaState;
+                retainedMediaState = null;
+                Interlocked.Increment(ref pendingEngineTeardowns);
+                Interlocked.Increment(ref trackLoadEpoch);
+                Interlocked.Increment(ref engineMediaEpoch);
+            }
             Volatile.Write(ref this.engine, engine);
             Volatile.Write(ref audioOutput, output);
             Volatile.Write(ref usbManager, usb);
@@ -236,7 +593,19 @@ public sealed class PlaybackStateManager : IDisposable {
             Volatile.Write(ref settingsStore, settings);
             Volatile.Write(ref activityDetachedFlag, 0);
         } finally {
-            stateGate.Release();
+            ExitStateGate();
+        }
+        try {
+            DisposeSafe(obsoleteNotif);
+            DisposeSafe(obsoleteHt);
+            DisposeSafe(obsoleteDevProf);
+            DisposeSafe(obsoleteOutput);
+            DisposeSafe(obsoleteUsb);
+            if (obsoleteEngine != null) {
+                try { obsoleteEngine.CancelMicVoiceprintCalibration(); } catch { }
+            }
+        } finally {
+            OffloadTeardownMedia(SharedEngineSwapLock, obsoleteEngine, obsoleteRetained);
         }
 
         if (output != null) {
@@ -259,7 +628,15 @@ public sealed class PlaybackStateManager : IDisposable {
         out HeadTrackingManager? headTracker,
         out AudioDeviceProfileManager? devProfiles,
         out MediaPlaybackNotificationManager? notification) {
-        stateGate.Wait();
+        if (!TryEnterStateGate()) {
+            engine = null;
+            output = null;
+            usb = null;
+            headTracker = null;
+            devProfiles = null;
+            notification = null;
+            return false;
+        }
         try {
             engine = this.engine;
             output = audioOutput;
@@ -269,7 +646,7 @@ public sealed class PlaybackStateManager : IDisposable {
             notification = notificationManager;
             return engine != null || output != null;
         } finally {
-            stateGate.Release();
+            ExitStateGate();
         }
     }
 
@@ -420,10 +797,9 @@ public sealed class PlaybackStateManager : IDisposable {
 
     /// <summary>Transitions live playback, notification handlers, and bridge host into headless background mode if <paramref name="ownerToken"/> is current.</summary>
     public bool OnActivityDetachedForBackground(long ownerToken) {
-        if (disposed) {
+        if (!TryEnterStateGate()) {
             return false;
         }
-        stateGate.Wait();
         try {
             if (ownerToken != Interlocked.Read(ref currentOwnerToken)) {
                 return false;
@@ -431,7 +807,7 @@ public sealed class PlaybackStateManager : IDisposable {
             Volatile.Write(ref activityDetachedFlag, 1);
             SubscribeHeadlessNotificationHandlersLocked();
         } finally {
-            stateGate.Release();
+            ExitStateGate();
         }
         if (LiveDiagnosticBridgeService.TryGetHostInternal() == null) {
             headlessBridgeHost ??= new HeadlessPlaybackBridgeHost(this);
@@ -448,10 +824,20 @@ public sealed class PlaybackStateManager : IDisposable {
 
     /// <summary>Tears down and disposes all retained playback components and releases focus/wakelock leases.</summary>
     public void ReleaseRetainedComponents() =>
-        ReleaseRetainedComponents(Interlocked.Read(ref currentOwnerToken));
+        ReleaseRetainedComponentsCore(ownerToken: 0L, forceRelease: true, variantSwapLock: null);
 
     /// <summary>Tears down and disposes retained playback components only if <paramref name="ownerToken"/> matches the current owner.</summary>
-    public bool ReleaseRetainedComponents(long ownerToken) {
+    public bool ReleaseRetainedComponents(long ownerToken) =>
+        ReleaseRetainedComponents(ownerToken, variantSwapLock: null);
+
+    /// <summary>
+    /// Tears down retained playback components when <paramref name="ownerToken"/> matches the current owner,
+    /// optionally offloading engine and retained media disposal onto a background thread behind <paramref name="variantSwapLock"/>.
+    /// </summary>
+    public bool ReleaseRetainedComponents(long ownerToken, SemaphoreSlim? variantSwapLock) =>
+        ReleaseRetainedComponentsCore(ownerToken, forceRelease: false, variantSwapLock);
+
+    bool ReleaseRetainedComponentsCore(long ownerToken, bool forceRelease, SemaphoreSlim? variantSwapLock) {
         RealtimePlayerEngine? eng;
         AndroidAudioOutput? output;
         UsbProAudioDeviceManager? usb;
@@ -461,11 +847,18 @@ public sealed class PlaybackStateManager : IDisposable {
         HeadlessPlaybackBridgeHost? bridge;
         RetainedMediaSessionState? mediaToDispose;
 
-        stateGate.Wait();
         try {
-            if (ownerToken != Interlocked.Read(ref currentOwnerToken)) {
+            stateGate.Wait();
+        } catch (ObjectDisposedException) {
+            return false;
+        }
+        try {
+            if (!forceRelease && ownerToken != Interlocked.Read(ref currentOwnerToken)) {
                 return false;
             }
+            Interlocked.Increment(ref currentOwnerToken);
+            Interlocked.Increment(ref trackLoadEpoch);
+            Interlocked.Increment(ref engineMediaEpoch);
             UnsubscribeHeadlessNotificationHandlersLocked();
             eng = engine;
             output = audioOutput;
@@ -476,7 +869,10 @@ public sealed class PlaybackStateManager : IDisposable {
             bridge = headlessBridgeHost;
             mediaToDispose = retainedMediaState;
 
-            engine = null;
+            if (eng != null) {
+                Interlocked.Increment(ref pendingEngineTeardowns);
+            }
+            Volatile.Write(ref engine, null);
             audioOutput = null;
             usbManager = null;
             headTracker = null;
@@ -487,27 +883,41 @@ public sealed class PlaybackStateManager : IDisposable {
             retainedMediaState = null;
             Volatile.Write(ref activityDetachedFlag, 0);
         } finally {
-            stateGate.Release();
+            ExitStateGate();
         }
 
-        Interlocked.Exchange(ref liveMicActiveFlag, 0);
-        TrackLoads.CancelActiveLoad();
-        NoisyReceiver.Unregister();
-        FocusManager.AbandonFocus();
-        WakeLockController.ReleaseAll();
+        SemaphoreSlim effectiveLock = variantSwapLock ?? SharedEngineSwapLock;
+        try {
+            Interlocked.Exchange(ref liveMicActiveFlag, 0);
+            TrackLoads.CancelActiveLoad();
+            NoisyReceiver.Unregister();
+            FocusManager.AbandonFocus();
+            WakeLockController.ReleaseAll();
 
-        if (bridge != null) {
-            LiveDiagnosticBridgeService.UnregisterAppHost(bridge);
+            if (bridge != null) {
+                LiveDiagnosticBridgeService.UnregisterAppHost(bridge);
+            }
+
+            DisposeSafe(notif);
+            DisposeSafe(ht);
+            DisposeSafe(devProf);
+            DisposeSafe(output);
+            DisposeSafe(usb);
+            try { eng?.CancelMicVoiceprintCalibration(); } catch { }
+        } finally {
+            OffloadTeardownMedia(effectiveLock, eng, mediaToDispose);
         }
 
-        DisposeSafe(notif);
-        DisposeSafe(ht);
-        DisposeSafe(devProf);
-        DisposeSafe(output);
-        DisposeSafe(usb);
-        try { eng?.CancelMicVoiceprintCalibration(); } catch { }
+        NotifyPlaybackStateChanged(false, 0.0, 0.0, hasSession: false);
+        return true;
+    }
+
+    static void DisposeEngineAndRetainedMedia(RealtimePlayerEngine? eng, RetainedMediaSessionState? mediaToDispose) {
         DisposeSafe(eng);
+        DisposeRetainedMedia(mediaToDispose);
+    }
 
+    static void DisposeRetainedMedia(RetainedMediaSessionState? mediaToDispose) {
         if (mediaToDispose != null) {
             DisposeSafe(mediaToDispose.DecodedTrueHDTrack);
             DisposeSafe(mediaToDispose.LoadedFile);
@@ -521,6 +931,7 @@ public sealed class PlaybackStateManager : IDisposable {
                 } catch {
                     // Ignore teardown bitmap disposal errors
                 }
+                mediaToDispose.CurrentMediaMeta!.ArtworkBitmap = null;
             }
             if (!string.IsNullOrEmpty(mediaToDispose.ActiveTrueHDSessionDir)) {
                 try {
@@ -537,9 +948,6 @@ public sealed class PlaybackStateManager : IDisposable {
                 }
             }
         }
-
-        NotifyPlaybackStateChanged(false, 0.0, 0.0, hasSession: false);
-        return true;
     }
 
     void SubscribeHeadlessNotificationHandlersLocked() {
@@ -751,7 +1159,7 @@ public sealed class PlaybackStateManager : IDisposable {
     }
 
     public void Dispose() {
-        if (disposed) {
+        if (Interlocked.Exchange(ref disposedFlag, 1) != 0) {
             return;
         }
         disposed = true;
@@ -762,6 +1170,12 @@ public sealed class PlaybackStateManager : IDisposable {
         WakeLockController.Dispose();
         try {
             _ = StateStore.DisposeAsync().AsTask();
+        } catch {
+            // Ignore
+        }
+        try {
+            stateGate.Wait();
+            stateGate.Release();
         } catch {
             // Ignore
         }

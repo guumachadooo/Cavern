@@ -18,9 +18,14 @@ public static class ContainerTagReader {
     sealed class MutableTags {
         public string? Title;
         public string? Artist;
+        public string? AlbumArtist;
         public string? Album;
         public int TrackNumber;
+        public int TrackTotal;
+        public int DiscNumber;
         public string? Year;
+        public string? Genre;
+        public string? Comment;
         public string? Codec;
         public int SampleRate;
         public int BitsPerSample;
@@ -29,20 +34,27 @@ public static class ContainerTagReader {
         public bool HasEmbeddedArtwork;
         public string? EmbeddedLyrics;
         public bool HasSyncedLyrics;
+        public float? TrackIntegratedLufs;
 
         public AudioContainerTags ToImmutable() => new() {
             Title = Title,
             Artist = Artist,
+            AlbumArtist = AlbumArtist,
             Album = Album,
             TrackNumber = TrackNumber,
+            TrackTotal = TrackTotal,
+            DiscNumber = DiscNumber,
             Year = Year,
+            Genre = Genre,
+            Comment = Comment,
             Codec = Codec,
             SampleRate = SampleRate,
             BitsPerSample = BitsPerSample,
             Channels = Channels,
             DurationSeconds = DurationSeconds,
             HasEmbeddedArtwork = HasEmbeddedArtwork,
-            EmbeddedLyrics = EmbeddedLyrics
+            EmbeddedLyrics = EmbeddedLyrics,
+            TrackIntegratedLufs = TrackIntegratedLufs
         };
     }
 
@@ -366,12 +378,23 @@ public static class ContainerTagReader {
                         tags.Album ??= text;
                         break;
                     case "ITRK":
-                        if (tags.TrackNumber <= 0 && TryParseSlashInt(text, out int trk)) {
-                            tags.TrackNumber = trk;
+                        if (TryParseSlashInt(text, out int trk, out int trkTot)) {
+                            if (tags.TrackNumber <= 0) {
+                                tags.TrackNumber = trk;
+                            }
+                            if (trkTot > 0 && tags.TrackTotal <= 0) {
+                                tags.TrackTotal = trkTot;
+                            }
                         }
                         break;
                     case "ICRD":
                         tags.Year ??= text;
+                        break;
+                    case "IGNR":
+                        tags.Genre ??= text;
+                        break;
+                    case "ICMT":
+                        tags.Comment ??= text;
                         break;
                 }
             }
@@ -489,18 +512,46 @@ public static class ContainerTagReader {
                 case "ARTIST":
                     tags.Artist ??= val;
                     break;
+                case "ALBUMARTIST":
+                case "ALBUM ARTIST":
+                    tags.AlbumArtist ??= val;
+                    break;
                 case "ALBUM":
                     tags.Album ??= val;
                     break;
                 case "TRACKNUMBER":
                 case "TRACK":
-                    if (tags.TrackNumber <= 0 && TryParseSlashInt(val, out int trk)) {
-                        tags.TrackNumber = trk;
+                    if (TryParseSlashInt(val, out int trk, out int trkTot)) {
+                        if (tags.TrackNumber <= 0) {
+                            tags.TrackNumber = trk;
+                        }
+                        if (trkTot > 0 && tags.TrackTotal <= 0) {
+                            tags.TrackTotal = trkTot;
+                        }
+                    }
+                    break;
+                case "TRACKTOTAL":
+                case "TOTALTRACKS":
+                    if (tags.TrackTotal <= 0 && int.TryParse(val, NumberStyles.Integer, CultureInfo.InvariantCulture, out int tt) && tt > 0) {
+                        tags.TrackTotal = tt;
+                    }
+                    break;
+                case "DISCNUMBER":
+                case "DISC":
+                    if (tags.DiscNumber <= 0 && TryParseSlashInt(val, out int disc, out _)) {
+                        tags.DiscNumber = disc;
                     }
                     break;
                 case "DATE":
                 case "YEAR":
                     tags.Year ??= val;
+                    break;
+                case "GENRE":
+                    tags.Genre ??= val;
+                    break;
+                case "COMMENT":
+                case "DESCRIPTION":
+                    tags.Comment ??= val;
                     break;
                 case "METADATA_BLOCK_PICTURE":
                     if (val.Length > 16) {
@@ -516,6 +567,14 @@ public static class ContainerTagReader {
                     if (!tags.HasSyncedLyrics && string.IsNullOrEmpty(tags.EmbeddedLyrics)) {
                         tags.EmbeddedLyrics = val;
                     }
+                    break;
+                case "REPLAYGAIN_TRACK_GAIN":
+                case "REPLAYGAIN_ALBUM_GAIN":
+                case "REPLAYGAIN_GAIN":
+                case "R128_TRACK_GAIN":
+                case "R128_ALBUM_GAIN":
+                case "ITUNNORM":
+                    ApplyLoudnessTagIfPresent(key, val, tags);
                     break;
             }
         }
@@ -581,13 +640,18 @@ public static class ContainerTagReader {
 
             if (id is "APIC" or "PIC") {
                 tags.HasEmbeddedArtwork = true;
-            } else if ((id is "TIT2" or "TT2" or "TPE1" or "TP1" or "TALB" or "TAL" or "TRCK" or "TRK" or "TYER" or "TDRC" or "TYE" or "USLT" or "ULT" or "SYLT") &&
+            } else if ((id is "TIT2" or "TT2" or "TPE1" or "TP1" or "TPE2" or "TP2" or "TALB" or "TAL"
+                           or "TRCK" or "TRK" or "TPOS" or "TPA" or "TYER" or "TDRC" or "TYE"
+                           or "TCON" or "TCO" or "COMM" or "COM" or "TXXX" or "TXX"
+                           or "USLT" or "ULT" or "SYLT") &&
                        fSize <= MaxTagPayloadBytes) {
                 byte[] buf = new byte[fSize];
                 int got = cursor.ReadExact(buf);
                 if (got > 0) {
                     ReadOnlySpan<byte> payload = buf.AsSpan(0, got);
-                    if (id == "SYLT") {
+                    if (id is "TXXX" or "TXX") {
+                        ParseId3TxxxLoudness(payload, tags);
+                    } else if (id == "SYLT") {
                         string sylt = ParseId3SyltAsLrc(payload);
                         if (!string.IsNullOrEmpty(sylt)) {
                             tags.EmbeddedLyrics = sylt;
@@ -599,6 +663,11 @@ public static class ContainerTagReader {
                             if (IsMeaningfulText(uslt)) {
                                 tags.EmbeddedLyrics = uslt;
                             }
+                        }
+                    } else if (id is "COMM" or "COM") {
+                        string comm = ParseId3Uslt(payload).Trim('\0', ' ', '\t', '\r', '\n');
+                        if (IsMeaningfulText(comm)) {
+                            tags.Comment ??= comm;
                         }
                     } else {
                         string text = DecodeId3Text(payload);
@@ -612,20 +681,39 @@ public static class ContainerTagReader {
                                 case "TP1":
                                     tags.Artist ??= text;
                                     break;
+                                case "TPE2":
+                                case "TP2":
+                                    tags.AlbumArtist ??= text;
+                                    break;
                                 case "TALB":
                                 case "TAL":
                                     tags.Album ??= text;
                                     break;
                                 case "TRCK":
                                 case "TRK":
-                                    if (tags.TrackNumber <= 0 && TryParseSlashInt(text, out int trk)) {
-                                        tags.TrackNumber = trk;
+                                    if (TryParseSlashInt(text, out int trk, out int trkTot)) {
+                                        if (tags.TrackNumber <= 0) {
+                                            tags.TrackNumber = trk;
+                                        }
+                                        if (trkTot > 0 && tags.TrackTotal <= 0) {
+                                            tags.TrackTotal = trkTot;
+                                        }
+                                    }
+                                    break;
+                                case "TPOS":
+                                case "TPA":
+                                    if (tags.DiscNumber <= 0 && TryParseSlashInt(text, out int disc, out _)) {
+                                        tags.DiscNumber = disc;
                                     }
                                     break;
                                 case "TYER":
                                 case "TDRC":
                                 case "TYE":
                                     tags.Year ??= text;
+                                    break;
+                                case "TCON":
+                                case "TCO":
+                                    tags.Genre ??= text;
                                     break;
                             }
                         }
@@ -812,6 +900,7 @@ public static class ContainerTagReader {
 
             long itemEnd = Math.Min(ilstEnd, itemStart + itemSize);
             string atomName = Encoding.Latin1.GetString(hdr.Slice(4, 4));
+            string freeformName = string.Empty;
 
             while (cursor.Position + 8 <= itemEnd) {
                 long subStart = cursor.Position;
@@ -827,7 +916,15 @@ public static class ContainerTagReader {
                 long subEnd = Math.Min(itemEnd, subStart + subSize);
                 string subType = Encoding.Latin1.GetString(hdr.Slice(4, 4));
 
-                if (subType == "data" && subEnd - cursor.Position >= 8) {
+                if (atomName == "----" && subType == "name" && subEnd - cursor.Position > 4) {
+                    cursor.Skip(4);
+                    int nameLen = (int)Math.Min(128L, Math.Max(0L, subEnd - cursor.Position));
+                    if (nameLen > 0) {
+                        byte[] nb = new byte[nameLen];
+                        int nRead = cursor.ReadExact(nb);
+                        freeformName = Encoding.UTF8.GetString(nb, 0, nRead).Trim('\0', ' ', '\t', '\r', '\n');
+                    }
+                } else if (subType == "data" && subEnd - cursor.Position >= 8) {
                     if (cursor.ReadExact(dataHdr) < 8) {
                         break;
                     }
@@ -837,7 +934,17 @@ public static class ContainerTagReader {
                         if (subEnd - cursor.Position > 0 && typeInd is 13 or 14 or 27 or 0) {
                             tags.HasEmbeddedArtwork = true;
                         }
-                    } else if (atomName == "trkn" || typeInd is 1 or 2 or 0) {
+                    } else if (atomName == "----" && !string.IsNullOrEmpty(freeformName) && typeInd is 1 or 2 or 0) {
+                        int payloadLen = (int)Math.Min(4096L, Math.Max(0L, subEnd - cursor.Position));
+                        if (payloadLen > 0) {
+                            byte[] buf = new byte[payloadLen];
+                            int got = cursor.ReadExact(buf);
+                            string val = (typeInd == 2
+                                ? Encoding.BigEndianUnicode.GetString(buf, 0, got)
+                                : Encoding.UTF8.GetString(buf, 0, got)).Trim('\0', ' ', '\t', '\r', '\n');
+                            ApplyLoudnessTagIfPresent(freeformName, val, tags);
+                        }
+                    } else if (atomName is "trkn" or "disk" or "gnre" || typeInd is 1 or 2 or 0) {
                         int payloadLen = (int)Math.Min(MaxTagPayloadBytes, Math.Max(0, subEnd - cursor.Position));
                         if (payloadLen > 0) {
                             byte[] buf = new byte[payloadLen];
@@ -864,6 +971,30 @@ public static class ContainerTagReader {
             if (trk > 0 && tags.TrackNumber <= 0) {
                 tags.TrackNumber = trk;
             }
+            if (data.Length >= 6) {
+                ushort tot = BinaryPrimitives.ReadUInt16BigEndian(data.Slice(4, 2));
+                if (tot > 0 && tags.TrackTotal <= 0) {
+                    tags.TrackTotal = tot;
+                }
+            }
+            return;
+        }
+
+        if (atom == "disk" && data.Length >= 4) {
+            ushort dsk = BinaryPrimitives.ReadUInt16BigEndian(data.Slice(2, 2));
+            if (dsk > 0 && tags.DiscNumber <= 0) {
+                tags.DiscNumber = dsk;
+            }
+            return;
+        }
+
+        if (atom == "gnre" && dataType == 0) {
+            if (data.Length == 2) {
+                ushort code = BinaryPrimitives.ReadUInt16BigEndian(data);
+                if (code >= 1 && code <= Id3v1Genres.Length) {
+                    tags.Genre ??= Id3v1Genres[code - 1];
+                }
+            }
             return;
         }
 
@@ -886,16 +1017,126 @@ public static class ContainerTagReader {
             case "\u00A9ART":
                 tags.Artist ??= text;
                 break;
+            case "aART":
+                tags.AlbumArtist ??= text;
+                break;
             case "\u00A9alb":
                 tags.Album ??= text;
                 break;
+            case "\u00A9trk":
+                if (TryParseSlashInt(text, out int trk, out int trkTot)) {
+                    if (tags.TrackNumber <= 0) {
+                        tags.TrackNumber = trk;
+                    }
+                    if (trkTot > 0 && tags.TrackTotal <= 0) {
+                        tags.TrackTotal = trkTot;
+                    }
+                }
+                break;
             case "\u00A9day":
                 tags.Year ??= text;
+                break;
+            case "\u00A9gen":
+            case "gnre":
+                tags.Genre ??= text;
+                break;
+            case "\u00A9cmt":
+                tags.Comment ??= text;
                 break;
             case "\u00A9lyr":
                 tags.EmbeddedLyrics ??= text;
                 break;
         }
+    }
+
+    static readonly string[] Id3v1Genres = [
+        "Blues", "Classic Rock", "Country", "Dance", "Disco", "Funk", "Grunge", "Hip-Hop", "Jazz", "Metal",
+        "New Age", "Oldies", "Other", "Pop", "R&B", "Rap", "Reggae", "Rock", "Techno", "Industrial",
+        "Alternative", "Ska", "Death Metal", "Pranks", "Soundtrack", "Euro-Techno", "Ambient", "Trip-Hop", "Vocal", "Jazz+Funk",
+        "Fusion", "Trance", "Classical", "Instrumental", "Acid", "House", "Game", "Sound Clip", "Gospel", "Noise",
+        "Alt. Rock", "Bass", "Soul", "Punk", "Space", "Meditative", "Instrumental Pop", "Instrumental Rock", "Ethnic", "Gothic",
+        "Darkwave", "Techno-Industrial", "Electronic", "Pop-Folk", "Eurodance", "Dream", "Southern Rock", "Comedy", "Cult", "Gangsta",
+        "Top 40", "Christian Rap", "Pop/Funk", "Jungle", "Native American", "Cabaret", "New Wave", "Psychedelic", "Rave", "Showtunes",
+        "Trailer", "Lo-Fi", "Tribal", "Acid Punk", "Acid Jazz", "Polka", "Retro", "Musical", "Rock & Roll", "Hard Rock",
+        "Folk", "Folk-Rock", "National Folk", "Swing", "Fast Fusion", "Bebop", "Latin", "Revival", "Celtic", "Bluegrass",
+        "Avantgarde", "Gothic Rock", "Progressive Rock", "Psychedelic Rock", "Symphonic Rock", "Slow Rock", "Big Band", "Chorus", "Easy Listening", "Acoustic",
+        "Humour", "Speech", "Chanson", "Opera", "Chamber Music", "Sonata", "Symphony", "Booty Bass", "Primus", "Porn Groove",
+        "Satire", "Slow Jam", "Club", "Tango", "Samba", "Folklore", "Ballad", "Power Ballad", "Rhythmic Soul", "Freestyle",
+        "Duet", "Punk Rock", "Drum Solo", "A Cappella", "Euro-House", "Dance Hall", "Goa", "Drum & Bass", "Club-House", "Hardcore",
+        "Terror", "Indie", "BritPop", "Negerpunk", "Polsk Punk", "Beat", "Christian Gangsta Rap", "Heavy Metal", "Black Metal", "Crossover",
+        "Contemporary Christian", "Christian Rock", "Merengue", "Salsa", "Thrash Metal", "Anime", "JPop", "Synthpop"
+    ];
+
+    /// <summary>
+    /// Converts ReplayGain (track/album), EBU R128 Q7.8 fixed-point, or Apple iTunNORM SoundCheck tag values
+    /// into an absolute integrated loudness estimate in LUFS.
+    /// </summary>
+    public static bool TryParseLoudnessTagToLufs(string key, string value, out float lufs) {
+        lufs = float.NaN;
+        if (string.IsNullOrWhiteSpace(key) || string.IsNullOrWhiteSpace(value)) {
+            return false;
+        }
+        string k = key.Trim().ToUpperInvariant();
+        string v = value.Trim();
+
+        if (k is "REPLAYGAIN_TRACK_GAIN" or "REPLAYGAIN_ALBUM_GAIN" or "REPLAYGAIN_GAIN") {
+            string cleaned = v.Replace("dB", "", StringComparison.OrdinalIgnoreCase).Trim();
+            if (float.TryParse(cleaned, NumberStyles.Float, CultureInfo.InvariantCulture, out float gainDb) &&
+                float.IsFinite(gainDb) && gainDb >= -30f && gainDb <= 30f) {
+                lufs = Math.Clamp(-18.0f - gainDb, -50f, 0f);
+                return true;
+            }
+            return false;
+        }
+
+        if (k is "R128_TRACK_GAIN" or "R128_ALBUM_GAIN") {
+            if (int.TryParse(v, NumberStyles.Integer, CultureInfo.InvariantCulture, out int q78) && q78 is >= -12800 and <= 12800) {
+                lufs = Math.Clamp(-23.0f - (q78 / 256.0f), -50f, 0f);
+                return true;
+            }
+            return false;
+        }
+
+        if (k == "ITUNNORM") {
+            string[] parts = v.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length >= 2 &&
+                uint.TryParse(parts[0], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out uint scL) &&
+                uint.TryParse(parts[1], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out uint scR)) {
+                uint sc = Math.Max(scL, scR);
+                if (sc is >= 1 and <= 1000000) {
+                    lufs = Math.Clamp(-16.0f - (float)(-10.0 * Math.Log10(sc / 1000.0)), -50f, 0f);
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    static void ApplyLoudnessTagIfPresent(string key, string value, MutableTags tags) {
+        bool isTrack = key.Contains("TRACK", StringComparison.OrdinalIgnoreCase) ||
+                       key.Equals("ITUNNORM", StringComparison.OrdinalIgnoreCase);
+        if (tags.TrackIntegratedLufs.HasValue && !isTrack) {
+            return;
+        }
+        if (TryParseLoudnessTagToLufs(key, value, out float lufs)) {
+            tags.TrackIntegratedLufs = lufs;
+        }
+    }
+
+    static void ParseId3TxxxLoudness(ReadOnlySpan<byte> payload, MutableTags tags) {
+        if (payload.Length < 4) {
+            return;
+        }
+        byte enc = payload[0];
+        string full = DecodeId3String(payload[1..], enc);
+        int nul = full.IndexOf('\0');
+        if (nul <= 0 || nul + 1 >= full.Length) {
+            return;
+        }
+        string desc = full[..nul].Trim('\0', '\uFEFF', ' ', '\t', '\r', '\n');
+        string val = full[(nul + 1)..].Trim('\0', '\uFEFF', ' ', '\t', '\r', '\n');
+        ApplyLoudnessTagIfPresent(desc, val, tags);
     }
 
     static int ReadSyncsafeInt(ReadOnlySpan<byte> bytes) =>
@@ -1005,13 +1246,20 @@ public static class ContainerTagReader {
     static bool IsMeaningfulText(string value) =>
         !string.IsNullOrWhiteSpace(value) && !"<unknown>".Equals(value.Trim(), StringComparison.OrdinalIgnoreCase);
 
-    static bool TryParseSlashInt(string text, out int primary) {
+    static bool TryParseSlashInt(string text, out int primary, out int total) {
         primary = 0;
+        total = 0;
         if (string.IsNullOrWhiteSpace(text)) {
             return false;
         }
-        int slash = text.IndexOf('/');
-        string part = slash >= 0 ? text[..slash] : text;
-        return int.TryParse(part.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out primary) && primary > 0;
+        string[] parts = text.Split('/');
+        if (!int.TryParse(parts[0].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out primary) || primary <= 0) {
+            primary = 0;
+            return false;
+        }
+        if (parts.Length >= 2 && int.TryParse(parts[1].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int tot) && tot > 0) {
+            total = tot;
+        }
+        return true;
     }
 }

@@ -275,18 +275,36 @@ public static class OneUiModalDialog {
         return null;
     }
 
-    public static int DismissAllActiveDialogs() {
+    public static int DismissAllActiveDialogs(Activity ownerActivity = null) {
         IReadOnlyList<Dialog> live = GetActiveDialogs();
         int dismissed = 0;
         for (int i = 0; i < live.Count; i++) {
+            Dialog d = live[i];
+            if (ownerActivity != null && !IsDialogOwnedByActivity(d, ownerActivity)) {
+                continue;
+            }
             try {
-                live[i].Dismiss();
+                d.Dismiss();
                 dismissed++;
             } catch {
                 // Ignore already-detached dialog
             }
         }
         return dismissed;
+    }
+
+    static bool IsDialogOwnedByActivity(Dialog dialog, Activity ownerActivity) {
+        if (dialog == null || ownerActivity == null) {
+            return false;
+        }
+        if (ReferenceEquals(dialog.OwnerActivity, ownerActivity)) {
+            return true;
+        }
+        Context c = dialog.Context;
+        while (c is ContextWrapper cw && !ReferenceEquals(c, ownerActivity)) {
+            c = cw.BaseContext;
+        }
+        return ReferenceEquals(c, ownerActivity);
     }
 
     static void RegisterActiveDialog(Dialog dialog) {
